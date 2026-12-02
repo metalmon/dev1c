@@ -321,6 +321,7 @@ impl Cfg {
                 ("[server]", "gpu") => cfg.server.gpu.to_string(),
                 ("[server]", "engine") => format!("{:?}", cfg.server.engine),
                 ("[model]", "serve") => format!("{:?}", cfg.model.serve),
+                ("[model]", "expose") => format!("{:?}", cfg.model.expose),
                 ("[model]", "file") => format!("{:?}", cfg.model.file),
                 ("[model]", "url") => format!("{:?}", cfg.model.url),
                 ("[model]", "key") => format!("{:?}", cfg.model.key),
@@ -587,6 +588,48 @@ mod tests {
         let env = c.container_env(None);
         assert!(env.iter().all(|(k, _)| k != "CUSTOM_API_KEY"));
         assert!(env.contains(&("MODEL_NAME".into(), "Q".into())));
+    }
+
+    #[test]
+    /// **Круговой обход ПО ВСЕМ полям: записали — прочитали — то же самое.**
+    ///
+    /// Зачем отдельно от теста ниже (находка живого прогона 25.11). Тот
+    /// сверяет умолчания с образцом и трогает пять полей руками — и был зелен
+    /// при `("[model]", "expose")`, которого в `Cfg::render` не было вовсе:
+    /// умолчание поля совпадает со значением в образце, а `render` на
+    /// незнакомый ключ оставляет то, что в образце написано. То есть человек
+    /// задавал адрес, программа отвечала «параметр записан в dev1c.toml», а
+    /// значение молча пропадало.
+    ///
+    /// **Литерал структуры здесь нарочно, без `..`**: новое поле `Cfg` ломает
+    /// сборку этого теста, и его автор обязан дать ему значение, ОТЛИЧНОЕ от
+    /// умолчания. Тогда забытая строка в `render` краснеет здесь, а не теряет
+    /// чужую настройку на машине.
+    #[test]
+    fn every_field_survives_a_write_and_a_read() {
+        let c = Cfg {
+            server: Server { name: "stand".into(), port: 4000, memory: "16g".into(), gpu: true, engine: "podman".into() },
+            model: Model {
+                serve: "remote".into(),
+                expose: "0.0.0.0".into(),
+                file: "/models/x.gguf".into(),
+                url: "https://model.example.com/v1".into(),
+                key: "secret".into(),
+                name: "Q".into(),
+                port: 1200,
+                memory: "9g".into(),
+                agents: 2,
+                slots: 2,
+                fit_ctx: 70_000,
+            },
+        };
+        let text = Cfg::render(&c);
+        let back: Cfg = toml::from_str(&text).expect("напечатанный файл обязан читаться");
+        assert_eq!(
+            back, c,
+            "поле, которого нет в `Cfg::render`, теряется молча — сравните с образцом:
+{text}"
+        );
     }
 
     #[test]

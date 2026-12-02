@@ -366,6 +366,25 @@ fn run() -> Result<bool> {
     Ok(true)
 }
 
+/// Пары «ключ значение» из слов командной строки. Принимается и знак
+/// равенства, и пробел: `port=4000` и `port 4000` — одно и то же. Через пробел
+/// человек пишет чаще, а отказ «ожидалось ключ=значение» на такой строке был
+/// бы придиркой к форме там, где сказано всё.
+fn pairs(values: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut it = values.iter();
+    while let Some(v) = it.next() {
+        match v.split_once('=') {
+            Some((k, val)) => out.push((k.to_string(), val.to_string())),
+            None => {
+                let val = it.next().with_context(|| format!("у параметра {v} нет значения; пишите {v}=<значение> или {v} <значение>"))?;
+                out.push((v.clone(), val.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `port=4000 memory=16g gpu=false` → в toml комплекта. Правится файл, не
 /// память: следующий запуск должен видеть новые значения как желаемые.
 ///
@@ -376,14 +395,16 @@ fn run() -> Result<bool> {
 /// перечисление в отказе ниже.
 fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
     anyhow::ensure!(!values.is_empty(), "что менять? Например: dev1c-setup change port=4000");
-    for v in values {
-        let (k, val) = v.split_once('=').with_context(|| format!("ожидалось ключ=значение, получено {v}"))?;
+    for (k, val) in pairs(values)? {
+        let (k, val) = (k.as_str(), val.as_str());
         match k {
             "port" => ctx.cfg.server.port = val.parse().context("port — число")?,
             "memory" => ctx.cfg.server.memory = val.into(),
             "gpu" => ctx.cfg.server.gpu = matches!(val, "true" | "да" | "1"),
             "engine" => ctx.cfg.server.engine = val.into(),
-            "expose" => ctx.cfg.server.expose = val.into(),
+            // Без приставки тоже: `[model]` единственный, у кого есть адрес
+            // публикации, и `change expose 0.0.0.0` — то, что человек напишет.
+            "expose" | "model.expose" => ctx.cfg.model.expose = val.into(),
             "model.serve" => ctx.cfg.model.serve = val.into(),
             "model.url" => ctx.cfg.model.url = val.into(),
             "model.key" => ctx.cfg.model.key = val.into(),
@@ -529,5 +550,29 @@ mod phrase_tests {
         // Одиннадцать — «проверок не прошли», несмотря на единицу в конце.
         assert_eq!(failed_checks_phrase(11), "11 проверок не прошли");
         assert_eq!(failed_checks_phrase(21), "21 проверка не прошла");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Пара читается в обеих формах. Через пробел человек пишет чаще, и отказ
+    /// на такой строке был бы придиркой к форме там, где сказано всё.
+    #[test]
+    fn a_change_pair_reads_with_an_equals_sign_or_a_space() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pairs(&v(&["port=4000"])).unwrap(), [("port".into(), "4000".into())]);
+        assert_eq!(pairs(&v(&["port", "4000"])).unwrap(), [("port".into(), "4000".into())]);
+        assert_eq!(
+            pairs(&v(&["expose", "0.0.0.0", "port=4000"])).unwrap(),
+            [("expose".into(), "0.0.0.0".into()), ("port".into(), "4000".into())],
+            "формы можно смешивать в одной строке"
+        );
+        // Значения-то нет — и об этом говорится прямо, с обеими формами в совете.
+        let e = pairs(&v(&["expose"])).unwrap_err().to_string();
+        assert!(e.contains("expose=<значение>") && e.contains("expose <значение>"), "{e}");
+        // Пустое значение — это значение: так ключ и сбрасывают обратно.
+        assert_eq!(pairs(&v(&["expose="])).unwrap(), [("expose".into(), "".into())]);
     }
 }

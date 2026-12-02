@@ -589,7 +589,7 @@ fn docker_desktop(ctx: &Ctx) -> bool {
 /// Где слушать: на Windows петля (Docker Desktop доставляет host.docker.internal
 /// до неё — замерено), на Linux адрес моста — виден контейнерам и машине, не сети.
 pub fn bind_host(ctx: &Ctx) -> String {
-    bind_host_of(&ctx.cfg.server.expose, || derived_bind_host(ctx))
+    bind_host_of(&ctx.cfg.model.expose, || derived_bind_host(ctx))
 }
 
 /// Решение без походов в движок: заданное человеком важнее выведенного. Так

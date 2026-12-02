@@ -402,9 +402,7 @@ fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
             "memory" => ctx.cfg.server.memory = val.into(),
             "gpu" => ctx.cfg.server.gpu = matches!(val, "true" | "да" | "1"),
             "engine" => ctx.cfg.server.engine = val.into(),
-            // Без приставки тоже: `[model]` единственный, у кого есть адрес
-            // публикации, и `change expose 0.0.0.0` — то, что человек напишет.
-            "expose" | "model.expose" => ctx.cfg.model.expose = val.into(),
+            "model.expose" => ctx.cfg.model.expose = val.into(),
             "model.serve" => ctx.cfg.model.serve = val.into(),
             "model.url" => ctx.cfg.model.url = val.into(),
             "model.key" => ctx.cfg.model.key = val.into(),
@@ -416,7 +414,7 @@ fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
             "model.slots" => ctx.cfg.model.slots = val.parse().context("model.slots — число")?,
             "model.fit_ctx" => ctx.cfg.model.fit_ctx = val.parse().context("model.fit_ctx — число")?,
             other => anyhow::bail!(
-                "неизвестный параметр {other}; есть: port, memory, gpu, engine, expose, model.serve, model.file, model.url, model.key, model.name, model.port, model.memory, model.agents, model.slots, model.fit_ctx"
+                "неизвестный параметр {other}; есть: port, memory, gpu, engine, model.serve, model.file, model.url, model.key, model.name, model.port, model.expose, model.memory, model.agents, model.slots, model.fit_ctx"
             ),
         }
     }

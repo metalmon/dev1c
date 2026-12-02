@@ -356,6 +356,9 @@ impl Op<Ctx> for Service {
         ctx.kit.state_set("llama.args", &args.join(" "))?;
         llama::service_start(ctx)?;
         ctx.ok("служба модели зарегистрирована и запущена");
+        if let Some(note) = llama::openness_note(&llama::bind_host(ctx), ctx.cfg.model.port) {
+            ctx.say(note);
+        }
         Ok(())
     }
     fn revert(&self, _ctx: &Ctx, _level: CleanLevel) -> Option<Vec<Action>> {
@@ -441,6 +444,9 @@ impl Op<Ctx> for Container {
         }
         ctx.kit.state_set("llama.args", &args.join(" "))?;
         ctx.ok("контейнер модели запущен");
+        if let Some(note) = llama::openness_note(&llama::bind_host(ctx), ctx.cfg.ports()[2]) {
+            ctx.say(note);
+        }
         Ok(())
     }
     fn revert(&self, ctx: &Ctx, _level: CleanLevel) -> Option<Vec<Action>> {

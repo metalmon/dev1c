@@ -546,6 +546,30 @@ mod tests {
         assert_eq!(ids(Form::Remote), Vec::<String>::new());
     }
 
+    /// Заданный адрес публикации обязан ДОЕХАТЬ до `-p`, и этим же доезжает
+    /// до сверки расхождения: `Container::wanted` строит ту же строку, которую
+    /// `install` сравнивает с запомненной (`llama.args`). То есть правка
+    /// `[server] expose` сама и пересоздаёт контейнер модели — руками ничего
+    /// доделывать не нужно.
+    ///
+    /// Среда при этом не задета: в неё уезжает `LLAMA_API_URL` от ПОРТА
+    /// (`Cfg::model_root`), а не от адреса, — её аргументы не меняются, и
+    /// сеансы RDP переживают правку.
+    #[test]
+    fn the_given_publish_address_reaches_the_port_mapping() {
+        let mut c = Cfg::default();
+        c.model.serve = "docker".into();
+        c.model.file = "models/x.gguf".into();
+        let open = llama_run_args(&c, "0.0.0.0", Some(22528)).join(" ");
+        assert!(open.contains("-p 0.0.0.0:3392:8080"), "{open}");
+        let shut = llama_run_args(&c, "172.17.0.1", Some(22528)).join(" ");
+        assert!(shut.contains("-p 172.17.0.1:3392:8080"), "{shut}");
+        assert_ne!(open, shut, "разный адрес — разные аргументы, иначе расхождение не заметят");
+        // Внутри контейнера сервер слушает все адреса всегда: наружу его
+        // пускает именно публикация, и путать эти два «ноля» нельзя.
+        assert!(shut.contains("--host 0.0.0.0 --port 8080"), "{shut}");
+    }
+
     #[test]
     fn the_container_form_runs_the_server_from_the_models_volume() {
         let mut c = Cfg::default();

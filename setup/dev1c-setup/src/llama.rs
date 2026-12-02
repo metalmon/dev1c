@@ -589,6 +589,22 @@ fn docker_desktop(ctx: &Ctx) -> bool {
 /// Где слушать: на Windows петля (Docker Desktop доставляет host.docker.internal
 /// до неё — замерено), на Linux адрес моста — виден контейнерам и машине, не сети.
 pub fn bind_host(ctx: &Ctx) -> String {
+    bind_host_of(&ctx.cfg.server.expose, || derived_bind_host(ctx))
+}
+
+/// Решение без походов в движок: заданное человеком важнее выведенного. Так
+/// оно и проверяется тестом — выведенное спрашивает докер, а эта развилка нет.
+pub fn bind_host_of(expose: &str, derived: impl FnOnce() -> String) -> String {
+    let want = expose.trim();
+    if !want.is_empty() {
+        return want.to_string();
+    }
+    derived()
+}
+
+/// Адрес, который выводится сам, когда человек не задал своего
+/// (`[server] expose`): только для этой машины.
+fn derived_bind_host(ctx: &Ctx) -> String {
     if cfg!(windows) {
         return "127.0.0.1".into();
     }
@@ -791,6 +807,17 @@ pub fn kv_per_token(ctx: &Ctx) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Адрес публикации сервера модели: заданный человеком важнее выведенного,
+    /// пустой отдаёт выведение обратно. Проверяется без движка нарочно —
+    /// выведение спрашивает докер, а эта развилка не должна.
+    #[test]
+    fn a_given_publish_address_wins_over_the_derived_one() {
+        assert_eq!(bind_host_of("0.0.0.0", || "172.17.0.1".into()), "0.0.0.0", "задано — берём заданное");
+        assert_eq!(bind_host_of("  192.168.1.10  ", || "172.17.0.1".into()), "192.168.1.10", "пробелы по краям не адрес");
+        assert_eq!(bind_host_of("", || "172.17.0.1".into()), "172.17.0.1", "пусто — как вычислится само");
+        assert_eq!(bind_host_of("   ", || "127.0.0.1".into()), "127.0.0.1", "пробелы — то же пусто");
+    }
     use super::*;
 
     fn input<'a>() -> ServeInput<'a> {

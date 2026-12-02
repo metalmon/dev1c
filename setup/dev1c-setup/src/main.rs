@@ -368,6 +368,12 @@ fn run() -> Result<bool> {
 
 /// `port=4000 memory=16g gpu=false` → в toml комплекта. Правится файл, не
 /// память: следующий запуск должен видеть новые значения как желаемые.
+///
+/// Таблица ключей НАРОЧНО неполная: `[server] name` сюда не входит и не
+/// входил — имя контейнера и приставку его томов менять у живой установки
+/// нечему, старые контейнер и тома осиротели бы молча. Всё остальное из
+/// `dev1c.example.toml` здесь есть; заводя новый ключ, допишите и сюда, и в
+/// перечисление в отказе ниже.
 fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
     anyhow::ensure!(!values.is_empty(), "что менять? Например: dev1c-setup change port=4000");
     for v in values {
@@ -377,6 +383,7 @@ fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
             "memory" => ctx.cfg.server.memory = val.into(),
             "gpu" => ctx.cfg.server.gpu = matches!(val, "true" | "да" | "1"),
             "engine" => ctx.cfg.server.engine = val.into(),
+            "expose" => ctx.cfg.server.expose = val.into(),
             "model.serve" => ctx.cfg.model.serve = val.into(),
             "model.url" => ctx.cfg.model.url = val.into(),
             "model.key" => ctx.cfg.model.key = val.into(),
@@ -388,7 +395,7 @@ fn apply_changes(ctx: &mut Ctx, values: &[String]) -> Result<()> {
             "model.slots" => ctx.cfg.model.slots = val.parse().context("model.slots — число")?,
             "model.fit_ctx" => ctx.cfg.model.fit_ctx = val.parse().context("model.fit_ctx — число")?,
             other => anyhow::bail!(
-                "неизвестный параметр {other}; есть: port, memory, gpu, engine, model.serve, model.file, model.url, model.key, model.name, model.port, model.memory, model.agents, model.slots, model.fit_ctx"
+                "неизвестный параметр {other}; есть: port, memory, gpu, engine, expose, model.serve, model.file, model.url, model.key, model.name, model.port, model.memory, model.agents, model.slots, model.fit_ctx"
             ),
         }
     }

@@ -24,6 +24,22 @@ pub struct Server {
     pub memory: String,
     pub gpu: bool,
     pub engine: String,
+    /// Адрес, на котором публикуется порт СЕРВЕРА МОДЕЛИ, — когда его нужно
+    /// видеть из сети. Пусто (умолчание) значит «как вычислится само»:
+    /// `127.0.0.1` на Windows и под Docker Desktop, адрес шлюза моста на
+    /// обычном линуксовом докере (`llama::bind_host`). То есть снаружи машины
+    /// порт не виден, и ключа у сервера нет именно поэтому.
+    ///
+    /// `0.0.0.0` открывает его в сеть, НЕ отнимая у стенда: адрес шлюза входит
+    /// в этот ноль, и среда продолжает ходить на `host.docker.internal:<порт>`
+    /// как раньше. Среда при этом даже не пересоздаётся — её аргументы зависят
+    /// от порта, а не от адреса, — значит сеансы RDP переживают правку.
+    ///
+    /// **Кто это ставит, обязан закрыть порт сам.** Ключа у сервера модели
+    /// нет, и штатный провайдер Zed его не посылает: кто дотянулся до порта,
+    /// тот и занял видеокарту. Опубликованный докером порт обходит `ufw`,
+    /// поэтому закрывать его нужно цепочкой `DOCKER-USER`, а не `ufw allow`.
+    pub expose: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,7 +69,7 @@ pub struct Model {
 
 impl Default for Server {
     fn default() -> Self {
-        Self { name: "dev1c".into(), port: 3390, memory: "24g".into(), gpu: false, engine: "docker".into() }
+        Self { name: "dev1c".into(), port: 3390, memory: "24g".into(), gpu: false, engine: "docker".into(), expose: String::new() }
     }
 }
 
@@ -155,6 +171,16 @@ impl Cfg {
 
     /// Ошибка называет поле и что с ним делать.
     pub fn validate(&self) -> Result<()> {
+        // Адрес публикации — именно АДРЕС: он уезжает в `-p <адрес>:<порт>:8080`,
+        // и мусор там кончился бы отказом докера, а не словами про параметр.
+        // Имя узла не берём нарочно: докер его не разрешает, а человек бы
+        // решил, что опечатался в чём-то другом.
+        if !self.server.expose.trim().is_empty() {
+            anyhow::ensure!(
+                self.server.expose.trim().parse::<std::net::IpAddr>().is_ok(),
+                "[server]: expose — адрес, на котором публиковать сервер модели: \"0.0.0.0\" (видно из сети) или адрес одной сетевой карты; пусто — как сейчас, только для этой машины"
+            );
+        }
         let m = &self.model;
         anyhow::ensure!(matches!(m.serve.as_str(), "host" | "docker" | "remote"), "[model]: serve — host, docker или remote");
         anyhow::ensure!((1..=3).contains(&m.agents), "[model]: agents — от 1 до 3");
@@ -410,6 +436,25 @@ mod tests {
         assert!(env.contains(&("CUSTOM_API_KEY".into(), "k".into())));
         assert!(env.contains(&("MODEL_NAME".into(), "Q".into())));
         assert!(env.iter().all(|(k, _)| k != "LLAMA_ENABLED"), "внутренней лламы больше нет");
+    }
+
+    /// Адрес публикации — это АДРЕС, и мусор в нём отказывается словами про
+    /// параметр, а не чужим отказом докера из середины установки. Пусто —
+    /// умолчание, то есть «только для этой машины».
+    #[test]
+    fn the_publish_address_is_an_address_or_nothing() {
+        let mut c = Cfg::default();
+        assert_eq!(c.server.expose, "", "умолчание — как было до этого ключа");
+        c.validate().unwrap();
+        for good in ["0.0.0.0", "127.0.0.1", "192.168.1.10", " 10.0.0.5 ", "::"] {
+            c.server.expose = good.into();
+            c.validate().unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        for bad in ["дом", "0.0.0.0:3392", "model.example.com", "0.0.0"] {
+            c.server.expose = bad.into();
+            let e = c.validate().unwrap_err().to_string();
+            assert!(e.contains("[server]: expose"), "{bad}: {e}");
+        }
     }
 
     #[test]

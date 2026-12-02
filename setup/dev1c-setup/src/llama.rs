@@ -589,15 +589,29 @@ fn docker_desktop(ctx: &Ctx) -> bool {
 /// Где слушать: на Windows петля (Docker Desktop доставляет host.docker.internal
 /// до неё — замерено), на Linux адрес моста — виден контейнерам и машине, не сети.
 pub fn bind_host(ctx: &Ctx) -> String {
-    bind_host_of(&ctx.cfg.model.expose, || derived_bind_host(ctx))
+    bind_host_of(&ctx.cfg.model.expose, ctx.cfg.form(), || derived_bind_host(ctx))
 }
 
 /// Решение без походов в движок: заданное человеком важнее выведенного. Так
 /// оно и проверяется тестом — выведенное спрашивает докер, а эта развилка нет.
-pub fn bind_host_of(expose: &str, derived: impl FnOnce() -> String) -> String {
+///
+/// **Форма docker открыта по умолчанию** (решение владельца 2.12: «это
+/// демостенд и всем пофиг»). Так же, как остальные порты стенда: их контейнер
+/// среды публикует вообще без адреса (`ops::run_args`), то есть на всех
+/// интерфейсах — иначе на рабочее место не зайти по RDP. Сервер модели был
+/// единственным исключением, и оно стоило человеку отдельной команды там, где
+/// он ничего особенного не просил.
+///
+/// **Форма «служба» остаётся на выведенном адресе**, и это не половинчатость:
+/// служба живёт на машине РАЗРАБОТЧИКА, а не на демостенде, и её незачем
+/// открывать в сеть за него. Кому нужно — тот и задаёт `[model] expose`.
+pub fn bind_host_of(expose: &str, form: Form, derived: impl FnOnce() -> String) -> String {
     let want = expose.trim();
     if !want.is_empty() {
         return want.to_string();
+    }
+    if matches!(form, Form::Docker) {
+        return "0.0.0.0".into();
     }
     derived()
 }
@@ -813,10 +827,20 @@ mod tests {
     /// выведение спрашивает докер, а эта развилка не должна.
     #[test]
     fn a_given_publish_address_wins_over_the_derived_one() {
-        assert_eq!(bind_host_of("0.0.0.0", || "172.17.0.1".into()), "0.0.0.0", "задано — берём заданное");
-        assert_eq!(bind_host_of("  192.168.1.10  ", || "172.17.0.1".into()), "192.168.1.10", "пробелы по краям не адрес");
-        assert_eq!(bind_host_of("", || "172.17.0.1".into()), "172.17.0.1", "пусто — как вычислится само");
-        assert_eq!(bind_host_of("   ", || "127.0.0.1".into()), "127.0.0.1", "пробелы — то же пусто");
+        for f in [Form::Docker, Form::Host] {
+            assert_eq!(bind_host_of("0.0.0.0", f, || "172.17.0.1".into()), "0.0.0.0", "задано — берём заданное");
+            assert_eq!(bind_host_of("  192.168.1.10  ", f, || "172.17.0.1".into()), "192.168.1.10", "пробелы по краям не адрес");
+        }
+    }
+
+    /// Умолчания разведены по форме, и это замысел: стенд открыт как остальные
+    /// его порты, служба разработчика — нет.
+    #[test]
+    fn the_stand_is_open_by_default_and_a_developers_service_is_not() {
+        assert_eq!(bind_host_of("", Form::Docker, || "172.17.0.1".into()), "0.0.0.0", "контейнер стенда — как остальные его порты");
+        assert_eq!(bind_host_of("   ", Form::Docker, || "172.17.0.1".into()), "0.0.0.0", "пробелы — то же пусто");
+        assert_eq!(bind_host_of("", Form::Host, || "172.17.0.1".into()), "172.17.0.1", "служба — как вычислится само");
+        assert_eq!(bind_host_of("   ", Form::Host, || "127.0.0.1".into()), "127.0.0.1", "служба, пробелы — то же пусто");
     }
     use super::*;
 

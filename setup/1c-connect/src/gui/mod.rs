@@ -2653,6 +2653,12 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // Пусто — только у `serve`: смертельный отказ ушёл выходом выше (`refuse` не возвращается). Почему значок не дался, здесь
         // не утверждаем: поводов у `tray::build` несколько, и про рабочий стол говорит факт ОС, а не этот отказ.
         let tray = tray_result.ok();
+        // Доказательство поднятого GTK забирается ЗДЕСЬ, пока значок ещё не
+        // уехал в `Ui`: ниже он перемещается полем структуры, и спросить его
+        // после этого нечем — линуксовая сборка на этом и упала, а windows-
+        // сборка дефекта не видит (ветка под `cfg`).
+        #[cfg(target_os = "linux")]
+        let gtk = tray.as_ref().map(|t| t.gtk());
         if let Some(tray) = &tray {
             // Пункт подменю «Запись в базу» строился без ведома сохранённого
             // потолка и всегда отмечал «Только чтение» первым — здесь сразу
@@ -2811,7 +2817,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // того, как он сказал человеку «Доступ к 1С включён» (живой прогон
         // 25.11 на стенде: не держалась ни одна учётная запись).
         #[cfg(target_os = "linux")]
-        if let Some(gtk) = tray.as_ref().map(|t| t.gtk()) {
+        if let Some(gtk) = gtk {
             cx.spawn(async move |cx| loop {
                 cx.background_executor().timer(tray::PUMP).await;
                 cx.update(|_| gtk.pump());

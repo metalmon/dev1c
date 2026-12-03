@@ -612,11 +612,19 @@ jobs:
       # dev1c-kit ниже, но тот везёт с собой архивы образов и весит больше
       # трёх гигабайт: качать их ради двухсот мегабайт программы незачем, и
       # такое скачивание уже дважды обрывалось на получасе.
+      # include-hidden-files — не осторожность, а условие годности комплекта:
+      # по умолчанию `upload-artifact` ВЫБРАСЫВАЕТ точечные файлы, а в комплекте
+      # они есть (`vrunner/lib/opm/oscript_modules/1bdd/.vscode/*`, три файла
+      # зависимости vrunner). Без ключа скачанный комплект не проходит
+      # собственную сверку — `1c-connect verify` говорит «комплект повреждён —
+      # скопируйте его заново», и человек копирует заново ровно то же самое.
+      # Поймано 3.12 при сборке комплекта на отправку клиенту.
       - uses: actions/upload-artifact@v4
         with:
           name: 1c-connect-kit
           path: dist/1c-connect/
           retention-days: 14
+          include-hidden-files: true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -625,6 +633,8 @@ jobs:
           retention-days: 14
           # The image inside is already a .gz — re-compressing wastes minutes
           compression-level: 0
+          # Тот же довод, что у комплекта выше: внутри он же.
+          include-hidden-files: true
 
       - name: Container logs on failure
         if: failure()

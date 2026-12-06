@@ -52,11 +52,11 @@ const FOLDER_SVG: &[u8] = include_bytes!("../../icons/folder.svg");
 /// «справа от поля иконка копировать, как открыть диалог выбора папки, у нас уже есть»). Своего рисования кнопки это не заводит: образец
 /// берётся готовый, меняется только глиф.
 const COPY_SVG: &[u8] = include_bytes!("../../icons/copy.svg");
-/// Стрелки раскрытия строки списка — ПАРА одного вида, вниз и вверх (владелец 10.11: «иконки какие-то похожие наверно должны быть, типа
-/// стрелка вверх, стрелка вниз, разве нет?»). Прежде здесь стояли значок настроек и шеврон вверх — два разных глифа на одно действие,
-/// и человеку приходилось догадываться, что это одна и та же кнопка.
-const CHEVRON_DOWN_SVG: &[u8] = include_bytes!("../../icons/chevron-down.svg");
-const CHEVRON_UP_SVG: &[u8] = include_bytes!("../../icons/chevron-up.svg");
+/// Крестик «скрыть» и плюс «новое соединение». Нарисованные, а не набранные: до 6.12 здесь стояли знаки `✕` и `+` прямо в подписи, и
+/// рядом с настоящими значками они читались чужими — другой вес, другой размер, другое выравнивание, и зависят они от шрифта, а не от
+/// нашего набора. Вес и габариты те же, что у `menu.svg`.
+const CLOSE_SVG: &[u8] = include_bytes!("../../icons/close.svg");
+const PLUS_SVG: &[u8] = include_bytes!("../../icons/plus.svg");
 
 fn icon() -> Arc<Image> {
     static I: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
@@ -2140,6 +2140,18 @@ pub enum Group {
     Dialling(Dialling),
 }
 
+impl Group {
+    /// Начинает ли группа НОВЫЙ смысловой блок карточки — тот, что закон окна называет отдельной группой: «как это работает», поля
+    /// базы, папка документов, код и разрешения.
+    ///
+    /// От ответа зависит только ритм: внутри блока шаг 8 px, на стыке его удваивает распорка. Назван он здесь, рядом с самим
+    /// перечислением групп, а не в отрисовке: новая группа получит свой ответ в том же месте, где её заводят, а не через два экрана
+    /// от него.
+    pub fn starts_block(&self) -> bool {
+        matches!(self, Group::BasePath | Group::Project | Group::Accepting(_) | Group::Dialling(_))
+    }
+}
+
 /// Что показывает открытая карточка: группы по порядку.
 ///
 /// **Состав — свойство СОЧЕТАНИЯ, а не отрисовки** (спека сочетаний, «состав полей сочетания — свойство соединения»). Поля берутся
@@ -2694,7 +2706,11 @@ fn resolve_selected<'a>(cfg: &'a cfg::Cfg, selected: &str) -> &'a Connection {
 ///
 /// 8 px — не в точности «как было». Прежний `rounded_lg()` это `rems(0.5)`,
 /// половина `rem_size` окна, а `rem_size` ставит `Root` из темы
-/// (`font.size` = 15), то есть угол рисовался радиусом 7,5 px. Теперь на
+/// (`font.size`; с 6.12.2026 это 13, прежде 15), то есть угол рисовался
+/// радиусом 6,5 px, а до смены кегля — 7,5. Отсюда же следует общее:
+/// **все отступы окна считаются от кегля**, и переход 15 → 13 сжал их
+/// на пятую часть везде разом — это часть плотности, которую просил
+/// владелец, а не отдельная правка. Теперь на
 /// Windows ровно 8 px — то самое число, которое спека называет радиусом окна
 /// (`radius.lg` темы), но заданное здесь прямо, а не посчитанное от размера
 /// шрифта. Глазом полпикселя не видно; сказано, чтобы следующий не искал
@@ -3297,11 +3313,11 @@ impl Panel {
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_dir(target.clone(), cx)))
         };
+        // Ряд «поле плюс значок» собирается КОНСТРУКТОРОМ, а не здесь. Своя копия жила тут до 6.12 и ровно это и доказала: правку
+        // «кнопку сростить с полем» приняла `parts::field_icon`, а на экране ничего не изменилось — экран собирала копия. Примитив
+        // остался без единого вызова, и его правило перестало что-либо значить.
         let path_row = |label: String, caption: Hsla, state: &Entity<InputState>, pick: KitButton, window: &Window, cx: &App| {
-            v_flex()
-                .gap_1()
-                .child(div().text_size(px(13.)).text_color(caption).child(label))
-                .child(h_flex().gap_2().items_center().child(div().flex_1().child(Self::input(state, accent, window, cx))).child(pick))
+            parts::field_icon(caption, label, Self::input(state, accent, window, cx), pick)
         };
         let name = c.name.clone();
         // Профиль — поле КАРТОЧКИ (решение владельца 7 плана «Модель
@@ -3323,12 +3339,19 @@ impl Panel {
         // Правится оно карандашом у того же заголовка — решение владельца: «на базовом имени при наведении нужна иконка редактирования
         // справа». Поле ввода (`fields.name`) никуда не делось: по карандашу оно встаёт НА МЕСТО заголовка, и пишет его та же
         // `save::rename`.
-        let mut col = v_flex().gap_3().pt_1().child({
+        // Шаг ВНУТРИ блока — `gap_2`; между блоками его удваивает с лишним распорка (`Group::starts_block` ниже). Ровный шаг через
+        // всю карточку не разделял ничего: шесть подписей шли одинаково, и группы, которые закон окна называет разными, читались
+        // одним списком полей.
+        //
+        // Числа здесь НЕ пиксели: единицы отступов считаются от `rem_size`, а он равен кеглю темы (13), так что `gap_2` — это 6,5 px,
+        // а распорка `h_1` — 3,25. Называть их «восемь» и «четыре» значило бы повторить ту же ошибку, из-за которой выше стояла
+        // стойкая неправда про кегль 15.
+        let mut col = v_flex().gap_2().pt_1().child({
             let name = c.name.clone();
             v_flex()
                 .gap_1()
                 .min_w_0()
-                .child(div().text_size(px(13.)).text_color(caption).child("Это соединение"))
+                .child(div().text_size(px(12.)).text_color(caption).child("Это соединение"))
                 // Первый вопрос карточки (спека, «Вопросов в карточке
                 // два», порядок ответов — из её же таблицы: «Всё на
                 // одной машине» · «Принимаю подключения» · «Подключаюсь
@@ -3381,6 +3404,11 @@ impl Panel {
             dialling_block(&c, partner)
         };
         for group in card_view(&c, shown, block, dialling) {
+            // Распорка перед новым блоком — и ТОЛЬКО перед ним. Линии карточка не держит (закон окна её не требует, а на плоском
+            // полотне она добавила бы границу там, где нет предмета); разделяет пустота, и разделять ей есть что только на стыке.
+            if group.starts_block() {
+                col = col.child(div().h_1());
+            }
             match group {
                 // «Где база» — второй вопрос карточки, виден только когда первый
                 // ответ не «Всё на одной машине» (спека: «второй вопрос при нём не
@@ -3535,7 +3563,7 @@ impl Panel {
                                 }))
                         };
                         col = col.child(
-                            v_flex().gap_1().child(div().text_size(px(13.)).text_color(caption).child("Код подключения")).child(
+                            v_flex().gap_1().child(div().text_size(px(12.)).text_color(caption).child("Код подключения")).child(
                                 h_flex()
                                     .gap_2()
                                     .items_center()
@@ -3545,7 +3573,7 @@ impl Panel {
                         );
                     }
                     if let Some(why) = block.code_note {
-                        col = col.child(div().text_size(px(13.)).text_color(caption).child(why));
+                        col = col.child(div().text_size(px(12.)).text_color(caption).child(why));
                     }
                     // Орудие выдачи — только там, где код вправду выдают (`Accepting::can_issue`): у карточки с базой на другом компьютере
                     // кнопка рядом с объяснением «кода не будет» означала бы «а всё-таки попробуйте».
@@ -3564,7 +3592,7 @@ impl Panel {
                         );
                     }
                     if !block.enrolled.is_empty() {
-                        col = col.child(div().text_size(px(13.)).text_color(caption).child(block.enrolled));
+                        col = col.child(div().text_size(px(12.)).text_color(caption).child(block.enrolled));
                     }
                     for (n, p) in block.parties.into_iter().enumerate() {
                         let card = card_name.clone();
@@ -3607,7 +3635,7 @@ impl Panel {
                 // за сегодняшнюю работу.
                 Group::Dialling(block) => {
                     col = col.child(div().h(px(1.)).bg(caption.opacity(0.25)));
-                    col = col.child(div().text_size(px(13.)).text_color(caption).child("Код подключения"));
+                    col = col.child(div().text_size(px(12.)).text_color(caption).child("Код подключения"));
                     // Кнопки рядом с полем НЕТ: главное действие карточки живёт в правом слоте подвала (`main_button` → `LinkAct::Dial`).
                     // Поле во всю ширину — ему и ширина достаётся вся.
                     col = col.child(Self::input(&self.fields.code, accent, window, cx));
@@ -3676,7 +3704,7 @@ impl Panel {
     fn row(label: &str, caption: Hsla, accent: Hsla, input: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement {
         v_flex()
             .gap_1()
-            .child(div().text_size(px(13.)).text_color(caption).child(label.to_string()))
+            .child(div().text_size(px(12.)).text_color(caption).child(label.to_string()))
             .child(Self::input(input, accent, window, cx))
     }
 }
@@ -3688,7 +3716,10 @@ impl Render for Panel {
         self.sync_issued(window, cx);
         let t = cx.theme();
         let (bg, border, fg, accent) = (t.background, t.border, t.foreground, t.primary);
-        let (success, warning, danger, card_bg, window_border) = (t.success, t.warning, t.danger, t.secondary, t.window_border);
+        let (success, warning, danger, window_border) = (t.success, t.warning, t.danger, t.window_border);
+        // Заливка ВЫДЕЛЕННОЙ строки — нейтральная и своя: `secondary` под ней
+        // слишком близок к полотну, а жёлтый поверхности не красит.
+        let picked_bg = t.accent;
         // Цвета точек состояния берём ЗНАЧЕНИЯМИ, а не через `t`: тема одолжена у `cx`, а строки списка ниже зовут `cx` на запись.
         let dot_of = {
             let (off, busy, up, down, warn) = (t.muted_foreground, t.primary, t.success, t.danger, t.warning);
@@ -3815,11 +3846,7 @@ impl Render for Panel {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("1c-connect"))
             .child(div().flex_1().window_control_area(WindowControlArea::Drag))
             .child(
-                KitButton::new("hide")
-                    .ghost()
-                    .compact()
-                    .label("✕")
-                    .tooltip("Скрыть (Esc). Программа остаётся в трее")
+                parts::button_icon("hide", CLOSE_SVG, "Скрыть (Esc). Программа остаётся в трее")
                     .on_click(|_, window, cx| hide_window(window, cx)),
             );
 
@@ -3827,12 +3854,13 @@ impl Render for Panel {
         // прыгающая высота окна из-за переменного числа строк). Акцент здесь
         // только у переключателя. На ходу операции переключатель заблокирован
         // (`Switch::disabled`): дёргать туннель посреди git-обмена незачем.
-        let status = parts::card(card_bg, border)
+        let status = parts::band(border)
             .flex()
             .flex_row()
             .items_center()
             .gap_3()
-            .p_3()
+            .px_3()
+            .py_2()
             .child(div().size_3().flex_shrink_0().rounded_full().bg(parts::dot(c.dot, &theme)))
             .child({
                 // Имя базы дописывается в тот же заголовок через « · », как
@@ -3921,7 +3949,7 @@ impl Render for Panel {
                         // Пустая «Связь»: вопрос и два ответа на него,
                         // каждый — кнопка, заводящая первую карточку со
                         // своей ролью (задача 11).
-                        Body::Ask(q) => div().min_w_0().text_size(px(13.)).text_color(caption).child(q).into_any_element(),
+                        Body::Ask(q) => div().min_w_0().text_size(px(12.)).text_color(caption).child(q).into_any_element(),
                         Body::Answer(label, role) => KitButton::new(SharedString::from(format!("answer-{role}")))
                             .outline()
                             .w_full()
@@ -3943,6 +3971,9 @@ impl Render for Panel {
                                     // перевязывать поля не о чем (событие
                                     // всплывает и из полей внутри её
                                     // карточки).
+                                    //
+                                    // Раскрытие живёт НЕ здесь, а на заголовке строки (`head_click` ниже) — ровно по этой причине:
+                                    // сюда событие приходит и из поля ввода, и карточка схлопывалась бы под рукой.
                                     if this.selected == name {
                                         return;
                                     }
@@ -3977,21 +4008,38 @@ impl Render for Panel {
                                     );
                                 }
                             });
-                            // **Выделенная строка видна рамкой**, а не только раскрытой формой под ней (решение владельца 10.11): в
-                            // свёрнутом списке выбор иначе ничем не показан, и человек не знает, над чем работает подвал. Текущее
-                            // соединение говорит о себе отметкой в `row_marks` — это РАЗНЫЕ вещи: выделено то, что человек смотрит,
-                            // текущее — то, с чем работают инструменты и агент.
-                            // Выделение — тонкой обводкой, а не заливкой акцентом: акцент во всю рамку читался грубо (владелец 10.11).
-                            let mut row = parts::card(card_bg, if picked { accent.opacity(0.55) } else { border })
+                            // Раскрытие по щелчку в ЗАГОЛОВОК строки (владелец 6.12: «в философии Zed и Delta»). Прежде им ведала
+                            // стрелка справа — кнопка действия в строке, которой по закону окна не бывает, и стояла она только у
+                            // выделенной строки: у соседнего соединения видимого входа не было вовсе. Теперь вход один у всех: первый
+                            // щелчок выбирает строку, второй раскрывает её.
+                            //
+                            // Именно на заголовке, а не на всей строке: щелчок всплывает и из полей раскрытой карточки, и карточка
+                            // схлопывалась бы под рукой.
+                            let head_click = cx.listener({
+                                let name = name.clone();
+                                move |this: &mut Self, _, _, cx: &mut Context<Self>| {
+                                    if this.selected == name {
+                                        this.expanded = !this.expanded;
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                            // **Выделенная строка видна** (решение владельца 10.11): в свёрнутом списке выбор иначе ничем не показан,
+                            // и человек не знает, над чем работает подвал. Текущее соединение говорит о себе отметкой в `row_marks` —
+                            // это РАЗНЫЕ вещи: выделено то, что человек смотрит, текущее — то, с чем работают инструменты и агент.
+                            let mut row = parts::row_box(picked_bg, picked, open)
                                 .id(SharedString::from(format!("row-{i}")))
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .p_3()
+                                .px_3()
+                                .py_2()
                                 .cursor_pointer()
                                 .on_click(click)
                                 .child(
                                     h_flex()
+                                        .id(SharedString::from(format!("head-{i}")))
+                                        .on_click(head_click)
                                         .gap_2()
                                         .items_center()
                                         // **Текущее соединение — полосой, а не словом** (владелец 10.11: «текущее подключение должно
@@ -4037,57 +4085,19 @@ impl Render for Panel {
                                                 .child(name.clone())
                                                 .into_any_element()
                                         })
-                                        // **Меню соединения — в самой строке** (владелец 10.11: «нет возможности удаления подключения;
-                                        // наверно вместо значка карандаша надо наши три линии, меню, где будет и удаление, и
-                                        // переименовывание, и сделать текущим»). Удаление в продукте было — в меню ПОДВАЛА, то есть в
-                                        // другом конце окна от карточки, над которой человек работает; найти его там он не смог.
-                                        // Действия принадлежат СОЕДИНЕНИЮ, а строка и есть соединение — здесь им и место.
-                                        //
-                                        // **Значок стоит ВСЕГДА, а не по наведению.** Пряча его, мы получали кнопку, которая исчезает
-                                        // под своим же открытым меню: курсор уходит с строки на пункт, наведение кончается, и меню
-                                        // висит само по себе (владелец 10.11: «это выглядит связно? у тебя кнопка пропадает по
-                                        // ховеру»). Один тихий значок в строке дешевле, чем орган, пропадающий в работе.
-                                        .child(div().w(px(24.)).flex_shrink_0().child({
-                                            // Что стоит на главной кнопке, из меню выбрасывается: иначе «Сделать текущим»
-                                            // было бы и в подвале, и здесь. У невыделенной строки главной кнопки нет вовсе.
-                                            let primary = if picked { main.act } else { None };
-                                            let items = link_menu(cx.global::<Ui>(), &name, primary);
-                                            let subject = name.clone();
-                                            parts::button_icon(SharedString::from(format!("menu-{i}")), MENU_SVG, "Действия с соединением")
-                                                .dropdown_menu(move |menu, _, _| {
-                                                    let mut menu = parts::menu(Slot::List, menu);
-                                                    for (label, act) in items.iter().copied() {
-                                                        let subject = subject.clone();
-                                                        menu = menu.item(parts::menu_item(label, move |window, cx| {
-                                                            run_link_act(window, cx, act, &subject)
-                                                        }));
-                                                    }
-                                                    menu
-                                                })
-                                        }))
-                                        // Стрелка раскрытия — у ВЫДЕЛЕННОЙ строки, и слот под неё тоже постоянный.
-                                        .child(div().w(px(24.)).flex_shrink_0().when(picked, |d| {
-                                            d.child(
-                                                parts::button_icon(
-                                                    SharedString::from(format!("open-{i}")),
-                                                    if open { CHEVRON_UP_SVG } else { CHEVRON_DOWN_SVG },
-                                                    if open { "Свернуть" } else { "Настройки соединения" },
-                                                )
-                                                .on_click(cx.listener(
-                                                    |this: &mut Self, _, _, cx: &mut Context<Self>| {
-                                                        this.expanded = !this.expanded;
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            )
-                                        })),
+                                        // **Органов действия в строке нет** — ни меню, ни стрелки (решение владельца 6.12, закон окна,
+                                        // «Список связей: чего не бывает — кнопок действия в строке»). С 10.11 по 6.12 здесь стояли
+                                        // оба: меню соединения переехало сюда из подвала ради видимости удаления, а стрелка раскрывала
+                                        // карточку. Меню вернулось в подвал — на своё место по закону, — а раскрытие стало щелчком по
+                                        // самой строке, то есть тем же, чем она и выбирается.
+                                        ,
                                 )
                                 // Вторая строка — только там, где `Row`
                                 // принёс базу (у текущего соединения):
                                 // двухплановые строки у десяти заказчиков
                                 // дали бы двадцать строк в окне 380 точек.
                                 .when_some(r.base.clone(), |d, base| {
-                                    d.child(div().min_w_0().text_size(px(13.)).text_color(caption).child(base))
+                                    d.child(div().min_w_0().text_size(px(12.)).text_color(caption).child(base))
                                 });
                             if open {
                                 row = row.child(self.link_card(caption, accent, window, cx));
@@ -4104,7 +4114,8 @@ impl Render for Panel {
                         // при нажатии остаётся.
                         Body::Add => KitButton::new("add-link")
                             .ghost()
-                            .label("+ Новое соединение")
+                            .icon(Icon::default().data(PLUS_SVG))
+                            .label("Новое соединение")
                             .disabled(busy_now)
                             .dropdown_menu(|menu, _, _| {
                                 let mut menu = parts::menu(Slot::List, menu);
@@ -4142,14 +4153,14 @@ impl Render for Panel {
                 if let Some(say) = nothing_to_show(facts.is_empty(), rows.is_empty()) {
                     rows.push((None, say, String::new()));
                 }
-                let row = || parts::card(card_bg, border).flex().flex_row().gap_3().items_center().px_3().py_2();
+                let row = || parts::band(border).flex().flex_row().gap_3().items_center().px_3().py_2();
                 let fact = |d: Dot, title: String, detail: String| {
                     row().child(div().size_2().flex_shrink_0().rounded_full().bg(parts::dot(d, &theme))).child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(14.)).child(title))
-                            .child(div().text_size(px(13.)).text_color(caption).child(detail)),
+                            .child(div().text_size(px(13.)).child(title))
+                            .child(div().text_size(px(12.)).text_color(caption).child(detail)),
                     )
                 };
                 Self::scrolled(
@@ -4181,13 +4192,13 @@ impl Render for Panel {
                         // забыл.
                         .child(v_flex().gap_2().children(facts.into_iter().map(|(d, title, detail)| match d {
                             Some(d) => fact(d, title, detail),
-                            None => row().child(div().flex_1().min_w_0().text_size(px(13.)).text_color(caption).child(title)),
+                            None => row().child(div().flex_1().min_w_0().text_size(px(12.)).text_color(caption).child(title)),
                         })))
                         .child(v_flex().gap_2().children(rows.into_iter().map(|(d, title, detail)| {
                             // Подсказка — не факт о проекте: мелкий текст без кружка.
                             match d {
                                 Some(d) => fact(d, title, detail),
-                                None => row().child(div().flex_1().min_w_0().text_size(px(13.)).text_color(caption).child(title)),
+                                None => row().child(div().flex_1().min_w_0().text_size(px(12.)).text_color(caption).child(title)),
                             }
                         }))),
                 )
@@ -4301,7 +4312,9 @@ impl Render for Panel {
         // Меню закрывается само; пункты зовут те же `gui::*`, что и кнопки.
         // Своё имя на вкладку: меню помнит построенные пункты по имени
         // кнопки, и общее имя подсунуло бы «Журналу» пункты «Проекта».
-        let more = |id: &'static str| KitButton::new(id).ghost().icon(Icon::default().data(MENU_SVG)).tooltip("Ещё");
+        // Кнопка «Ещё» — тот же примитив, что и всякая кнопка-значок окна. Своя сборка жила здесь и расходилась с ним молча: ровно
+        // так же молча разошёлся ряд «поле плюс значок» (`path_row` выше), и правка конструктора не доехала до экрана.
+        let more = |id: &'static str| parts::button_icon(id, MENU_SVG, "Ещё");
 
         let foot_actions: AnyElement = match tab {
             gui::Tab::Link => {
@@ -4318,10 +4331,11 @@ impl Render for Panel {
                 // кнопки (`hint`, `.tooltip(h)` ниже) — левого слота подвала
                 // с 9.11 не осталось вовсе, второй надписи рядом и подавно.
                 let allowed = can_save(dirty != Dirty::No, busy_now, has_progress);
-                // **Меню подвала у «Связи» больше нет: оно переехало в строку** (владелец 10.11). Действия принадлежат соединению, а
-                // соединение — это строка списка; держать их в другом конце окна значило прятать: удаление в продукте было, а человек
-                // его не нашёл. В подвале остаётся ровно одно главное действие, как и велит закон окна.
-                let link_items: Vec<(&'static str, LinkAct)> = Vec::new();
+                // **Меню соединения — в подвале** (решение владельца 6.12, закон окна: «Строение. Слева — предмет. Справа — ОДНО
+                // главное действие. Между ними — меню прочих действий»). С 10.11 по 6.12 оно стояло в строке списка — так его завели,
+                // когда удаление не находилось в подвале; закон окна с тех пор назвал строку местом, где кнопок действия не бывает, и
+                // меню вернулось. Предмет, над которым оно работает, — ВЫДЕЛЕННАЯ строка, и она же подсвечена в списке.
+                let link_items: Vec<(&'static str, LinkAct)> = link_menu(cx.global::<Ui>(), &main.subject, main.act);
                 let (label, act) = (main.label, main.act);
                 let menu_subject = main.subject.clone();
                 let click_subject = main.subject.clone();
@@ -4496,7 +4510,7 @@ impl Render for Panel {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .text_size(px(15.))
+            .text_size(px(13.))
             .border_1()
             .border_color(window_border)
             // Скругление — только там, где его видно (`window_radius`): на
@@ -5429,21 +5443,18 @@ mod tests {
         // задачи 12 читает `base_is_here()`, а не сырое поле.
         let there = Connection { base_here: false, mode: "tunnel".into(), ..Default::default() };
         assert_eq!(publication_switch_label(&there), None, "базы здесь нет — публиковать нечего");
+        // Слова спрашиваются у СЛОВАРЯ, а не выписаны здесь. Своя копия стояла тут до 6.12 и ровно тем и кончилась: закон окна
+        // потребовал законных слов публикации («программа публикует сама» вместо кухонного «коннектора»), правка легла в словарь —
+        // и упал этот тест, не найдя в нём ошибки. Копия сторожила не то, что хотела: не соответствие ярлыка значению, а своё
+        // совпадение со словарём, то есть «две меры на один вопрос» — та самая порода, против которой её и писали.
+        let [auto_answer, webserver_answer] = link::publication_answers();
         let here = Connection { base_here: true, publication: "webserver".into(), ..Default::default() };
-        assert_eq!(publication_switch_label(&here), Some("Публикует платформа 1С"));
+        assert_eq!(publication_switch_label(&here), Some(webserver_answer.0));
         let auto = Connection { base_here: true, publication: "auto".into(), ..Default::default() };
-        assert_eq!(publication_switch_label(&auto), Some("Публикует коннектор"));
-        // Слова — из единственного словаря (`link::publication_answers`), а не
-        // своя копия тех же строк здесь: два списка расходятся на первой же
-        // правке слова (находка Important 2 ревью круга починки 1 задачи 16 —
-        // ровно это уже случилось с ответами «Это соединение»).
-        //
-        // Порядок в паре — «слова, значение», как у соседей по словарю
-        // (`LOCAL_ANSWER`, `onboarding_answers`; Minor 2 ревью всей ветки):
-        // этот тест и есть то, что падёт, если его опять перевернут.
-        assert_eq!(link::publication_answers().map(|(words, _)| words), ["Публикует коннектор", "Публикует платформа 1С"]);
-        // А значения в toml прежние: их читает `Cfg::base_url` и проверяет
-        // `Connection::validate`.
+        assert_eq!(publication_switch_label(&auto), Some(auto_answer.0));
+        // Порядок в паре — «слова, значение», как у соседей по словарю (`LOCAL_ANSWER`, `onboarding_answers`; Minor 2 ревью всей
+        // ветки). Переворот пары ловится этой же строкой: перевёрнутый словарь отдаст сюда слова, а не `auto`/`webserver`.
+        // Сами значения в toml неизменны — их читает `Cfg::base_url` и проверяет `Connection::validate`.
         assert_eq!(link::publication_answers().map(|(_, value)| value), ["auto", "webserver"]);
     }
 

@@ -1,0 +1,402 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-06T18:00:00Z",
+  "title": "Design System: 1c-connect",
+  "extensions": {
+    "colorMeta": {
+      "yellow-1c": {
+        "role": "primary",
+        "displayName": "1C Yellow",
+        "canonical": "#FACC1F",
+        "tonalRamp": [
+          "#3D3100",
+          "#6B5600",
+          "#9A7C00",
+          "#C9A300",
+          "#E8B800",
+          "#FACC1F",
+          "#FBE07A",
+          "#FEF6D6"
+        ]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#1B1B1B",
+          "#2E2E2E",
+          "#6B6B6B",
+          "#A8A8A4",
+          "#D6D6D3",
+          "#E4E4E2",
+          "#F7F7F6",
+          "#FFFFFF"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Night",
+        "canonical": "#1B1B1B",
+        "tonalRamp": [
+          "#111111",
+          "#1B1B1B",
+          "#222222",
+          "#2E2E2E",
+          "#3A3A3A",
+          "#4A4A4A",
+          "#8C8C8C",
+          "#D6D6D4"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel Grey",
+        "canonical": "#F7F7F6",
+        "tonalRamp": [
+          "#1F1F1F",
+          "#3A3A3A",
+          "#6B6B6B",
+          "#A8A8A4",
+          "#D0D0CD",
+          "#E8E8E5",
+          "#F0F0EE",
+          "#F7F7F6"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#1A1A1A",
+        "tonalRamp": [
+          "#000000",
+          "#1A1A1A",
+          "#3A3A3A",
+          "#6B6B6B",
+          "#8C8C8C",
+          "#C9C9C6",
+          "#E4E4E2",
+          "#FFFFFF"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#E4E4E2",
+        "tonalRamp": [
+          "#2A2A2A",
+          "#2E2E2E",
+          "#6B6B6B",
+          "#A8A8A4",
+          "#D6D6D3",
+          "#E4E4E2",
+          "#EEEEEC",
+          "#FFFFFF"
+        ]
+      },
+      "field-stroke": {
+        "role": "neutral",
+        "displayName": "Field Stroke",
+        "canonical": "#D6D6D3",
+        "tonalRamp": [
+          "#2E2E2E",
+          "#3A3A3A",
+          "#6B6B6B",
+          "#A8A8A4",
+          "#C9C9C6",
+          "#D6D6D3",
+          "#E8E8E5",
+          "#F7F7F6"
+        ]
+      },
+      "picked": {
+        "role": "neutral",
+        "displayName": "Selected Row",
+        "canonical": "#F0F0EE",
+        "tonalRamp": [
+          "#1F1F1F",
+          "#272727",
+          "#2C2C2C",
+          "#6B6B6B",
+          "#C9C9C6",
+          "#EDEDEA",
+          "#F0F0EE",
+          "#F7F7F6"
+        ]
+      },
+      "state-up": {
+        "role": "secondary",
+        "displayName": "State Green",
+        "canonical": "#1A7F43",
+        "tonalRamp": [
+          "#06301A",
+          "#0E5330",
+          "#1A7F43",
+          "#2FA05C",
+          "#4CAF6E",
+          "#7CCB96",
+          "#AEE2C0",
+          "#E2F6E9"
+        ]
+      },
+      "state-warn": {
+        "role": "secondary",
+        "displayName": "State Amber",
+        "canonical": "#8A5A00",
+        "tonalRamp": [
+          "#2E1C00",
+          "#573700",
+          "#8A5A00",
+          "#B07600",
+          "#D9A441",
+          "#E9C57E",
+          "#F4DFB4",
+          "#FCF3E2"
+        ]
+      },
+      "state-down": {
+        "role": "secondary",
+        "displayName": "State Red",
+        "canonical": "#B3261E",
+        "tonalRamp": [
+          "#3A0B07",
+          "#731712",
+          "#B3261E",
+          "#D1483F",
+          "#E5786F",
+          "#F09A92",
+          "#F8C5C0",
+          "#FCE9E7"
+        ]
+      },
+      "link": {
+        "role": "tertiary",
+        "displayName": "Deep Link Blue",
+        "canonical": "#2A5DB0",
+        "tonalRamp": [
+          "#0C1D3A",
+          "#1F4788",
+          "#2A5DB0",
+          "#3A72CC",
+          "#7FA8E8",
+          "#9CBDF0",
+          "#C5D8F7",
+          "#E8F0FD"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "Connection name and status headline. The only SemiBold in the window."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Everything the window says; the window's base size."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field captions, row sub-lines, card sub-text, timestamps. Half-strength ink."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Lilex 12px, declared in the theme; not used in this window's chrome."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "progress-thumb",
+        "value": "1400ms ease-in-out, looping, thumb 40% width travelling -40%..100%",
+        "purpose": "The only animation in the window: the 2px working bar under the tab strip."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "window-min",
+        "value": "380px",
+        "purpose": "Minimum window width; the layout is a single fixed column and does not reflow."
+      }
+    ],
+    "constants": [
+      {
+        "name": "LIST_W",
+        "value": "340px",
+        "purpose": "List rows and the dropdowns opened from them."
+      },
+      {
+        "name": "FIELD_W",
+        "value": "314px",
+        "purpose": "Card fields and their selector menus. LIST_W - 26px (12px card padding each side plus border); held by a test."
+      },
+      {
+        "name": "rem",
+        "value": "13px",
+        "purpose": "The window rem is the theme font size (Root reads font.size), so every rem-relative gap resolves against 13, not 16. Stated in panel.rs: 13 since 6.12.2026, 15 before, and the 15 → 13 move shrank every nominal spacing by a fifth at once."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single yellow fill on screen; one per window, in the footer.",
+      "html": "<button class=\"ds-btn-primary\">Сохранить</button>",
+      "css": ".ds-btn-primary { font: 400 13px 'IBM Plex Sans', system-ui, sans-serif; background: #FACC1F; color: #1A1A1A; border: none; border-radius: 4px; height: 29px; padding: 0 12px; cursor: pointer; } .ds-btn-primary:hover { background: #FFD83D; } .ds-btn-primary:active { background: #E8B800; } .ds-btn-primary:focus-visible { outline: 2px solid #FACC1F; outline-offset: 2px; }"
+    },
+    {
+      "name": "Wide Button",
+      "kind": "button",
+      "refersTo": "button-wide",
+      "description": "Outlined, full width, always. The constructor cannot express another width.",
+      "html": "<button class=\"ds-btn-wide\">Новое соединение</button>",
+      "css": ".ds-btn-wide { font: 400 13px 'IBM Plex Sans', system-ui, sans-serif; width: 100%; height: 29px; background: transparent; color: #1A1A1A; border: 1px solid #D6D6D3; border-radius: 4px; cursor: pointer; } .ds-btn-wide:hover { background: #F0F0EE; } .ds-btn-wide:active { background: #E8E8E5; } .ds-btn-wide:focus-visible { outline: 2px solid #FACC1F; outline-offset: 1px; }"
+    },
+    {
+      "name": "Icon Button",
+      "kind": "button",
+      "refersTo": "button-icon",
+      "description": "Ghost 24px drawn glyph with a tooltip. Always visible; never hidden on hover.",
+      "html": "<button class=\"ds-btn-icon\" title=\"Меню\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 6h16\"/><path d=\"M4 12h16\"/><path d=\"M4 18h16\"/></svg></button>",
+      "css": ".ds-btn-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: transparent; color: #1A1A1A; border: none; border-radius: 4px; cursor: pointer; } .ds-btn-icon:hover { background: #F0F0EE; } .ds-btn-icon:active { background: #E8E8E5; } .ds-btn-icon:focus-visible { outline: 2px solid #FACC1F; outline-offset: 1px; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Caption above, outlined value below. The outline is the window's only promise that you may type.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">База</span><input class=\"ds-field-input\" value=\"C:\\\\Users\\\\bucher\\\\Documents\\\\InfoBase\"></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 3.25px; font-family: 'IBM Plex Sans', system-ui, sans-serif; } .ds-field-label { font-size: 12px; color: rgba(26,26,26,0.75); } .ds-field-input { font: 400 13px 'IBM Plex Sans', system-ui, sans-serif; height: 29px; padding: 0 9.75px; color: #1A1A1A; background: #FFFFFF; border: 1px solid #D6D6D3; border-radius: 4px; } .ds-field-input:hover { border-color: #C9C9C6; } .ds-field-input:focus { outline: none; box-shadow: inset 0 -2px 0 0 #FACC1F; }"
+    },
+    {
+      "name": "Path Field With Folder Button",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "field_icon: one joined control. Zero gap, and the button's left corners squared, so the field and its folder button read as a single organ rather than two neighbours.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Папка документов</span><span class=\"ds-fieldicon\"><input class=\"ds-fieldicon-input\" value=\"C:\\\\Users\\\\bucher\\\\Documents\"><button class=\"ds-fieldicon-btn\" title=\"Выбрать папку\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 20a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z\"/></svg></button></span></label>",
+      "css": ".ds-fieldicon { display: flex; align-items: center; max-width: 314px; } .ds-fieldicon-input { font: 400 13px 'IBM Plex Sans', system-ui, sans-serif; flex: 1 1 auto; min-width: 0; height: 29px; padding: 0 9.75px; color: #1A1A1A; background: #FFFFFF; border: 1px solid #D6D6D3; border-radius: 4px; } .ds-fieldicon-input:focus { outline: none; box-shadow: inset 0 -2px 0 0 #FACC1F; } .ds-fieldicon-btn { display: inline-flex; align-items: center; justify-content: center; width: 29px; height: 29px; flex-shrink: 0; background: transparent; color: #1A1A1A; border: 1px solid #D6D6D3; border-radius: 0 4px 4px 0; cursor: pointer; } .ds-fieldicon-btn:hover { background: #F0F0EE; } .ds-fieldicon-btn:focus-visible { outline: 2px solid #FACC1F; outline-offset: 1px; }"
+    },
+    {
+      "name": "Selector",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Two or more answers: an outlined full-width dropdown pinned to FIELD_W. One answer: a plain bordered value row instead, because a list with nothing to choose promises a choice that is not there.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Это соединение</span><button class=\"ds-select\">Всё на одной машине<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg></button></label>",
+      "css": ".ds-select { display: flex; align-items: center; justify-content: space-between; gap: 6.5px; width: 100%; max-width: 314px; height: 29px; padding: 0 9.75px; font: 400 13px 'IBM Plex Sans', system-ui, sans-serif; color: #1A1A1A; background: #FFFFFF; border: 1px solid #D6D6D3; border-radius: 4px; cursor: pointer; } .ds-select:hover { background: #F7F7F6; } .ds-select:focus-visible { outline: 2px solid #FACC1F; outline-offset: 1px; }"
+    },
+    {
+      "name": "Connection Row",
+      "kind": "card",
+      "refersTo": "row",
+      "description": "Two-line list row, marks and text only — no action control of any kind. Selected gets a neutral fill and no border; expanded gets no fill at all. The 3px yellow bar marks the current connection. Clicking the row header selects, then expands; the connection menu lives in the footer.",
+      "html": "<div class=\"ds-row ds-row--picked\"><div class=\"ds-row-top\"><span class=\"ds-row-current\"></span><span class=\"ds-row-dot\"></span><span class=\"ds-row-name\">Бухгалтерия</span></div><div class=\"ds-row-sub\">InfoBase</div></div>",
+      "css": ".ds-row { font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; flex-direction: column; gap: 3.25px; width: 340px; padding: 6.5px 9.75px; border-radius: 6px; background: transparent; cursor: pointer; } .ds-row:hover { background: #F5F5F3; } .ds-row--picked { background: #F0F0EE; } .ds-row-top { display: flex; align-items: center; gap: 6.5px; } .ds-row-current { width: 3px; height: 16px; border-radius: 999px; background: #FACC1F; flex-shrink: 0; } .ds-row-dot { width: 8px; height: 8px; border-radius: 999px; background: rgba(26,26,26,0.4); flex-shrink: 0; } .ds-row-name { font-size: 13px; font-weight: 600; color: #1A1A1A; } .ds-row-sub { font-size: 12px; color: rgba(26,26,26,0.75); padding-left: 17.5px; }"
+    },
+    {
+      "name": "Status Band",
+      "kind": "custom",
+      "refersTo": "band",
+      "description": "The one grouping device: a strip with a 1px bottom hairline and no fill, and no way to acquire one.",
+      "html": "<div class=\"ds-band\"><span class=\"ds-band-dot\"></span><span class=\"ds-band-title\">Доступ к 1С не готов</span></div>",
+      "css": ".ds-band { font-family: 'IBM Plex Sans', system-ui, sans-serif; display: flex; align-items: center; gap: 9.75px; padding: 6.5px 9.75px; background: transparent; border-bottom: 1px solid #E4E4E2; } .ds-band-dot { width: 10px; height: 10px; border-radius: 999px; background: rgba(26,26,26,0.4); flex-shrink: 0; } .ds-band-title { font-size: 13px; font-weight: 600; color: #1A1A1A; }"
+    },
+    {
+      "name": "Tab Strip",
+      "kind": "nav",
+      "refersTo": "band",
+      "description": "Text tabs on a hairline; the active one carries a 2px yellow underline. No segmented box.",
+      "html": "<nav class=\"ds-tabs\"><button class=\"ds-tab ds-tab--active\">Связь</button><button class=\"ds-tab\">Инструменты</button><button class=\"ds-tab\">Журнал</button></nav>",
+      "css": ".ds-tabs { display: flex; gap: 9.75px; border-bottom: 1px solid rgba(228,228,226,0.6); font-family: 'IBM Plex Sans', system-ui, sans-serif; } .ds-tab { font: 400 14px 'IBM Plex Sans', system-ui, sans-serif; background: none; border: none; padding: 4px 2px 6px; color: rgba(26,26,26,0.55); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; } .ds-tab:hover { color: #1A1A1A; } .ds-tab--active { color: #1A1A1A; border-bottom-color: #FACC1F; } .ds-tab:focus-visible { outline: 2px solid #FACC1F; outline-offset: 2px; }"
+    },
+    {
+      "name": "Count Badge",
+      "kind": "chip",
+      "refersTo": "band",
+      "description": "One count per tab slot: red for failing facts, neutral for unread lines. Adds no width beyond the number.",
+      "html": "<span class=\"ds-badge ds-badge--bad\">2</span>",
+      "css": ".ds-badge { font: 400 12px 'IBM Plex Sans', system-ui, sans-serif; display: inline-block; padding: 0 4px; border-radius: 4px; background: #E4E4E2; color: #1A1A1A; } .ds-badge--bad { background: #B3261E; color: #FFFFFF; }"
+    },
+    {
+      "name": "Progress Line",
+      "kind": "custom",
+      "refersTo": "band",
+      "description": "2px track; a 40%-wide yellow thumb loops in 1.4s. At rest the same 2px slot holds a 1px line at its bottom, so the height never moves.",
+      "html": "<div class=\"ds-progress\"><div class=\"ds-progress-thumb\"></div></div>",
+      "css": ".ds-progress { position: relative; width: 100%; height: 2px; overflow: hidden; background: rgba(228,228,226,0.6); } .ds-progress-thumb { position: absolute; top: 0; height: 2px; width: 40%; border-radius: 999px; background: #FACC1F; animation: ds-progress-run 1400ms ease-in-out infinite; } @keyframes ds-progress-run { from { left: -40%; } to { left: 100%; } }"
+    },
+    {
+      "name": "Footer Actions",
+      "kind": "custom",
+      "refersTo": "button-primary",
+      "description": "The window's bottom bar: the ≡ menu of other actions and, right of it, the single primary action. No subject slot.",
+      "html": "<div class=\"ds-foot\"><button class=\"ds-foot-more\" aria-label=\"Ещё\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6h18M3 12h18M3 18h18\"/></svg></button><button class=\"ds-foot-primary\">Включить</button></div>",
+      "css": ".ds-foot { display:flex; align-items:center; justify-content:flex-end; gap:6.5px; padding:9.75px 13px; border-top:1px solid #E4E4E2; font-family:'IBM Plex Sans',system-ui,sans-serif; font-size:13px; } .ds-foot-more { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; background:transparent; color:#1A1A1A; border:none; border-radius:4px; cursor:pointer; } .ds-foot-more:hover { background:#F0F0EE; } .ds-foot-more:focus-visible { outline:2px solid #FACC1F; outline-offset:1px; } .ds-foot-primary { background:#FACC1F; color:#1A1A1A; font:inherit; font-weight:600; border:none; border-radius:4px; padding:6.5px 13px; cursor:pointer; } .ds-foot-primary:hover { background:#FFD83D; } .ds-foot-primary:active { background:#E8B800; } .ds-foot-primary:focus-visible { outline:2px solid #FACC1F; outline-offset:2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Workbench, Not the Web Page",
+    "overview": "This is a GPUI desktop window (Rust, gpui-kit 0.7.3, Windows and Linux) built in the family of Zed and Delta. It is deliberately not what this class of program is usually assembled from: a stack of outlined cards on a grey ground with a coloured hero button at the bottom. Grouping here is carried by a hairline, by the rhythm of 12px captions, and by emptiness. An outline appears only around something you type into.\n\nThe palette is neutral by construction. 1C yellow was once poured over whole surfaces — the title bar, the sidebar, the popup list — and the window read as a web page in a frame. It was replaced on 5.12.2026 and the replacement is guarded by a test (yellow_fills_no_surface in setup/common/src/gui.rs), which fails if any of nine surface tokens is yellow in either theme. Depth is not available: the theme ships shadow: false, and a second test pins that along with 13px type, radius 4/6, and primary #FACC1F.\n\nBoth themes are obligatory and neither is the default. The window follows the operating system unless the person tells it otherwise (setup/1c-connect/src/gui/theme.rs, choice persisted).",
+    "keyCharacteristics": [
+      "Flat, shadowless, hairline-separated; fills read as boxes and boxes are what was removed.",
+      "One accent, four permitted roles, zero surfaces.",
+      "Captions at 12px do the grouping work that rules and headers would otherwise do.",
+      "Density of a tool: rows and fields at 28–30px, a 340px list column.",
+      "Every primitive carries its own rule inside it (setup/1c-connect/src/gui/parts.rs)."
+    ],
+    "rules": [
+      {
+        "name": "The No-Yellow-Surface Rule",
+        "body": "Yellow is permitted on the primary action, the focus ring, selection (including the active tab's 2px underline), and the 3px current-connection bar. It fills no surface — not the title bar, not a sidebar, not a popup, not a list row. This is executable, not advisory: yellow_fills_no_surface.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Dictionary Rule",
+        "body": "A state has one colour, decided in one function. A view that needs a state asks parts::dot; it does not pick a colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two-Weights Rule",
+        "body": "SemiBold is spent only on a connection name and a status headline. A third SemiBold on screen means a hierarchy problem that weight is being asked to hide.",
+        "section": "typography"
+      },
+      {
+        "name": "The Subject-Not-State Rule",
+        "body": "A caption names the subject (\"База\"), never the state (\"База не указана\"). Law 4 of the interface-blocks spec; enforced at the primitive. Wording itself is not settled here: the one audience-dependent caption (папка документов / папка исходников, chosen by gui::panel::folder_label) is an exception written into the spec's «Папка документов» section and its dictionary table — read it there, do not restate or generalize it.",
+        "section": "typography"
+      },
+      {
+        "name": "The Rowless-Action Rule",
+        "body": "A list row holds marks and text only — no menu, no arrow, no button. Row actions live in the footer beside the subject they act on, and the row is opened by clicking its header: first click selects, second expands. The icon set is five and closed (menu, folder, copy, close, plus); there is no chevron.",
+        "section": "components"
+      },
+      {
+        "name": "The Flat-Ground Rule",
+        "body": "A fill on the canvas reads as a box, and boxes inside boxes are what this window removed. A band gets a hairline on the bottom and no fill — parts::band is physically unable to take one.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do separate with a hairline, a 12px caption rhythm, or emptiness — in that order.",
+      "Do spend yellow only on the primary action, the focus ring, selection (text and the 2px active-tab underline), and the 3px current-connection bar.",
+      "Do show state as a dot coloured by parts::dot, and put the word in the tooltip.",
+      "Do build from the constructor in parts.rs, and put a new rule inside its primitive so the wrong thing becomes inexpressible.",
+      "Do call the primitive from the view, and delete any local copy of it. A primitive with no callers is a rule nobody obeys; two of them shipped that way until 6.12.",
+      "Do pin a dropdown to the width of the control that opened it (Slot::List 340px, Slot::Field 314px).",
+      "Do ship both themes at equal standing, following the system by default."
+    ],
+    "donts": [
+      "Don't fill any surface with yellow; a test fails if you do.",
+      "Don't add a shadow, a glow, or a layered surface — the theme ships shadow: false.",
+      "Don't give the expanded card, or any group inside it, a fill or a border; only the input itself is outlined.",
+      "Don't put a short button mid-row in a card; the legal forms are full-width and icon-beside-field.",
+      "Don't hide a control on hover.",
+      "Don't put an action control in a list row — no menu, no arrow, no button. Row actions belong in the footer; the row itself is opened by clicking its header.",
+      "Don't leave a gap between a path field and its folder button; they are one joined control, with the button's left corners squared.",
+      "Don't round anything above 8px.",
+      "Don't word a caption as a state (\"База не указана\"); name the subject.",
+      "Don't let two counts share one badge slot, or two colours decide one state.",
+      "Don't name the footer's subject there; the footer is menu plus one action, and the highlighted row says what it acts on (law, «Подвал»)."
+    ]
+  }
+}

@@ -3566,7 +3566,12 @@ impl Panel {
                         // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
                         // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
                         // ровно до снимка.
-                        col = col.child(parts::field_icon(caption, "Код подключения", Self::input(&self.fields.issued, accent, window, cx), copy));
+                        col = col.child(parts::field_icon(
+                            caption,
+                            "Код подключения",
+                            Self::input(&self.fields.issued, accent, window, cx),
+                            copy,
+                        ));
                     }
                     if let Some(why) = block.code_note {
                         col = col.child(div().text_size(px(12.)).text_color(caption).child(why));
@@ -4080,13 +4085,11 @@ impl Render for Panel {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(name.clone())
                                                 .into_any_element()
-                                        })
-                                        // **Органов действия в строке нет** — ни меню, ни стрелки (решение владельца 6.12, закон окна,
-                                        // «Список связей: чего не бывает — кнопок действия в строке»). С 10.11 по 6.12 здесь стояли
-                                        // оба: меню соединения переехало сюда из подвала ради видимости удаления, а стрелка раскрывала
-                                        // карточку. Меню вернулось в подвал — на своё место по закону, — а раскрытие стало щелчком по
-                                        // самой строке, то есть тем же, чем она и выбирается.
-                                        ,
+                                        }), // **Органов действия в строке нет** — ни меню, ни стрелки (решение владельца 6.12, закон окна,
+                                            // «Список связей: чего не бывает — кнопок действия в строке»). С 10.11 по 6.12 здесь стояли
+                                            // оба: меню соединения переехало сюда из подвала ради видимости удаления, а стрелка раскрывала
+                                            // карточку. Меню вернулось в подвал — на своё место по закону, — а раскрытие стало щелчком по
+                                            // самой строке, то есть тем же, чем она и выбирается.
                                 )
                                 // Вторая строка — только там, где `Row`
                                 // принёс базу (у текущего соединения):
@@ -4436,16 +4439,15 @@ impl Render for Panel {
                     .flex_shrink_0()
                     .when_some(more("more-project", !rest.is_empty()), |d, b| {
                         d.child(b.dropdown_menu(move |menu, _, _| {
-                        let mut menu = parts::menu(Slot::Icon, menu);
-                        for entry in rest.iter().copied() {
-                            menu = match entry {
-                                ProjectMenu::Sep => menu.separator(),
-                                ProjectMenu::Item(label, w) => {
-                                    menu.item(parts::menu_item(label, move |window, cx| run_project_op(window, cx, w)).disabled(busy_now))
-                                }
-                            };
-                        }
-                        menu
+                            let mut menu = parts::menu(Slot::Icon, menu);
+                            for entry in rest.iter().copied() {
+                                menu = match entry {
+                                    ProjectMenu::Sep => menu.separator(),
+                                    ProjectMenu::Item(label, w) => menu
+                                        .item(parts::menu_item(label, move |window, cx| run_project_op(window, cx, w)).disabled(busy_now)),
+                                };
+                            }
+                            menu
                         }))
                     })
                     .when_some(which, |d, w| {
@@ -4468,24 +4470,24 @@ impl Render for Panel {
                 // приходится: кнопки «Ещё» без ответа на вопрос «а есть ли что предложить» эта отрисовка больше не умеет.
                 .children(more("more-log", true).map(|b| {
                     b.dropdown_menu(move |menu, _, _| {
-                    let menu = parts::menu(Slot::Icon, menu);
-                    // «Открыть отчёт last-check.txt» убран (заказчик
-                    // 2026-10-20: зачем два пункта) — файл остаётся, на него
-                    // называет сама строка в журнале после проверки
-                    // (`Ev::Checks` в `mod.rs`).
-                    menu.item(
-                        parts::menu_item("Открыть журнал", |_, cx| {
-                            let path = cx.global::<Ui>().kit.state_path(journal::LOG_FILE);
-                            gui::open_path(cx, &path);
-                        })
-                        .disabled(busy_now),
-                    )
-                    .item(parts::menu_item("Очистить журнал", |_, cx| {
-                        let ui = cx.global_mut::<Ui>();
-                        ui.log.clear();
-                        ui.unread = 0;
-                        cx.refresh_windows();
-                    }))
+                        let menu = parts::menu(Slot::Icon, menu);
+                        // «Открыть отчёт last-check.txt» убран (заказчик
+                        // 2026-10-20: зачем два пункта) — файл остаётся, на него
+                        // называет сама строка в журнале после проверки
+                        // (`Ev::Checks` в `mod.rs`).
+                        menu.item(
+                            parts::menu_item("Открыть журнал", |_, cx| {
+                                let path = cx.global::<Ui>().kit.state_path(journal::LOG_FILE);
+                                gui::open_path(cx, &path);
+                            })
+                            .disabled(busy_now),
+                        )
+                        .item(parts::menu_item("Очистить журнал", |_, cx| {
+                            let ui = cx.global_mut::<Ui>();
+                            ui.log.clear();
+                            ui.unread = 0;
+                            cx.refresh_windows();
+                        }))
                     })
                 }))
                 .child(

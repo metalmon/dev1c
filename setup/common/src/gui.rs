@@ -71,9 +71,22 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(THEME_JSON).unwrap();
         for t in v["themes"].as_array().unwrap() {
             let (name, colors) = (t["name"].as_str().unwrap(), &t["colors"]);
-            for key in ["background", "title_bar.background", "sidebar.background", "popover.background", "secondary.background", "muted.background", "accent.background", "group_box.background", "tab_bar.segmented.background"] {
+            for key in [
+                "background",
+                "title_bar.background",
+                "sidebar.background",
+                "popover.background",
+                "secondary.background",
+                "muted.background",
+                "accent.background",
+                "group_box.background",
+                "tab_bar.segmented.background",
+            ] {
                 let got = colors[key].as_str().unwrap_or_default().to_ascii_uppercase();
-                assert!(!got.starts_with("#FACC1F") && !got.starts_with("#FBED9E") && !got.starts_with("#FFFBE3"), "{name}: поверхность {key} залита жёлтым ({got})");
+                assert!(
+                    !got.starts_with("#FACC1F") && !got.starts_with("#FBED9E") && !got.starts_with("#FFFBE3"),
+                    "{name}: поверхность {key} залита жёлтым ({got})"
+                );
             }
         }
     }

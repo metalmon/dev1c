@@ -22,6 +22,7 @@ pub mod editors;
 pub mod enroll;
 pub mod enrolled;
 pub mod flow;
+pub mod folder;
 pub mod gate;
 #[cfg(feature = "gui")]
 pub mod gui;

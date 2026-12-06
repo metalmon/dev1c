@@ -9,7 +9,7 @@
 //! где файловая система их не различает. Схлопывать их здесь значило бы решать за обмен, какой из двух файлов человека считать
 //! настоящим; это решение принимает `plan::decide`, и принимает одинаково на обеих системах.
 
-use common::integrity::{rel, sha256_file, walk, Links};
+use common::integrity::{rel, sha256_file};
 use std::path::Path;
 
 /// Один файл описи. Отпечаток — тот же sha256, что считает сверка комплекта: второго способа отпечатывать файл в продукте не заводим.
@@ -22,8 +22,14 @@ pub struct Entry {
 
 /// Опись папки целиком, по пути по возрастанию. Порядок прибит нарочно: сравнение двух описей и строки журнала не должны зависеть
 /// от того, в каком порядке их отдала файловая система.
+///
+/// `links` — ссылки и соединения каталогов, которые в обмен НЕ пошли. Пустым это поле бывает почти всегда, но молчать о нём нельзя:
+/// человек положил ярлык в папку намеренно и вправе узнать, что он не поехал.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Listing(pub Vec<Entry>);
+pub struct Listing {
+    pub files: Vec<Entry>,
+    pub links: Vec<String>,
+}
 
 /// Что в обмен не входит.
 ///
@@ -45,21 +51,51 @@ pub fn excluded(rel_path: &str) -> bool {
         || name.ends_with(".tmp")
 }
 
-/// Снять опись папки. Ссылки обходятся как файлы (`Links::Follow`) — тем же приёмом, что у сверки комплекта.
+/// Снять опись папки.
+///
+/// **По ссылкам обход НЕ идёт, и свой обход тут нужен именно поэтому.** Папка обмена — каталог ЧЕЛОВЕКА, а не наш комплект, и это
+/// ровно то различие, которое `integrity::walk` называет своим параметром: в своём каталоге ссылки заводим мы сами и идём по ним, в
+/// чужом — ссылка уводит в чужую цель. Соединение каталогов (`mklink /J`, обычная учётная запись, прав администратора не надо) на
+/// `C:\Users` отправило бы той стороне содержимое всего профиля: это и есть названный владельцем страх «с машины уедет лишнее».
+///
+/// `Links::Refuse` тут тоже не годится: он делает одну ссылку отказом на весь обмен, а человек кладёт ярлыки в папку по своим
+/// причинам, и терять из-за одного ярлыка всю синхронизацию — наказание не по вине. Поэтому ссылки пропускаются и НАЗЫВАЮТСЯ.
 pub fn listing(root: &Path) -> anyhow::Result<Listing> {
     let mut files = Vec::new();
-    walk(root, Links::Follow, &mut files)?;
+    let mut links = Vec::new();
+    collect(root, root, &mut files, &mut links)?;
     let mut out = Vec::with_capacity(files.len());
     for p in files {
         let r = rel(root, &p);
-        if excluded(&r) {
-            continue;
-        }
         let size = p.metadata()?.len();
         out.push(Entry { path: r, size, hash: sha256_file(&p)? });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Listing(out))
+    links.sort();
+    Ok(Listing { files: out, links })
+}
+
+/// Обход без захода по ссылкам. Тип записи спрашивается у самой записи каталога (`DirEntry::file_type`), а она по ссылке не идёт, —
+/// поэтому и соединение каталогов, и висячая ссылка опознаются до того, как их кто-то откроет. Исключения (`excluded`) проверяются
+/// ЗДЕСЬ, на относительном пути: `.git` отсеивается целым каталогом, а не файлом за файлом.
+fn collect(root: &Path, dir: &Path, files: &mut Vec<std::path::PathBuf>, links: &mut Vec<String>) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        let r = rel(root, &p);
+        if excluded(&r) {
+            continue;
+        }
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            links.push(r);
+        } else if ft.is_dir() {
+            collect(root, &p, files, links)?;
+        } else {
+            files.push(p);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -75,6 +111,23 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Настоящая ссылка `link` на `target`: соединение каталогов на Windows (обычная учётная запись, прав администратора не надо),
+    /// символьная на Unix. Ветки разведены атрибутами, а не `cfg!`: тот проверяется в работе, а компилируются обе ветки, и
+    /// `std::os::unix` под Windows не существует вовсе.
+    #[cfg(windows)]
+    fn try_link(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &link.display().to_string(), &target.display().to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(windows))]
+    fn try_link(link: &Path, target: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
     }
 
     /// Что в обмен не входит — списком, а не по догадке.
@@ -109,12 +162,44 @@ mod tests {
         std::fs::write(d.join("src/Catalog.xml"), b"<x/>").unwrap();
         std::fs::write(d.join("счёт.pdf"), b"%PDF-1.4\n").unwrap();
 
-        let Listing(entries) = listing(&d).unwrap();
+        let Listing { files: entries, .. } = listing(&d).unwrap();
         let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["src/Catalog.xml", "счёт.pdf"], "дневник в опись не входит, порядок — по пути");
         assert_eq!(entries[0].size, 4);
         assert!(entries.iter().all(|e| e.hash.len() == 64), "отпечаток у каждой записи");
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// **По ссылке обход не идёт, и ссылка названа.**
+    ///
+    /// Находка автоматической проверки безопасности 7.12.2026 на первом же коммите этого файла: я взял `Links::Follow`, скопировав
+    /// приём у сверки комплекта, и не заметил, что случай другой — комплект наш, а папка обмена человеческая. Соединение каталогов
+    /// на `C:\Users` отправило бы той стороне весь профиль. Тест ставит ссылку на соседний каталог с файлом и требует, чтобы файла
+    /// в описи не было, а ссылка была названа.
+    ///
+    /// Ссылку заводим настоящую, а не выдуманную; не вышло (на Windows без прав администратора обычная символьная ссылка запрещена) —
+    /// тест честно пропускает себя, а не делает вид, что проверил.
+    #[test]
+    fn the_listing_does_not_walk_through_a_link() {
+        let d = tmp();
+        let outside = tmp();
+        std::fs::write(outside.join("чужое.txt"), b"not yours").unwrap();
+        std::fs::write(d.join("своё.txt"), b"mine").unwrap();
+
+        let link = d.join("наружу");
+        if !try_link(&link, &outside) || !link.exists() {
+            eprintln!("ссылку завести не вышло — тест пропущен, а не пройден");
+            return;
+        }
+
+        let l = listing(&d).unwrap();
+        let paths: Vec<&str> = l.files.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["своё.txt"], "по ссылке обход не идёт: чужого файла в описи быть не должно");
+        assert_eq!(l.links, vec!["наружу".to_string()], "и ссылка названа, а не проглочена молча");
+
+        std::fs::remove_dir(&link).ok();
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     /// **Регистр не выпрямляется.** Windows его не различает, Linux различает; опись не решает за человека, какой из двух файлов
@@ -123,7 +208,7 @@ mod tests {
     fn the_listing_keeps_the_name_as_the_disk_spells_it() {
         let d = tmp();
         std::fs::write(d.join("Отчёт.txt"), b"big").unwrap();
-        let Listing(entries) = listing(&d).unwrap();
+        let Listing { files: entries, .. } = listing(&d).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "Отчёт.txt", "имя хранится как на диске, без приведения регистра");
         std::fs::remove_dir_all(&d).ok();

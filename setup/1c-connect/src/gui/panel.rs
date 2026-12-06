@@ -4361,7 +4361,7 @@ impl Render for Panel {
                 });
                 let menu = (!link_items.is_empty()).then(|| {
                     more("more-link").dropdown_menu(move |menu, _, _| {
-                        let mut menu = parts::menu(Slot::List, menu);
+                        let mut menu = parts::menu(Slot::Icon, menu);
                         for (label, act) in link_items.iter().copied() {
                             let subject = menu_subject.clone();
                             // Запертость идущей операцией остаётся видимой
@@ -4432,7 +4432,7 @@ impl Render for Panel {
                     // которым было бы иначе, с 9.11 уже нет).
                     .flex_shrink_0()
                     .child(more("more-project").dropdown_menu(move |menu, _, _| {
-                        let mut menu = parts::menu(Slot::List, menu);
+                        let mut menu = parts::menu(Slot::Icon, menu);
                         for entry in rest.iter().copied() {
                             menu = match entry {
                                 ProjectMenu::Sep => menu.separator(),
@@ -4460,7 +4460,7 @@ impl Render for Panel {
                 // Та же причина, что у «Связи» и «Инструментов» выше.
                 .flex_shrink_0()
                 .child(more("more-log").dropdown_menu(move |menu, _, _| {
-                    let menu = parts::menu(Slot::List, menu);
+                    let menu = parts::menu(Slot::Icon, menu);
                     // «Открыть отчёт last-check.txt» убран (заказчик
                     // 2026-10-20: зачем два пункта) — файл остаётся, на него
                     // называет сама строка в журнале после проверки

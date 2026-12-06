@@ -43,7 +43,7 @@
         "link": "#7FA8E8",
         "link.hover": "#9CBDF0",
         "link.active": "#6A93D4",
-        "popover.background": "#222222",
+        "popover.background": "#2A2A2A",
         "popover.foreground": "#D6D6D4",
         "list.background": "#1B1B1B",
         "list.active.background": "#2C2C2C",

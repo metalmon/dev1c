@@ -31,21 +31,34 @@ pub const FIELD_W: Pixels = px(314.);
 /// Что сделать по выбору ответа в селекторе. Отдельным именем, потому что живёт в списке и копируется в каждый пункт.
 pub type Act = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Самый узкий список значка: ниже этого пункт читается обрубком, а не словами.
+pub const ICON_MENU_MIN: Pixels = px(170.);
+/// Самый широкий: длинный пункт переносится, а не растягивает список через всё окно.
+pub const ICON_MENU_MAX: Pixels = px(260.);
+
 /// Где стоит кнопка, чей список мы раскрываем. Ширина списка берётся отсюда, а не подбирается на глаз: список, который уже или шире
 /// своей кнопки, читается как чужой предмет, случайно оказавшийся рядом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
-    /// Кнопка стоит в списке: строка соединения, «+ Новое соединение», подвал.
+    /// Кнопка во всю ширину списка: «+ Новое соединение».
     List,
     /// Кнопка — поле карточки: селектор.
     Field,
+    /// Кнопка-ЗНАЧОК: «Ещё» в подвале. Ширины своей кнопки у неё нет — значок квадратный, и список по нему был бы в палец шириной.
+    Icon,
 }
 
 impl Slot {
-    pub fn width(self) -> Pixels {
+    /// Границы списка: «от» и «до». У кнопки-предмета обе равны её ширине — список обязан совпасть с ней краями. У значка совпадать
+    /// не с чем, и список меряется СОДЕРЖИМЫМ между двумя границами.
+    ///
+    /// Своя пара у значка появилась 6.12 по снимку владельца: два коротких пункта журнала растягивались на все 340 точек списка
+    /// соединений («не адекватные по ширине»). Беда была не в числе, а в том, что значку досталась чужая мера.
+    pub fn bounds(self) -> (Pixels, Pixels) {
         match self {
-            Slot::List => LIST_W,
-            Slot::Field => FIELD_W,
+            Slot::List => (LIST_W, LIST_W),
+            Slot::Field => (FIELD_W, FIELD_W),
+            Slot::Icon => (ICON_MENU_MIN, ICON_MENU_MAX),
         }
     }
 }
@@ -111,7 +124,8 @@ pub fn menu_item(label: &'static str, act: impl Fn(&mut Window, &mut App) + Clon
 /// Выпадающий список: ширина прибита с обеих сторон по месту его кнопки. `min_w` в одиночку только поднимает нижнюю границу, и длинные
 /// слова всё равно растягивают список — тогда у каждой кнопки получается свой край.
 pub fn menu(slot: Slot, menu: PopupMenu) -> PopupMenu {
-    menu.min_w(slot.width()).max_w(slot.width())
+    let (min, max) = slot.bounds();
+    menu.min_w(min).max_w(max)
 }
 
 /// Подпись поля или группы: называет ПРЕДМЕТ, а не состояние («База», не «База не указана») — закон окна, правило 4.
@@ -185,14 +199,24 @@ pub fn field_icon(caption: Hsla, label: impl Into<SharedString>, input: impl Int
 mod tests {
     // Точечный ввоз, а не `use super::*`: вместе со звёздочкой приезжает `gpui::test`, и обычный `#[test]` начинает раскрываться сам в
     // себя — сборка падает «recursion limit reached».
-    use super::{Slot, FIELD_W, LIST_W};
+    use super::{Slot, FIELD_W, ICON_MENU_MAX, ICON_MENU_MIN, LIST_W};
     use gpui_kit::px;
 
     /// Ширины считаются от устройства окна, а не подбираются: список шире поля ровно на отступы карточки с её рамкой.
     #[test]
     fn the_two_widths_differ_by_the_card_padding() {
         assert_eq!(LIST_W - FIELD_W, px(26.), "отступ карточки по 12 с каждой стороны плюс рамка");
-        assert_eq!(Slot::List.width(), LIST_W);
-        assert_eq!(Slot::Field.width(), FIELD_W);
+        assert_eq!(Slot::List.bounds(), (LIST_W, LIST_W));
+        assert_eq!(Slot::Field.bounds(), (FIELD_W, FIELD_W));
+    }
+
+    /// У кнопки-предмета список прибит к её ширине с обеих сторон, у значка — нет: совпадать ему не с чем, и обе границы разные.
+    /// Верхняя при этом заметно уже списка соединений — иначе два коротких пункта снова растянутся через всё окно.
+    #[test]
+    fn an_icon_menu_is_measured_by_its_content_not_by_its_button() {
+        let (min, max) = Slot::Icon.bounds();
+        assert!(min < max, "список значка меряется содержимым, а не прибит к одному числу");
+        assert!(max < LIST_W, "и остаётся уже списка соединений: {max:?} против {LIST_W:?}");
+        assert_eq!((min, max), (ICON_MENU_MIN, ICON_MENU_MAX));
     }
 }

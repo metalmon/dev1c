@@ -1490,7 +1490,7 @@ pub(crate) fn out_of_turn(expected: &str, got: &Msg) -> String {
 /// `Debug` брать нельзя (см. `out_of_turn`), поэтому перебор здесь. Полноту
 /// держит сам компилятор: перебор без заглушки, и новое сообщение в `Msg`
 /// уронит сборку здесь, а не напечатает «неизвестно» в журнале.
-fn named(msg: &Msg) -> &'static str {
+pub(crate) fn named(msg: &Msg) -> &'static str {
     match msg {
         Msg::Hello { .. } => "hello",
         Msg::HelloOk { .. } => "hello_ok",
@@ -1505,6 +1505,7 @@ fn named(msg: &Msg) -> &'static str {
         Msg::McpOk => "mcp_ok",
         Msg::FolderListing { .. } => "folder_listing",
         Msg::FolderWant { .. } => "folder_want",
+        Msg::FolderReady => "folder_ready",
         Msg::FolderDone { .. } => "folder_done",
         Msg::FolderNo(_) => "folder_no",
     }

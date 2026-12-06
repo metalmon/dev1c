@@ -20,6 +20,10 @@ pub mod store;
 
 use common::integrity::rel;
 use std::path::Path;
+use std::sync::LazyLock;
+
+/// Подпапка проигравших в нижнем регистре — считается один раз, а не на каждое звено каждого пути: в папке выгрузки их сотни тысяч.
+static ASIDE_LOWER: LazyLock<String> = LazyLock::new(|| exchange::ASIDE.to_lowercase());
 
 /// Один файл описи.
 ///
@@ -68,8 +72,11 @@ pub struct Listing {
 ///
 /// **Подпапка проигравших тоже не входит** (`exchange::ASIDE`). Иначе файл, проигравший встречную правку, уехал бы той стороне
 /// отдельным файлом — и обмен возвращал бы человеку то, что он только что заменил. Своя у каждой стороны, как и дневник.
+/// Сравнение регистра у подпапки проигравших — ПОЛНОЕ, а не ascii-овское: имя у неё кириллическое, и `eq_ignore_ascii_case`
+/// «разошлось» от «Разошлось» не отличает в нашу пользу — она их просто не сводит. Находка автоматической проверки безопасности
+/// 7.12: путь «разошлось/счёт.pdf» из ЧУЖОЙ описи прошёл бы мимо исключения, а на Windows лёг бы ровно в эту подпапку.
 pub fn excluded(rel_path: &str) -> bool {
-    if rel_path.split('/').any(|seg| seg.eq_ignore_ascii_case(".git") || seg == exchange::ASIDE) {
+    if rel_path.split('/').any(|seg| seg.eq_ignore_ascii_case(".git") || seg.to_lowercase() == ASIDE_LOWER.as_str()) {
         return true;
     }
     let name = rel_path.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
@@ -226,6 +233,8 @@ mod tests {
             "desktop.ini",
             "Разошлось/счёт.pdf",
             "вложения/Разошлось/счёт.pdf",
+            "разошлось/счёт.pdf",
+            "РАЗОШЛОСЬ/счёт.pdf",
             "выгрузка.tmp",
             "выгрузка.TMP",
         ] {

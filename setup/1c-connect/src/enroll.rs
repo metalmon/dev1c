@@ -1503,6 +1503,10 @@ fn named(msg: &Msg) -> &'static str {
         Msg::Bye(_) => "bye",
         Msg::McpOpen { .. } => "mcp_open",
         Msg::McpOk => "mcp_ok",
+        Msg::FolderListing { .. } => "folder_listing",
+        Msg::FolderWant { .. } => "folder_want",
+        Msg::FolderDone { .. } => "folder_done",
+        Msg::FolderNo(_) => "folder_no",
     }
 }
 

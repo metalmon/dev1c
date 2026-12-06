@@ -244,9 +244,16 @@ mod tests {
         Listing { files: files.iter().map(|(p, h)| Entry { path: p.to_string(), size: 1, hash: h.to_string() }).collect(), links: vec![] }
     }
 
-    /// Снимок прямо из пар «путь, отпечаток» — минуя диск: правила проверяются без файловой системы.
+    /// Снимок прямо из пар «путь, отпечаток».
+    ///
+    /// Свой каталог на каждый ВЫЗОВ, и имя из счётчика. Первая редакция брала имя из числа файлов — и два теста с односоставным
+    /// снимком получали один и тот же каталог, один и тот же файл снимка (его имя выводится из карточки и стороны, а они тут
+    /// одинаковые) и затирали друг друга на ходу. Падало это не всегда, а когда прогон успевал их пересечь: тесты идут
+    /// одновременно. Поймано, когда соседние тесты хранилища замедлили прогон.
     fn snap(files: &[(&str, &str)]) -> Snapshot {
-        let k = std::env::temp_dir().join(format!("plan-test-{}-{}", std::process::id(), files.len()));
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let k = std::env::temp_dir().join(format!("plan-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::remove_dir_all(&k).ok();
         std::fs::create_dir_all(&k).unwrap();
         let kit = common::kit::Kit::at(&k);

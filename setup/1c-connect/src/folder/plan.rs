@@ -1,0 +1,315 @@
+//! Решение: что сделать с каждым файлом. Сердце обмена — и ни строки про сеть и диск, чтобы каждое правило проверялось в тестах, а
+//! не в живом прогоне двумя машинами.
+//!
+//! **Решают обе стороны, одинаково.** Та же функция с теми же правилами считается и у нажавшего кнопку, и у ответившего; разница
+//! между ними — один признак `i_asked`. Поэтому «моё» и «их» тут всегда от лица считающего, и `Send` у одного отвечает `Conflict`
+//! или `Receive` у другого.
+//!
+//! **Кто побеждает — решает не время файла** (спека). Часы двух машин не сверены, и время при переносе не сохраняется само. Снимок
+//! прошлого обмена отвечает на «менялось ли», и этого довольно в трёх случаях из четырёх; в четвёртом, «изменили оба», побеждает
+//! сторона, которая нажала кнопку: она здесь и сейчас отвечает за результат, а вторая узнаёт из своей подпапки и журнала.
+//!
+//! Спека: `docs/superpowers/specs/2026-12-06-folder-sync-design.md`, задача 3 плана `2026-12-07-folder-sync.md`.
+
+use super::snapshot::Snapshot;
+use super::{excluded, Listing};
+use std::collections::{BTreeSet, HashMap};
+
+/// Что делать с одним файлом. Всё — от лица считающего: `Send` отдать своё, `Receive` взять их.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// Отдать свой файл: у них его нет либо моё новее по снимку, либо я нажал кнопку и победил.
+    Send(String),
+    /// Взять их файл: у меня его нет либо моё не менялось с прошлого обмена.
+    Receive(String),
+    /// Удалить у себя: у них удалили, у меня с прошлого обмена не менялось.
+    Delete(String),
+    /// Попросить удалить у них: у меня удалили, у них не менялось.
+    DeleteThere(String),
+    /// Ничего: файлы совпадают.
+    Keep(String),
+    /// Встречная правка, и я проиграл: беру их файл, а свой кладу в подпапку рядом — под настоящим именем и расширением, чтобы он
+    /// открывался двойным щелчком (решение владельца: имя не трогаем).
+    Conflict(String),
+    /// Не повезём и скажем словами. Единственный исход, который несёт причину: молчаливый пропуск — это и есть то «не доехало и
+    /// никто не сказал», от которого спека защищает человека.
+    Skip(String, Why),
+}
+
+impl Act {
+    /// Путь, о котором речь, — для журнала и для исполнителя.
+    pub fn path(&self) -> &str {
+        match self {
+            Act::Send(p) | Act::Receive(p) | Act::Delete(p) | Act::DeleteThere(p) | Act::Keep(p) | Act::Conflict(p) | Act::Skip(p, _) => p,
+        }
+    }
+}
+
+/// Почему файл не повезём — словами человека, как велит словарь закона.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// В имени знак, которого Windows в имени файла не допускает, либо так называется устройство, а не файл.
+    Name,
+    /// Путь слишком длинный: файл уедет и не ляжет.
+    TooLong,
+    /// Путь ведёт за пределы папки обмена. Своя опись такого не родит — значит, пришло с той стороны.
+    NotOurs,
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Why::Name => "в имени есть знак, который Windows в имени файла не допускает",
+            Why::TooLong => "путь длиннее, чем принимает Windows",
+            Why::NotOurs => "путь ведёт за пределы папки",
+        };
+        f.write_str(text)
+    }
+}
+
+/// Предел длины пути. Считается по пути ВНУТРИ папки, а самой папки `decide` не знает: это мера того, что приехало, а не места, куда
+/// ляжет. Остаток до настоящего предела Windows съедает корень папки, и об этом узнает уже исполнитель — у него и путь, и ответ
+/// файловой системы.
+const PATH_LIMIT: usize = 260;
+
+/// Имена, которыми в Windows зовутся устройства, а не файлы: `NUL.txt` создать нельзя. Проверяется часть имени до первой точки, без
+/// учёта регистра.
+const DEVICES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4",
+    "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Ляжет ли этот путь на диск — и если нет, то почему.
+///
+/// **Правило одно на обе системы, и оно строже линуксового НАРОЧНО.** Двоеточие в имени Linux принимает, а Windows нет. Если бы
+/// каждая сторона судила по своей файловой системе, такой файл у одной уезжал бы, у другой отвергался, и обмен не сошёлся бы НИКОГДА:
+/// каждый круг снова видел бы расхождение и снова его не исправлял. Пара почти всегда windows-овая (к базе 1С иначе не подойти),
+/// поэтому судим по Windows везде — одинаковое решение на обеих машинах дороже одного принятого имени.
+///
+/// Проверяется и то, чего своя опись не родит: `..`, пустое звено, обратная косая, двоеточие диска. Эта опись приехала С ПРОВОДА, и
+/// путь из неё станет путём файла, который мы запишем; проверять его на приёме поздно — отсюда и начинается отказ.
+fn unfit(path: &str) -> Option<Why> {
+    if path.len() > PATH_LIMIT {
+        return Some(Why::TooLong);
+    }
+    if path.is_empty() || path.starts_with('/') {
+        return Some(Why::NotOurs);
+    }
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Some(Why::NotOurs);
+        }
+        if seg.contains('\\') || seg.contains(':') {
+            return Some(Why::NotOurs);
+        }
+        if seg.contains(['<', '>', '"', '|', '?', '*']) || seg.chars().any(|c| (c as u32) < 0x20) {
+            return Some(Why::Name);
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Some(Why::Name);
+        }
+        let stem = seg.split('.').next().unwrap_or_default();
+        if DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d)) {
+            return Some(Why::Name);
+        }
+    }
+    None
+}
+
+/// Что делать с каждым файлом двух папок. `i_asked` — эта сторона нажала кнопку.
+///
+/// Порядок проверок: исключения → есть ли файл у каждой стороны → был ли он в снимке → у кого он менялся → встречная правка.
+///
+/// Исход на каждый путь ровно один, и пути идут по возрастанию: журнал обмена человек читает глазами, и порядок строк не должен
+/// зависеть от того, в каком порядке файловая система отдала каталог.
+pub fn decide(mine: &Listing, theirs: &Listing, snap: &Snapshot, i_asked: bool) -> Vec<Act> {
+    let m: HashMap<&str, &str> = mine.files.iter().map(|e| (e.path.as_str(), e.hash.as_str())).collect();
+    let t: HashMap<&str, &str> = theirs.files.iter().map(|e| (e.path.as_str(), e.hash.as_str())).collect();
+
+    let mut paths: BTreeSet<&str> = m.keys().copied().collect();
+    paths.extend(t.keys().copied());
+    paths.extend(snap.paths());
+
+    let mut out = Vec::new();
+    for p in paths {
+        // Исключения — первыми. Своя опись их уже отсеяла, но ИХ опись
+        // приехала с провода: там мог оказаться и дневник git, и мусор 1С —
+        // от другой версии программы или нарочно.
+        if excluded(p) {
+            continue;
+        }
+        let (mine_now, theirs_now, was) = (m.get(p).copied(), t.get(p).copied(), snap.hash(p));
+        // Взять их файл значит записать его у себя этим путём — поэтому
+        // пригодность имени спрашивается у всех исходов, которые пишут.
+        let take = |act: fn(String) -> Act| match unfit(p) {
+            Some(why) => Act::Skip(p.to_string(), why),
+            None => act(p.to_string()),
+        };
+        let act = match (mine_now, theirs_now) {
+            // Только у меня: либо новый файл, либо у них удалили.
+            (Some(h), None) => match was {
+                None => Act::Send(p.to_string()),
+                // Удалили у них. Моё с тех пор менялось — удалять нельзя:
+                // чужое удаление не вправе стирать мою работу.
+                Some(old) if old != h => Act::Send(p.to_string()),
+                Some(_) => Act::Delete(p.to_string()),
+            },
+            // Только у них: либо новый у них, либо удалён у меня.
+            (None, Some(h)) => match was {
+                None => take(Act::Receive),
+                // Удалил я. У них с тех пор менялось — их работу не стираем,
+                // файл возвращается ко мне.
+                Some(old) if old != h => take(Act::Receive),
+                Some(_) => Act::DeleteThere(p.to_string()),
+            },
+            // У обоих. Совпали — делать нечего.
+            (Some(a), Some(b)) if a == b => Act::Keep(p.to_string()),
+            (Some(a), Some(b)) => {
+                let (i_changed, they_changed) = (was != Some(a), was != Some(b));
+                match (i_changed, they_changed) {
+                    (true, false) => Act::Send(p.to_string()),
+                    (false, true) => take(Act::Receive),
+                    // Встречная правка. Побеждает нажавший кнопку; проигравший
+                    // ложится в подпапку рядом под своим именем.
+                    _ if i_asked => Act::Send(p.to_string()),
+                    _ => take(Act::Conflict),
+                }
+            }
+            // Файла нет ни у кого: был в снимке и удалён с обеих сторон. Делать
+            // нечего, и строки в журнале такой случай не заслуживает.
+            (None, None) => continue,
+        };
+        out.push(act);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folder::Entry;
+
+    fn listing(files: &[(&str, &str)]) -> Listing {
+        Listing { files: files.iter().map(|(p, h)| Entry { path: p.to_string(), size: 1, hash: h.to_string() }).collect(), links: vec![] }
+    }
+
+    /// Снимок прямо из пар «путь, отпечаток» — минуя диск: правила проверяются без файловой системы.
+    fn snap(files: &[(&str, &str)]) -> Snapshot {
+        let k = std::env::temp_dir().join(format!("plan-test-{}-{}", std::process::id(), files.len()));
+        std::fs::remove_dir_all(&k).ok();
+        std::fs::create_dir_all(&k).unwrap();
+        let kit = common::kit::Kit::at(&k);
+        let card = crate::cfg::CardId::from("карточка");
+        super::super::snapshot::save(&kit, &card, "сторона", &listing(files)).unwrap();
+        let s = super::super::snapshot::load(&kit, &card, "сторона");
+        std::fs::remove_dir_all(&k).ok();
+        s
+    }
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// Четыре простых случая, из которых состоит почти весь обмен.
+    #[test]
+    fn the_four_plain_cases() {
+        let acts = decide(
+            &listing(&[("моё.txt", A), ("общий.txt", A), ("исчез.txt", A)]),
+            &listing(&[("их.txt", A), ("общий.txt", A), ("удалил.txt", A)]),
+            &snap(&[("исчез.txt", A), ("общий.txt", A), ("удалил.txt", A)]),
+            true,
+        );
+        assert_eq!(
+            acts,
+            vec![
+                // Был в снимке, у них нет, у меня не менялся — у них удалили.
+                Act::Delete("исчез.txt".into()),
+                Act::Receive("их.txt".into()),
+                Act::Send("моё.txt".into()),
+                Act::Keep("общий.txt".into()),
+                // Был в снимке, у меня исчез, у них не менялся — удалить у них.
+                Act::DeleteThere("удалил.txt".into()),
+            ]
+        );
+    }
+
+    /// **Удаление не затирает чужую работу** (шаг 2 задачи). Был в снимке, у меня исчез, у них ИЗМЕНИЛСЯ: файл возвращается ко мне,
+    /// а не вылетает у них. Так же и наоборот: у них удалён, у меня изменён — отдаю своё, а не удаляю.
+    #[test]
+    fn a_deletion_never_erases_the_other_sides_work() {
+        let theirs_changed = decide(&listing(&[]), &listing(&[("счёт.pdf", B)]), &snap(&[("счёт.pdf", A)]), true);
+        assert_eq!(theirs_changed, vec![Act::Receive("счёт.pdf".into())], "их правку не стираем");
+
+        let mine_changed = decide(&listing(&[("счёт.pdf", B)]), &listing(&[]), &snap(&[("счёт.pdf", A)]), true);
+        assert_eq!(mine_changed, vec![Act::Send("счёт.pdf".into())], "и мою тоже");
+    }
+
+    /// **Встречная правка: побеждает нажавший кнопку.** Та же пара описей, разный `i_asked` — и разный исход.
+    #[test]
+    fn whoever_pressed_the_button_wins_a_counter_edit() {
+        let (mine, theirs, was) =
+            (listing(&[("счёт.pdf", A)]), listing(&[("счёт.pdf", B)]), snap(&[("счёт.pdf", "0".repeat(64).as_str())]));
+        assert_eq!(decide(&mine, &theirs, &was, true), vec![Act::Send("счёт.pdf".into())], "нажал я — моё и поедет");
+        assert_eq!(decide(&mine, &theirs, &was, false), vec![Act::Conflict("счёт.pdf".into())], "нажали там — беру их, своё в подпапку");
+    }
+
+    /// **Регистр не схлопывается молча** (находка 1 ревью). `A.txt` у меня, `a.txt` у них, снимка нет: это два файла, и везём оба —
+    /// одинаково на Windows и на Linux. Схлопнуть их значило бы решить за человека, какой из двух его файлов настоящий.
+    #[test]
+    fn two_spellings_of_one_name_are_two_files() {
+        let acts = decide(&listing(&[("A.txt", A)]), &listing(&[("a.txt", B)]), &Snapshot::default(), true);
+        assert_eq!(acts, vec![Act::Send("A.txt".into()), Act::Receive("a.txt".into())]);
+    }
+
+    /// **Имя, которое не ляжет, отказывается словами, а не молчанием** (находка 2 ревью). Разбирать это на приёме поздно: файл уже
+    /// уехал. Правило судит по Windows на любой системе — иначе обмен не сошёлся бы никогда.
+    #[test]
+    fn a_name_that_will_not_land_is_refused_with_a_reason() {
+        let long = format!("вложения/{}.pdf", "и".repeat(300));
+        let acts = decide(
+            &listing(&[]),
+            &listing(&[("счёт: декабрь.pdf", A), ("NUL.txt", A), ("хвост.txt ", A), (long.as_str(), A)]),
+            &Snapshot::default(),
+            true,
+        );
+        let mut by_path: Vec<(&str, Option<Why>)> = acts
+            .iter()
+            .map(|a| match a {
+                Act::Skip(p, why) => (p.as_str(), Some(*why)),
+                other => (other.path(), None),
+            })
+            .collect();
+        // По пути, а не по всей паре: `Ord` у причины отказа продукту не нужен, а тесту довольно порядка путей.
+        by_path.sort_by_key(|(p, _)| *p);
+        assert_eq!(
+            by_path,
+            vec![
+                ("NUL.txt", Some(Why::Name)),
+                (long.as_str(), Some(Why::TooLong)),
+                ("счёт: декабрь.pdf", Some(Why::NotOurs)),
+                ("хвост.txt ", Some(Why::Name)),
+            ],
+            "ни одного Receive, и у каждого отказа своя причина"
+        );
+    }
+
+    /// **Путь, уводящий из папки, не принимается вовсе.** Своя опись такого не родит (по ссылкам она не ходит), а ИХ опись приехала с
+    /// провода: путь из неё станет путём файла, который мы запишем. `..` и обратная косая — это запись куда угодно на диске.
+    #[test]
+    fn a_path_leading_out_of_the_folder_is_refused() {
+        let acts = decide(
+            &listing(&[]),
+            &listing(&[("../наружу.txt", A), ("вложения/../../наружу.txt", A), ("C:/Windows/зло.dll", A), ("x\\y.txt", A)]),
+            &Snapshot::default(),
+            true,
+        );
+        assert!(acts.iter().all(|a| matches!(a, Act::Skip(_, Why::NotOurs))), "ни одной записи за пределы папки: {acts:?}");
+        assert_eq!(acts.len(), 4, "и ни один из четырёх не потерялся молча");
+    }
+
+    /// Дневник git, приехавший в ЧУЖОЙ описи, в решение не попадает: исключения проверяются первыми.
+    #[test]
+    fn their_listing_cannot_smuggle_the_diary_in() {
+        let acts = decide(&listing(&[]), &listing(&[(".git/config", A), ("ConfigDumpInfo.xml", A)]), &Snapshot::default(), true);
+        assert!(acts.is_empty(), "ни строки про дневник и мусор: {acts:?}");
+    }
+}

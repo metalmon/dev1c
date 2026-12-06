@@ -129,7 +129,9 @@ pub fn menu(slot: Slot, menu: PopupMenu) -> PopupMenu {
 }
 
 /// Подпись поля или группы: называет ПРЕДМЕТ, а не состояние («База», не «База не указана») — закон окна, правило 4.
-pub fn field_label(caption: Hsla, text: impl Into<SharedString>) -> Div {
+/// Закрыт нарочно: окно подписей само не ставит — они приходят вместе с полем (`field_select`, `field_icon`). Публичным он был
+/// приглашением собрать ряд руками, а ровно этим здесь уже трижды кончалось.
+fn field_label(caption: Hsla, text: impl Into<SharedString>) -> Div {
     div().text_size(px(12.)).text_color(caption).child(text.into())
 }
 
@@ -208,6 +210,28 @@ mod tests {
         assert_eq!(LIST_W - FIELD_W, px(26.), "отступ карточки по 12 с каждой стороны плюс рамка");
         assert_eq!(Slot::List.bounds(), (LIST_W, LIST_W));
         assert_eq!(Slot::Field.bounds(), (FIELD_W, FIELD_W));
+    }
+
+    /// **У каждого примитива есть вызов.** Примитив без единого вызова — не запас на будущее, а ловушка: рядом с ним живёт копия,
+    /// которая и рисует экран, правка примитива до экрана не доезжает, и находит это только глаз на снимке.
+    ///
+    /// Поймано 6.12.2026 четыре раза за день: `field_icon` (ряд «поле плюс значок» собирался копией в `panel.rs`), `button_icon`
+    /// (кнопка «Ещё» имела свою сборку), поле кода (третья копия того же ряда) и `project_menu` (осиротел, когда действия уехали на
+    /// вкладку). Владелец попросил механическую защиту вместо глаза — вот она.
+    ///
+    /// Смотрим только на `pub fn` ВЕРХНЕГО уровня: методы в `impl` зовутся через свой тип, а не через имя модуля.
+    #[test]
+    fn every_primitive_has_a_caller() {
+        let parts = include_str!("parts.rs");
+        let panel = include_str!("panel.rs");
+        let mut dead: Vec<&str> = Vec::new();
+        for line in parts.lines().filter(|l| l.starts_with("pub fn ")) {
+            let name = line.trim_start_matches("pub fn ").split(['(', '<']).next().unwrap_or_default();
+            if !panel.contains(&format!("parts::{name}(")) {
+                dead.push(name);
+            }
+        }
+        assert!(dead.is_empty(), "примитивы без единого вызова в окне: {dead:?} — либо их зовёт копия рядом, либо они не нужны");
     }
 
     /// У кнопки-предмета список прибит к её ширине с обеих сторон, у значка — нет: совпадать ему не с чем, и обе границы разные.

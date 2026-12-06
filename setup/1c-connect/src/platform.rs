@@ -30,13 +30,39 @@ pub enum Why {
     Newest,
 }
 
+impl Why {
+    /// Совет: что человек может сделать, когда названной версии на машине нет.
+    ///
+    /// Пустая строка у `Newest` — там отказа не бывает: маски нет, и выбор идёт из того, что уже стоит.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Why::Env => "Поставьте эту версию или снимите переменную ONEC_PLATFORM.",
+            Why::Field => "Поставьте эту версию или уберите её из параметров соединения.",
+            Why::BasePin => "Поставьте эту версию или выберите для базы другую в списке баз 1С.",
+            Why::DefaultVersion => "Поставьте эту версию или смените её в настройках запуска 1С.",
+            Why::Newest => "",
+        }
+    }
+}
+
+/// Откуда взялась версия — СЛОВАМИ ЧЕЛОВЕКА, не ключами файлов.
+///
+/// Переписано 6.12.2026 по вопросу владельца «и что за пин?» на строку
+/// «версия 8.3 (пин базы в ibases.v8i) на машине не установлена». Здесь было
+/// пять причин подряд, и все пять называли кухню: имя файла, ключ настройки,
+/// слово разработчика. Закон окна 6 запрещает это прямо, а оговорка про имена
+/// файлов в журнале разрешает их только там, где СОВЕТ про этот файл и есть —
+/// совета тут не было вовсе.
+///
+/// Переменная окружения осталась названной: её ставит человек своей рукой и
+/// себя в ней узнаёт — тем же правилом, каким в журнале законен «вход по ssh».
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = match self {
-            Why::Env => "переменная ONEC_PLATFORM",
-            Why::Field => "поле platform в 1c-connect.toml",
-            Why::BasePin => "пин базы в ibases.v8i",
-            Why::DefaultVersion => "DefaultVersion в 1CEStart.cfg",
+            Why::Env => "так задано переменной окружения ONEC_PLATFORM",
+            Why::Field => "так указано в параметрах соединения",
+            Why::BasePin => "так выбрано для этой базы в списке баз 1С",
+            Why::DefaultVersion => "так выбрано для всех баз в настройках запуска 1С",
             Why::Newest => "самая новая из установленных",
         };
         f.write_str(s)
@@ -171,11 +197,17 @@ fn newest<'a>(installed: &'a [(String, PathBuf)], mask: Option<&str>) -> Option<
     installed.iter().filter(|(v, _)| mask.is_none_or(|m| matches_mask(v, m))).max_by_key(|(v, _)| key(v))
 }
 
-fn missing(want: &str, source: &str, installed: &[(String, PathBuf)]) -> String {
+/// Отказ лестницы: названа версия, которой на машине нет.
+///
+/// Откуда она взялась, спрашивается у САМОЙ причины (`Why`), а не передаётся
+/// рядом строкой: прежде те же слова лежали и в `Display for Why`, и
+/// литералами в трёх вызовах `pick` ниже — две меры на один вопрос, и первая
+/// же правка слов разошлась бы между ними.
+fn missing(want: &str, why: Why, installed: &[(String, PathBuf)]) -> String {
     let mut have: Vec<&str> = installed.iter().map(|(v, _)| v.as_str()).collect();
     have.sort_by_key(|v| key(v));
     let list = if have.is_empty() { "ни одной".to_string() } else { have.join(", ") };
-    format!("версия {want} ({source}) на машине не установлена; установлено: {list}")
+    format!("версия {want} ({why}) на машине не установлена; установлено: {list}. {}", why.advice())
 }
 
 /// Выбор по лестнице. Чистая: `installed` — что нашлось на диске (версия,
@@ -187,16 +219,16 @@ pub fn resolve(cfg: &Cfg, installed: &[(String, PathBuf)], pins: &Pins) -> Resul
     if installed.is_empty() {
         return Err("платформа 1С не найдена".into());
     }
-    let pick = |m: &str, why: Why, source: &str| match newest(installed, Some(m)) {
+    let pick = |m: &str, why: Why| match newest(installed, Some(m)) {
         Some((v, exe)) => Ok(Choice { exe: exe.clone(), version: v.clone(), why }),
-        None => Err(missing(m, source, installed)),
+        None => Err(missing(m, why, installed)),
     };
     let field = cfg.current().platform.trim();
     if !field.is_empty() {
-        return pick(field, Why::Field, "поле platform в 1c-connect.toml");
+        return pick(field, Why::Field);
     }
     if let Some(pin) = pins.base.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        return pick(pin, Why::BasePin, "пин базы в ibases.v8i");
+        return pick(pin, Why::BasePin);
     }
     // Маску спрашивает ярлык базы; у нас её роль играет линия новейшей
     // установленной — ближайшее честное приближение, и оно названо в факте.
@@ -205,7 +237,7 @@ pub fn resolve(cfg: &Cfg, installed: &[(String, PathBuf)], pins: &Pins) -> Resul
     // так же, как у 1С, где ярлык 8.5 этой строки не спрашивает.
     let (top, _) = newest(installed, None).expect("список не пуст");
     if let Some((_, pinned)) = pins.default.iter().find(|(mask, _)| matches_mask(top, mask)) {
-        return pick(pinned, Why::DefaultVersion, "строка DefaultVersion в 1CEStart.cfg");
+        return pick(pinned, Why::DefaultVersion);
     }
     let (v, exe) = newest(installed, None).expect("список не пуст");
     Ok(Choice { exe: exe.clone(), version: v.clone(), why: Why::Newest })
@@ -325,17 +357,36 @@ mod tests {
         assert!(!matches_mask("8.3.9.1000", "8.3.27"));
     }
 
+    /// Причина выбора версии — словами ЧЕЛОВЕКА: ни имён файлов, ни ключей настроек, ни слова «пин».
+    ///
+    /// Закреплено 6.12.2026 вопросом владельца «и что за пин?» к строке журнала. Закон окна 6 («внутренностей на экране нет») сам
+    /// себя не стережёт, а эти пять строк уходят прямо человеку — и в журнал, и в факт проверки, и в причину замка.
+    ///
+    /// `ONEC_PLATFORM` в списке запрещённых нет нарочно: переменную ставит человек своей рукой и себя в ней узнаёт.
+    #[test]
+    fn the_reasons_say_no_kitchen_words() {
+        for why in [Why::Env, Why::Field, Why::BasePin, Why::DefaultVersion, Why::Newest] {
+            let said = format!("{why} {}", why.advice());
+            for kitchen in ["ibases.v8i", "1CEStart.cfg", "1c-connect.toml", "DefaultVersion", "пин"] {
+                assert!(!said.contains(kitchen), "{why:?}: на экране кухня — «{kitchen}» в «{said}»");
+            }
+        }
+    }
+
     /// Пин, который нельзя выполнить, — отказ со списком установленного, а не
     /// молчаливый откат на новейшую: иначе работа шла бы не на той платформе,
     /// о которой человек просил.
     #[test]
     fn an_unsatisfiable_pin_is_an_error_not_the_newest() {
+        // Откуда версия и что делать — спрашиваем у самой причины, а не выписываем её слова сюда: слова меняются решением владельца
+        // (6.12 — «и что за пин?»), а сторожить надо то, что отказ ВСЕГДА называет источник и совет. Копия слов падала бы на каждой
+        // законной правке, что и случилось.
         let e = resolve(&cfg_with("8.2.19", "/home/dev1/base"), &installed(), &Pins::default()).unwrap_err();
-        assert!(e.contains("8.2.19") && e.contains("platform в 1c-connect.toml"), "{e}");
+        assert!(e.contains("8.2.19") && e.contains(&Why::Field.to_string()) && e.contains(Why::Field.advice()), "{e}");
         assert!(e.contains("8.3.21.1484") && e.contains("8.5.1.1150"), "в отказе обязан быть список установленного: {e}");
         let pins = Pins { base: Some("8.4".into()), default: Vec::new() };
         let e = resolve(&cfg_with("", "/home/dev1/base"), &installed(), &pins).unwrap_err();
-        assert!(e.contains("8.4") && e.contains("ibases.v8i"), "{e}");
+        assert!(e.contains("8.4") && e.contains(&Why::BasePin.to_string()) && e.contains(Why::BasePin.advice()), "{e}");
         // Опечатка в маске не выбирает новейшую молча.
         let e = resolve(&cfg_with("восемь", "/home/dev1/base"), &installed(), &Pins::default()).unwrap_err();
         assert!(e.contains("восемь"), "{e}");

@@ -86,6 +86,27 @@ pub fn tally(acts: &[Act], flow: Flow) -> Done {
     d
 }
 
+/// **Место внутри папки — или отказ.** Единственная дорога от пути из ЧУЖОЙ описи к пути на диске: ею ходят и приём файла, и
+/// укладка проигравшего, и удаление.
+///
+/// **Почему `..` и двоеточия в `plan::unfit` не довольно.** Находка автоматической проверки безопасности 7.12. Опись по ссылкам не
+/// ходит (`folder::collect`) — а приём ходил: если внутри папки лежит соединение каталогов `вложения` на `C:\Users`, то путь
+/// «вложения/счёт.pdf» никаких запретов не нарушает, и запись по нему уедет за пределы папки. Удаление — туда же: оно сносило бы
+/// настоящий файл в чужом каталоге. Своя опись такой путь не родит, но эта приехала с провода.
+///
+/// Проверяется РАЗРЕШЁННЫЙ путь, а не написанный: только он знает про ссылки. Каталоги при этом создаются до проверки — иначе
+/// разрешать нечего, — но создание каталога за пределами папки безвредно, а записи туда не будет.
+fn inside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
+    let dest = root.join(rel);
+    let Some(parent) = dest.parent() else { anyhow::bail!("путь «{rel}» ведёт никуда") };
+    std::fs::create_dir_all(parent)?;
+    let (real_root, real_parent) = (root.canonicalize()?, parent.canonicalize()?);
+    if !real_parent.starts_with(&real_root) {
+        anyhow::bail!("путь «{rel}» ведёт за пределы папки обмена — скорее всего, внутри папки есть ссылка наружу");
+    }
+    Ok(dest)
+}
+
 /// Увести мой файл в подпапку проигравших и вернуть, куда он лёг.
 ///
 /// Путь внутри подпапки сохраняется целиком (`вложения/счёт.pdf` → `Разошлось/вложения/счёт.pdf`): иначе два файла с одним именем из
@@ -96,10 +117,7 @@ pub fn tally(acts: &[Act], flow: Flow) -> Done {
 /// знаком.
 pub fn aside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
     let from = root.join(rel);
-    let mut to = root.join(ASIDE).join(rel);
-    if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
+    let mut to = inside(root, &format!("{ASIDE}/{rel}"))?;
     if to.exists() {
         let (stem, ext) = split_name(rel);
         let dir = to.parent().map(Path::to_path_buf).unwrap_or_else(|| root.join(ASIDE));
@@ -305,7 +323,7 @@ pub async fn talk(
                     Err(why) => say(format!("«{p}» не доехал: {why}")),
                 }
             }
-            Act::Delete(p) => match std::fs::remove_file(side.root.join(p)) {
+            Act::Delete(p) => match inside(&side.root, p).and_then(|f| Ok(std::fs::remove_file(f)?)) {
                 Ok(()) => {
                     gone.push(p.as_str());
                     say(format!("«{p}» удалён: его удалили на том компьютере."));
@@ -460,7 +478,8 @@ async fn take_one(
     let got = store.fetch(pair, hash).await;
     drop(hold);
     got.map_err(|e| e.to_string())?;
-    store.put(hash, &root.join(&e.path)).await.map_err(|e| e.to_string())
+    let dest = inside(root, &e.path).map_err(|e| e.to_string())?;
+    store.put(hash, &dest).await.map_err(|e| e.to_string())
 }
 
 /// Отдать один файл по просьбе той стороны: остаток потока уходит перевозке.
@@ -564,6 +583,34 @@ mod tests {
         assert_eq!(second.file_name().unwrap().to_str().unwrap(), "счёт 2026-12 (2).pdf");
         assert_eq!(std::fs::read(&laid).unwrap(), b"%PDF mine", "первый проигравший цел");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **Через ссылку внутри папки на диск не пишут и с него не удаляют.**
+    ///
+    /// Находка автоматической проверки безопасности 7.12. Опись по ссылкам не ходит — а приём ходил: соединение каталогов `вложения`
+    /// на чужой каталог превращает безобидный путь «вложения/счёт.pdf» в запись за пределы папки, а удаление — в снос настоящего
+    /// файла в чужом каталоге. Запреты `plan::unfit` тут бессильны: в пути нет ни `..`, ни двоеточия.
+    ///
+    /// Ссылку заводим настоящую; не вышло — тест честно пропускает себя, а не делает вид, что проверил.
+    #[test]
+    fn a_link_inside_the_folder_is_not_a_way_out_of_it() {
+        let root = tmp();
+        let outside = tmp();
+        std::fs::write(outside.join("чужое.txt"), b"not yours").unwrap();
+
+        assert!(inside(&root, "вложения/счёт.pdf").is_ok(), "обычный путь внутри папки принимается");
+
+        let link = root.join("наружу");
+        if !crate::folder::tests::try_link(&link, &outside) || !link.exists() {
+            eprintln!("ссылку завести не вышло — тест пропущен, а не пройден");
+            return;
+        }
+        let no = inside(&root, "наружу/чужое.txt").expect_err("через ссылку писать нельзя");
+        assert!(no.to_string().contains("за пределы папки"), "отказ обязан сказать, что случилось: {no}");
+
+        std::fs::remove_dir(&link).ok();
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     /// Имя без расширения и имя, начинающееся с точки, тоже остаются собой.

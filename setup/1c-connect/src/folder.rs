@@ -168,7 +168,7 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<std::path::PathBuf>, links: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Свой каталог на каждый тест. Имя — из числа, а не из отладочного вида времени: такой вид несёт двоеточия и скобки, и на
@@ -186,7 +186,7 @@ mod tests {
     /// символьная на Unix. Ветки разведены атрибутами, а не `cfg!`: тот проверяется в работе, а компилируются обе ветки, и
     /// `std::os::unix` под Windows не существует вовсе.
     #[cfg(windows)]
-    fn try_link(link: &Path, target: &Path) -> bool {
+    pub(crate) fn try_link(link: &Path, target: &Path) -> bool {
         std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J", &link.display().to_string(), &target.display().to_string()])
             .status()
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    fn try_link(link: &Path, target: &Path) -> bool {
+    pub(crate) fn try_link(link: &Path, target: &Path) -> bool {
         std::os::unix::fs::symlink(target, link).is_ok()
     }
 

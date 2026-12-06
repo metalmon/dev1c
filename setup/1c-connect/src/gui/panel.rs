@@ -3562,15 +3562,11 @@ impl Panel {
                                     gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: "Код скопирован".into() });
                                 }))
                         };
-                        col = col.child(
-                            v_flex().gap_1().child(div().text_size(px(12.)).text_color(caption).child("Код подключения")).child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(Self::input(&self.fields.issued, accent, window, cx)))
-                                    .child(copy),
-                            ),
-                        );
+                        // Ряд собирает КОНСТРУКТОР — тот же, что ряды «База» и «Папка» (`parts::field_icon`). Своя сборка жила здесь и
+                        // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
+                        // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
+                        // ровно до снимка.
+                        col = col.child(parts::field_icon(caption, "Код подключения", Self::input(&self.fields.issued, accent, window, cx), copy));
                     }
                     if let Some(why) = block.code_note {
                         col = col.child(div().text_size(px(12.)).text_color(caption).child(why));
@@ -4314,7 +4310,12 @@ impl Render for Panel {
         // кнопки, и общее имя подсунуло бы «Журналу» пункты «Проекта».
         // Кнопка «Ещё» — тот же примитив, что и всякая кнопка-значок окна. Своя сборка жила здесь и расходилась с ним молча: ровно
         // так же молча разошёлся ряд «поле плюс значок» (`path_row` выше), и правка конструктора не доехала до экрана.
-        let more = |id: &'static str| parts::button_icon(id, MENU_SVG, "Ещё");
+        //
+        // **Пустого меню не бывает: нет пунктов — нет и кнопки** (законы окна 1 и 7, «нечего предложить — слот пуст»). Поймано
+        // владельцем 6.12 на «Инструментах»: действия оттуда переехали на саму вкладку 10.11, список подвала остался пустым
+        // (`rest` ниже — пустой вектор), а значок рядом продолжал открывать пустоту. Признак берётся здесь, у самой кнопки, и
+        // другой кнопки «Ещё» эта отрисовка не умеет — забыть проверку негде.
+        let more = |id: &'static str, has_items: bool| has_items.then(|| parts::button_icon(id, MENU_SVG, "Ещё"));
 
         let foot_actions: AnyElement = match tab {
             gui::Tab::Link => {
@@ -4359,8 +4360,10 @@ impl Render for Panel {
                             None => {}
                         }))
                 });
-                let menu = (!link_items.is_empty()).then(|| {
-                    more("more-link").dropdown_menu(move |menu, _, _| {
+                // Признак «есть что предложить» спрашивает сама кнопка (`more`), и второго такого вопроса здесь нет: прежде он стоял
+                // тут отдельным `then`, а на соседних вкладках не стоял вовсе — оттуда и взялось пустое меню «Инструментов».
+                let menu = more("more-link", !link_items.is_empty()).map(|b| {
+                    b.dropdown_menu(move |menu, _, _| {
                         let mut menu = parts::menu(Slot::Icon, menu);
                         for (label, act) in link_items.iter().copied() {
                             let subject = menu_subject.clone();
@@ -4431,7 +4434,8 @@ impl Render for Panel {
                     // блок целиком (левого текстового слота подвала, с
                     // которым было бы иначе, с 9.11 уже нет).
                     .flex_shrink_0()
-                    .child(more("more-project").dropdown_menu(move |menu, _, _| {
+                    .when_some(more("more-project", !rest.is_empty()), |d, b| {
+                        d.child(b.dropdown_menu(move |menu, _, _| {
                         let mut menu = parts::menu(Slot::Icon, menu);
                         for entry in rest.iter().copied() {
                             menu = match entry {
@@ -4442,7 +4446,8 @@ impl Render for Panel {
                             };
                         }
                         menu
-                    }))
+                        }))
+                    })
                     .when_some(which, |d, w| {
                         d.child(
                             KitButton::new("primary")
@@ -4459,7 +4464,10 @@ impl Render for Panel {
                 .gap_2()
                 // Та же причина, что у «Связи» и «Инструментов» выше.
                 .flex_shrink_0()
-                .child(more("more-log").dropdown_menu(move |menu, _, _| {
+                // Два пункта у журнала есть ВСЕГДА, поэтому признак здесь — постоянная правда, а не расчёт. Писать её всё равно
+                // приходится: кнопки «Ещё» без ответа на вопрос «а есть ли что предложить» эта отрисовка больше не умеет.
+                .children(more("more-log", true).map(|b| {
+                    b.dropdown_menu(move |menu, _, _| {
                     let menu = parts::menu(Slot::Icon, menu);
                     // «Открыть отчёт last-check.txt» убран (заказчик
                     // 2026-10-20: зачем два пункта) — файл остаётся, на него
@@ -4478,6 +4486,7 @@ impl Render for Panel {
                         ui.unread = 0;
                         cx.refresh_windows();
                     }))
+                    })
                 }))
                 .child(
                     KitButton::new("check")

@@ -44,16 +44,17 @@ pub struct Listing {
 ///
 /// Остальное — мусор, который заводят сами программы: временные файлы Office (`~$имя`), служебные файлы проводника, и
 /// `ConfigDumpInfo.xml`, который выгрузка 1С пишет каждый раз заново, из-за чего он расходился бы при каждом обмене, ничего не значив.
+///
+/// **Регистр здесь не значит ничего, и `.git` отсеивается на ЛЮБОЙ глубине.** Первая редакция сравнивала побуквенно и только первое
+/// звено пути; находка автоматической проверки безопасности 7.12 назвала цену: Windows регистра в именах не различает, значит чужая
+/// опись с `.GIT/hooks/post-commit` легла бы в настоящий дневник разработчика — а хук git это программа, которую git запускает сам.
+/// Вложенный `вложения/.git/config` та же редакция пропускала вовсе, и это ещё и обычный дефект: чужой дневник ездил бы как файлы.
 pub fn excluded(rel_path: &str) -> bool {
-    let first = rel_path.split('/').next().unwrap_or_default();
-    let name = rel_path.rsplit('/').next().unwrap_or_default();
-    first == ".git"
-        || rel_path == ".git"
-        || name == "ConfigDumpInfo.xml"
-        || name == "Thumbs.db"
-        || name == "desktop.ini"
-        || name.starts_with("~$")
-        || name.ends_with(".tmp")
+    if rel_path.split('/').any(|seg| seg.eq_ignore_ascii_case(".git")) {
+        return true;
+    }
+    let name = rel_path.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    name == "configdumpinfo.xml" || name == "thumbs.db" || name == "desktop.ini" || name.starts_with("~$") || name.ends_with(".tmp")
 }
 
 /// Снять опись папки.
@@ -142,12 +143,20 @@ mod tests {
             ".git",
             ".git/config",
             ".git/objects/ab/cd",
+            // Регистр и глубина ничего не значат: Windows их не различает, а
+            // вложенный дневник — тоже дневник (находка проверки безопасности).
+            ".GIT/hooks/post-commit",
+            ".Git/config",
+            "вложения/.git/config",
             "ConfigDumpInfo.xml",
             "src/ConfigDumpInfo.xml",
+            "CONFIGDUMPINFO.XML",
             "~$отчёт.xlsx",
             "Thumbs.db",
+            "THUMBS.DB",
             "desktop.ini",
             "выгрузка.tmp",
+            "выгрузка.TMP",
         ] {
             assert!(excluded(out), "«{out}» не должен попадать в обмен");
         }

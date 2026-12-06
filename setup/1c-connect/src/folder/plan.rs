@@ -54,6 +54,8 @@ pub enum Why {
     TooLong,
     /// Путь ведёт за пределы папки обмена. Своя опись такого не родит — значит, пришло с той стороны.
     NotOurs,
+    /// Два имени, которые Windows считает одним файлом. Записать любое из них значит затереть другое.
+    TwoNames,
 }
 
 impl std::fmt::Display for Why {
@@ -62,6 +64,7 @@ impl std::fmt::Display for Why {
             Why::Name => "в имени есть знак, который Windows в имени файла не допускает",
             Why::TooLong => "путь длиннее, чем принимает Windows",
             Why::NotOurs => "путь ведёт за пределы папки",
+            Why::TwoNames => "два имени, которые Windows считает одним файлом",
         };
         f.write_str(text)
     }
@@ -102,6 +105,19 @@ fn unfit(path: &str) -> Option<Why> {
         if seg.contains('\\') || seg.contains(':') {
             return Some(Why::NotOurs);
         }
+        // `GIT~1` — короткое имя каталога `.git` на NTFS (точку в начале
+        // 8.3 выразить не умеет, и файловая система заводит псевдоним сама).
+        // Запись по псевдониму попадает в настоящий дневник, минуя `excluded`:
+        // тот сравнивает ИМЯ, а тут другое имя того же каталога. Отсюда и
+        // проверка — в отказе, а не в исключениях: своя опись псевдонимов не
+        // рождает, их мог прислать только тот, кто прицелился.
+        // Сравнение по байтам, а не `split_at`: тот рубит по байтовому
+        // смещению и на четвёртом байте внутри трёхбайтового знака роняет
+        // программу, а имена тут любые.
+        let b = seg.as_bytes();
+        if b.len() > 4 && b[..4].eq_ignore_ascii_case(b"git~") && b[4..].iter().all(u8::is_ascii_digit) {
+            return Some(Why::NotOurs);
+        }
         if seg.contains(['<', '>', '"', '|', '?', '*']) || seg.chars().any(|c| (c as u32) < 0x20) {
             return Some(Why::Name);
         }
@@ -114,6 +130,36 @@ fn unfit(path: &str) -> Option<Why> {
         }
     }
     None
+}
+
+/// Имена, различающиеся ТОЛЬКО регистром, — в нижнем регистре. Пусто почти всегда.
+///
+/// **Почему их нельзя просто везти, как велел план.** Находка автоматической проверки безопасности 7.12. `A.txt` у меня и `a.txt` у
+/// них — на Windows ОДИН файл: запись принятого `a.txt` затирает мой `A.txt` молча, без подпапки проигравшего и без строки журнала,
+/// — то есть ровно потеря работы, которую весь этот обмен и стережёт. Шаг 4 задачи 3 плана требовал «считать разными и везти оба» со
+/// словами «молчаливого схлопывания не бывает»; схлопывание в этом случае делает не программа, а файловая система, и ответ плана его
+/// как раз и устраивал. Решение: не трогать ни одно из двух имён и назвать причину — человек переименует то, которое лишнее.
+///
+/// Решение одинаково на обеих системах, как план и требовал: сравнение по нижнему регистру не спрашивает, на чём мы работаем.
+///
+/// Нормализация Unicode (`й` одним знаком против `и` с надстрочным) тут не нужна: Windows сравнивает имена по кодовым единицам без
+/// нормализации, Linux — по байтам, значит такая пара — два файла на обеих наших системах. Схлопывает их только macOS, а её тут нет.
+fn clashing(paths: &BTreeSet<&str>) -> std::collections::HashSet<String> {
+    let mut seen: HashMap<String, &str> = HashMap::with_capacity(paths.len());
+    let mut out = std::collections::HashSet::new();
+    for p in paths {
+        let key = p.to_lowercase();
+        match seen.get(&key) {
+            Some(first) if first != p => {
+                out.insert(key);
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(key, p);
+            }
+        }
+    }
+    out
 }
 
 /// Что делать с каждым файлом двух папок. `i_asked` — эта сторона нажала кнопку.
@@ -129,13 +175,18 @@ pub fn decide(mine: &Listing, theirs: &Listing, snap: &Snapshot, i_asked: bool) 
     let mut paths: BTreeSet<&str> = m.keys().copied().collect();
     paths.extend(t.keys().copied());
     paths.extend(snap.paths());
+    // Исключения — первыми. Своя опись их уже отсеяла, но ИХ опись приехала с
+    // провода: там мог оказаться и дневник git, и мусор 1С — от другой версии
+    // программы или нарочно.
+    paths.retain(|p| !excluded(p));
+    let clash = clashing(&paths);
 
     let mut out = Vec::new();
     for p in paths {
-        // Исключения — первыми. Своя опись их уже отсеяла, но ИХ опись
-        // приехала с провода: там мог оказаться и дневник git, и мусор 1С —
-        // от другой версии программы или нарочно.
-        if excluded(p) {
+        // Два имени, которые Windows считает одним файлом, не трогаем ни с
+        // одной стороны: любая запись затёрла бы второй файл.
+        if clash.contains(&p.to_lowercase()) {
+            out.push(Act::Skip(p.to_string(), Why::TwoNames));
             continue;
         }
         let (mine_now, theirs_now, was) = (m.get(p).copied(), t.get(p).copied(), snap.hash(p));
@@ -252,12 +303,38 @@ mod tests {
         assert_eq!(decide(&mine, &theirs, &was, false), vec![Act::Conflict("счёт.pdf".into())], "нажали там — беру их, своё в подпапку");
     }
 
-    /// **Регистр не схлопывается молча** (находка 1 ревью). `A.txt` у меня, `a.txt` у них, снимка нет: это два файла, и везём оба —
-    /// одинаково на Windows и на Linux. Схлопнуть их значило бы решить за человека, какой из двух его файлов настоящий.
+    /// **Два написания одного имени не везём ни в одну сторону, и говорим почему** (находка 1 ревью, исправленная находкой проверки
+    /// безопасности). `A.txt` у меня, `a.txt` у них: план велел «считать разными и везти оба», но на Windows это ОДИН файл, и
+    /// принятый `a.txt` затёр бы мой `A.txt` молча — без подпапки проигравшего и без строки журнала. Схлопывает их файловая система,
+    /// а не программа, и ответ плана её как раз устраивал. Решение одинаково на обеих системах, как план и требовал.
     #[test]
-    fn two_spellings_of_one_name_are_two_files() {
+    fn two_spellings_of_one_name_are_refused_with_words() {
         let acts = decide(&listing(&[("A.txt", A)]), &listing(&[("a.txt", B)]), &Snapshot::default(), true);
-        assert_eq!(acts, vec![Act::Send("A.txt".into()), Act::Receive("a.txt".into())]);
+        assert_eq!(acts, vec![Act::Skip("A.txt".into(), Why::TwoNames), Act::Skip("a.txt".into(), Why::TwoNames)]);
+
+        // Внутри одной стороны — то же самое: Linux такую пару заводит, а
+        // отдать её на Windows значит затереть один файл другим.
+        let both_mine = decide(&listing(&[("A.txt", A), ("a.txt", B)]), &listing(&[]), &Snapshot::default(), true);
+        assert!(both_mine.iter().all(|a| matches!(a, Act::Skip(_, Why::TwoNames))), "{both_mine:?}");
+
+        // А одно-единственное имя остаётся обычным файлом: правило не ловит лишнего.
+        let alone = decide(&listing(&[("A.txt", A)]), &listing(&[]), &Snapshot::default(), true);
+        assert_eq!(alone, vec![Act::Send("A.txt".into())]);
+    }
+
+    /// **Короткое имя дневника — не дорога в дневник.** `GIT~1` это псевдоним каталога `.git` на NTFS: точку в начале 8.3 выразить
+    /// не умеет, и файловая система заводит короткое имя сама. Запись по псевдониму попала бы в настоящий дневник мимо исключений —
+    /// а хук git это программа, которую git запускает сам. Своя опись псевдонимов не рождает: прислать их мог только прицелившийся.
+    #[test]
+    fn the_short_name_of_the_diary_is_not_a_way_into_it() {
+        let acts = decide(&listing(&[]), &listing(&[("GIT~1/hooks/post-commit", A), ("git~2/config", A)]), &Snapshot::default(), true);
+        assert!(acts.iter().all(|a| matches!(a, Act::Skip(_, Why::NotOurs))), "{acts:?}");
+        assert_eq!(acts.len(), 2);
+
+        // Человеческое имя с тильдой при этом законно: правило просит цифры
+        // после `git~` и ничего больше.
+        let ordinary = decide(&listing(&[]), &listing(&[("отчёт~1.pdf", A), ("git~старое.txt", A)]), &Snapshot::default(), true);
+        assert!(ordinary.iter().all(|a| matches!(a, Act::Receive(_))), "{ordinary:?}");
     }
 
     /// **Имя, которое не ляжет, отказывается словами, а не молчанием** (находка 2 ревью). Разбирать это на приёме поздно: файл уже

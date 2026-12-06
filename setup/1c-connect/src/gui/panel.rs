@@ -3598,34 +3598,37 @@ impl Panel {
                     for (n, p) in block.parties.into_iter().enumerate() {
                         let card = card_name.clone();
                         let key = p.key;
+                        // **Строка разрешения: имя, отпечаток, права — и кнопка ПОД ними во всю ширину.**
+                        //
+                        // До 6.12 отзыв стоял короткой подписанной кнопкой посреди строки — третьей формы, которой по закону окна не
+                        // бывает («Кнопки в карточке: ровно две формы»). Она же и ломала строку: отнимала у слов о правах две трети
+                        // ширины, и «Только чтение: на этом компьютере запись в базу запрещена» разваливалось на три строки, налезая
+                        // на саму кнопку (снимок владельца 6.12 — «давай это как-то более структурно»).
+                        //
+                        // Значком отзыв сделать нельзя: `revoke_party` действует СРАЗУ, без вопроса, и слова в подсказке поставили бы
+                        // снятие доступа в один случайный щелчок. Слова остаются на экране, а законной формой для слов тут остаётся
+                        // только кнопка во всю ширину. Красной она быть перестала заодно: в новом мире окна цвет состояния — точка, а
+                        // не заливка кнопки.
+                        if n > 0 {
+                            col = col.child(div().h(px(1.)).bg(caption.opacity(0.25)));
+                        }
                         col = col.child(
-                            v_flex().gap_1().child(div().min_w_0().text_size(px(12.)).child(p.fingerprint)).child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(div().min_w_0().text_size(px(12.)).text_color(caption).child(p.says_name))
-                                            // Что ей дано — словами и рядом с её
-                                            // отпечатком: без этой строки сторона с
-                                            // правом записи выглядела в точности как
-                                            // та, которой разрешено только читать
-                                            // (спека 6 ревью задач 6 и 7).
-                                            .child(div().min_w_0().text_size(px(12.)).text_color(caption).child(p.access)),
-                                    )
-                                    // Отзыв — красной кнопкой: он отнимает уже
-                                    // сделанное (сторона перестанет входить), то
-                                    // же правило, что развело пункты меню по
-                                    // разрядам.
-                                    .child(KitButton::new(("revoke", n)).danger().small().label(REVOKE).on_click(cx.listener(
-                                        move |_, _, _, cx| {
-                                            revoke_party(cx.global_mut::<Ui>(), &card, key);
-                                            cx.refresh_windows();
-                                        },
-                                    ))),
-                            ),
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_baseline()
+                                        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(p.says_name))
+                                        .child(div().flex_shrink_0().text_size(px(12.)).text_color(caption).child(p.fingerprint)),
+                                )
+                                // Что ей дано — словами: без этой строки сторона с правом записи выглядела в точности как та,
+                                // которой разрешено только читать (спека 6 ревью задач 6 и 7). Теперь слова идут во всю ширину.
+                                .child(div().min_w_0().text_size(px(12.)).text_color(caption).child(p.access))
+                                .child(parts::button_wide(("revoke", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
+                                    revoke_party(cx.global_mut::<Ui>(), &card, key);
+                                    cx.refresh_windows();
+                                }))),
                         );
                     }
                 }

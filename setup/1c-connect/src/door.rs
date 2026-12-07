@@ -206,8 +206,9 @@ pub enum Answer {
 /// командной строке не заводится (решение 7 задачи 7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestView {
-    /// Имя карточки, к которой пришла заявка, — локальное, как его видит человек в списке.
-    pub card: String,
+    /// Имя карточки, к которой пришла заявка, — локальное, как его видит человек в списке. `None` — заявка агентского клиента:
+    /// карточки у неё нет вовсе, он идёт к той базе, которая открыта сейчас (`enroll::About::Guest`).
+    pub card: Option<String>,
     /// Отпечаток той стороны ЦЕЛИКОМ — он же однозначный АДРЕС для `allow`/`decline`.
     ///
     /// Печатается он нарочно, хотя глазам длинен (обзор безопасности 16.11): коротким сокращением ответить однозначно НЕЛЬЗЯ — его
@@ -403,7 +404,7 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
 /// строки он не узнает, почему. Слова общие с окном (`enroll::request_gone`), второго текста на тот же случай нет.
 fn sweep(kit: &Kit, requests: &crate::enroll::Requests) {
     for card in requests.prune(std::time::Instant::now()) {
-        crate::journal::write(kit, crate::journal::Kind::Say, &crate::enroll::request_gone(&card));
+        crate::journal::write(kit, crate::journal::Kind::Say, &crate::enroll::request_gone(card.as_deref()));
     }
 }
 
@@ -419,13 +420,14 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
         .filter(|p| p.reachable())
         .map(|p| {
             let full = p.request.peer.to_string();
-            RequestView {
-                card: p.request.card_name.clone(),
-                short: crate::enroll::short_key(&full),
-                fingerprint: full,
-                says_name: crate::enroll::who_says(&p.request.says_name),
-                left: p.left(),
-            }
+            // Карточки и самоназвания у заявки гостя нет вовсе: своего `hello` у его протокола не бывает, назвать себя ему нечем, а
+            // идёт он к той базе, которая открыта сейчас. Поэтому не «компьютер без имени» (это слова о партнёре, не назвавшем себя),
+            // а то, что о нём известно: это агентский клиент.
+            let (card, says_name) = match &p.request.about {
+                crate::enroll::About::Card { card_name, says_name, .. } => (Some(card_name.clone()), crate::enroll::who_says(says_name)),
+                crate::enroll::About::Guest => (None, "Агентский клиент".to_string()),
+            };
+            RequestView { card, short: crate::enroll::short_key(&full), fingerprint: full, says_name, left: p.left() }
         })
         .collect()
 }
@@ -446,10 +448,11 @@ pub fn answer_for(
 ) -> Result<String, String> {
     let d: crate::enroll::Decision = said.into();
     let done = requests.answer(fingerprint, card, d).map_err(str::to_string)?;
-    if done.sent && d == crate::enroll::Decision::Allow {
-        codes.forget(&done.card);
+    // Гасить нечего, если карточки нет: кода агентский клиент не вставлял вовсе (`enroll::About::Guest`).
+    if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.sent, d, &done.card) {
+        codes.forget(card);
     }
-    let (kind, text) = crate::enroll::answered(&done.name, d, done.sent);
+    let (kind, text) = crate::enroll::answered(done.name.as_deref(), d, done.sent);
     if done.sent {
         Ok(text)
     } else {
@@ -552,12 +555,19 @@ pub fn request_lines(v: &[RequestView]) -> Vec<String> {
     let mut out = vec![format!("Просят разрешения подключиться ({}):", v.len())];
     for r in v {
         out.push(String::new());
-        out.push(format!("  «{}» · {} · осталось {} мин", r.card, r.says_name, r.left.as_secs().div_ceil(60)));
+        // У заявки агентского клиента карточки нет вовсе, и назвать её в строке нечем: он просит пустить его к той базе, которая
+        // открыта сейчас. Отвечают ему тем же отпечатком и той же парой команд — второй дороги ответа в продукте нет.
+        let about = match &r.card {
+            Some(card) => format!("«{card}»"),
+            None => "к открытой базе".into(),
+        };
+        out.push(format!("  {about} · {} · осталось {} мин", r.says_name, r.left.as_secs().div_ceil(60)));
         out.push(format!("  сверить голосом: {}", r.short));
         // Имя карточки — в готовой строке ВСЕГДА, а не когда «понадобится»: ключ заявки это пара (отпечаток, карточка), и одна
         // сторона законно просит разрешения сразу по нескольким. Печатай строку без имени — человек получал бы отказ «их
         // несколько» ровно в том случае, ради которого список и читают.
-        out.push(format!("  ответить: 1c-connect allow {} \"{}\"", r.fingerprint, r.card));
+        let named = r.card.as_ref().map(|card| format!(" \"{card}\"")).unwrap_or_default();
+        out.push(format!("  ответить: 1c-connect allow {}{named}", r.fingerprint));
         out.push("            (или decline вместо allow)".into());
     }
     out
@@ -1442,11 +1452,13 @@ mod tests {
     ) -> (crate::enroll::Pending, tokio::sync::oneshot::Receiver<crate::enroll::Decision>) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = crate::enroll::Request {
-            card_name: card.to_string(),
-            card: card.into(),
-            base: wire::BaseFields { base_id: card.into(), base_name: "Бухгалтерия".into(), write: true },
             peer,
-            says_name: wire::SaysName::new(says),
+            about: crate::enroll::About::Card {
+                card_name: card.to_string(),
+                card: card.into(),
+                base: wire::BaseFields { base_id: card.into(), base_name: "Бухгалтерия".into(), write: true },
+                says_name: wire::SaysName::new(says),
+            },
         };
         (crate::enroll::Pending::new(request, tx), rx)
     }
@@ -1587,7 +1599,7 @@ mod tests {
 
         let Ok(Answer::Requests(Ok(list))) = ask_at(&name, Ask::Requests) else { panic!("список обязан доехать") };
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].card, "Ромашка");
+        assert_eq!(list[0].card.as_deref(), Some("Ромашка"));
         assert_eq!(list[0].fingerprint, a_key(3).to_string(), "отвечают ПОЛНЫМ ключом — он однозначен, и он в списке");
         assert_eq!(list[0].short, crate::enroll::short_key(&a_key(3).to_string()), "а голосом сверяют короткий — тот же, что в окне");
         assert_eq!(list[0].says_name, "«Заказчик»", "самоназвание — теми же словами, что в диалоге разрешения");
@@ -1712,7 +1724,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         let seen = seen.expect("заявка на зачисление обязана дойти до списка живого экземпляра");
-        assert_eq!(seen.card, "Ромашка", "заявка пришла к той карточке, которой выдан код");
+        assert_eq!(seen.card.as_deref(), Some("Ромашка"), "заявка пришла к той карточке, которой выдан код");
         let caller = crate::node::id_from_state(calling.kit.state()).expect("ключ звонящего узла").to_string();
         assert_eq!(seen.fingerprint, caller, "отпечаток называет ТУ сторону, которая и звонит");
         assert_eq!(seen.short.chars().count(), 5, "короткий отпечаток — тот самый вид, что сверяют голосом: {seen:?}");

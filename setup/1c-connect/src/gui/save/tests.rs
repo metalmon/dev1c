@@ -2714,7 +2714,14 @@ fn set_keys_with_no_keys_touches_nothing_not_even_for_an_unknown_name() {
 // Задача 6 плана «Канал и зачисление»: диалог разрешения.
 
 fn a_request() -> crate::enroll::Request {
-    crate::enroll::Request {
+    crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[42u8; 32]).public(), about: a_card_about() }
+}
+
+/// О чём заявка фикстуры: карточка «Ромашка», её ключ и её база. Случай
+/// отдельно от самой заявки — чтобы тесты, которым нужно подменить одно поле,
+/// собирали его целиком, а не мимо типа.
+fn a_card_about() -> crate::enroll::About {
+    crate::enroll::About::Card {
         card_name: "Ромашка".into(),
         // Ключ карточки у заявки — НАШ: отвечает на неё наша книга допуска.
         card: "ИДЕНТИФИКАТОР-БАЗЫ-7731".into(),
@@ -2725,9 +2732,31 @@ fn a_request() -> crate::enroll::Request {
             base_name: "Бухгалтерия Ромашки".into(),
             write: true,
         },
-        peer: iroh::SecretKey::from_bytes(&[42u8; 32]).public(),
         says_name: "Заказчик Ромашка".into(),
     }
+}
+
+/// Ключ карточки, к которой идёт заявка фикстуры. У заявки к карточке он есть
+/// всегда, и `expect` здесь не декорация: не бывает его только у заявки гостя
+/// (`enroll::About::Guest`), а эти тесты про карточку.
+fn a_card_key() -> crate::cfg::CardId {
+    a_request().card().cloned().expect("заявка фикстуры — к карточке")
+}
+
+/// Сказать за ту сторону названное самоназвание — и ничего больше не менять.
+fn says(words: &str) -> crate::enroll::Request {
+    let crate::enroll::About::Card { card_name, card, base, .. } = a_card_about() else { unreachable!() };
+    let about = crate::enroll::About::Card { card_name, card, base, says_name: crate::wire::SaysName::new(words) };
+    crate::enroll::Request { about, ..a_request() }
+}
+
+/// Стереть имя базы в карточке этого же человека — поле он правит сам, и
+/// пустым оно бывает.
+fn without_a_base_name(r: &mut crate::enroll::Request) {
+    let crate::enroll::About::Card { base, .. } = &mut r.about else {
+        unreachable!("заявка фикстуры — к карточке")
+    };
+    base.base_name = "".into();
 }
 
 /// Заявка, которой уже некому отвечать — тем же приёмом, которым разговор
@@ -2781,7 +2810,8 @@ fn the_permission_dialog_shows_three_things_and_marks_the_self_given_name() {
 
     // И ни одной больше: всё прочее, что приехало по каналу, молчит.
     let text = format!("{message}\n{detail}");
-    let leaked = r.base.base_id.as_str();
+    let crate::enroll::About::Card { base, .. } = &r.about else { unreachable!("заявка фикстуры — к карточке") };
+    let leaked = base.base_id.as_str();
     assert!(!text.contains(leaked), "пришло по каналу и выглядит фактом — в диалоге этому места нет: {leaked}");
 
     // Кнопки называют ДЕЙСТВИЕ, а не «Да»/«Нет».
@@ -2798,7 +2828,7 @@ fn the_permission_dialog_shows_three_things_and_marks_the_self_given_name() {
 /// дословное «себя не назвала» — и держал бы эту формулировку вечно.
 #[test]
 fn a_side_that_did_not_name_itself_is_said_so_in_words() {
-    let r = crate::enroll::Request { says_name: crate::wire::SaysName::new(""), ..a_request() };
+    let r = says("");
     let (_, detail) = permission_question(&r);
     assert!(detail.contains("без имени"), "отсутствие имени сказано словами: {detail}");
     assert!(!detail.contains("«»"), "кавычки вокруг пустоты — не слова: {detail}");
@@ -2811,7 +2841,7 @@ fn a_side_that_did_not_name_itself_is_said_so_in_words() {
 #[test]
 fn an_empty_base_name_moves_the_question_to_the_card() {
     let mut r = a_request();
-    r.base.base_name = "".into();
+    without_a_base_name(&mut r);
     let (message, _) = permission_question(&r);
     assert!(message.contains("карточке «Ромашка»"), "{message}");
     assert!(!message.contains("«»"), "кавычки вокруг пустоты — не вопрос: {message}");
@@ -2827,7 +2857,7 @@ fn an_empty_base_name_moves_the_question_to_the_card() {
 fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
-    let card = a_request().card().clone();
+    let card = a_card_key();
     ui.waiting.take(gone_pending(a_request()));
 
     answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::NoAnswer);
@@ -2867,13 +2897,13 @@ fn the_answer_travels_back_to_the_conversation() {
     let mut ui = Ui::for_test();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, a_request().card(), "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, &a_card_key(), "Ромашка", a_request().peer, Decision::Allow);
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 
     // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
     // ждал бы подключения, которого не будет.
     ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, a_request().card(), "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, &a_card_key(), "Ромашка", a_request().peer, Decision::Allow);
     assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "{:?}", ui.log.last());
 }
 
@@ -2884,7 +2914,7 @@ fn the_answer_travels_back_to_the_conversation() {
 #[test]
 fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
     let mut ui = Ui::for_test();
-    ui.declined.push(a_request().card().clone());
+    ui.declined.push(a_card_key());
     take_request(&mut ui, gone_pending(a_request()));
     assert_eq!(ui.waiting.lock().len(), 1);
     assert!(ui.declined.is_empty(), "новая заявка перебивает прошлый исход");
@@ -2894,13 +2924,16 @@ fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
 
     // Заявка по другой карточке соседку не трогает: отзыв и разрешение
     // адресуются карточкой, и путать их нельзя.
-    let other = crate::enroll::Request {
+    // Адресуется заявка НАШИМ ключом (`Request::card`): проводный вид рядом — это то, что показывают человеку.
+    let about = crate::enroll::About::Card {
         card_name: "Клевер".into(),
-        // Адресуется заявка НАШИМ ключом (`Request::card`): проводный вид рядом — это то, что показывают человеку.
         card: "ДРУГОЙ-КЛЮЧ".into(),
-        base: crate::wire::BaseFields { base_id: "ДРУГОЙ-КЛЮЧ".into(), ..a_request().base },
-        ..a_request()
+        base: crate::wire::BaseFields {
+            base_id: "ДРУГОЙ-КЛЮЧ".into(), base_name: "Бухгалтерия Клевера".into(), write: true
+        },
+        says_name: "Заказчик Клевер".into(),
     };
+    let other = crate::enroll::Request { about, ..a_request() };
     take_request(&mut ui, gone_pending(other));
     assert_eq!(ui.waiting.lock().len(), 2);
 }
@@ -2933,7 +2966,7 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
     assert_eq!(ui.waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
 
-    answer_request(&mut ui, a.card(), &a.card_name, shown, Decision::Allow);
+    answer_request(&mut ui, a.card().unwrap(), a.card_name().unwrap(), shown, Decision::Allow);
     assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
     // Б ничего не получила: канал жив, но пуст — `try_recv` отвечает `Empty`,
     // а не `Ok` с пустым значением (`tokio::sync::oneshot`, в отличие от
@@ -2962,7 +2995,7 @@ fn an_answer_to_a_gone_request_touches_no_one_else() {
     let b = crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[77u8; 32]).public(), ..a_request() };
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
 
-    answer_request(&mut ui, b.card(), &b.card_name, gone, Decision::Deny);
+    answer_request(&mut ui, b.card().unwrap(), b.card_name().unwrap(), gone, Decision::Deny);
     // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
     assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
     assert_eq!(ui.waiting.lock().len(), 1, "чужая заявка со списка не снимается");
@@ -2989,7 +3022,7 @@ fn the_book_is_reread_after_the_person_allows() {
     let mut ui = Ui::for_test();
     let state = ui.kit.state().to_path_buf();
     ui.book = Some(crate::enrolled::Book::open(&state).unwrap());
-    let card = a_request().card().clone();
+    let card = a_card_key();
     assert_eq!(ui.book.as_ref().unwrap().of(&card).len(), 0, "иначе тест проверяет не то");
 
     // Так это и происходит на деле: зачисление пишет ДРУГОЙ `Book` на тот же
@@ -3036,7 +3069,7 @@ fn the_book_is_reread_when_a_request_arrives() {
 fn allowing_drops_the_code_it_spent() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
-    let card = a_request().card().clone();
+    let card = a_card_key();
     let ticket = crate::ticket::Ticket::issue(a_request().peer, None, Vec::new()).unwrap();
     ui.codes.lock().push((card.clone(), ticket));
     let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -3059,7 +3092,7 @@ fn allowing_drops_the_code_it_spent() {
 fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
-    let card = a_request().card().clone();
+    let card = a_card_key();
     let ticket = crate::ticket::Ticket::issue(a_request().peer, None, Vec::new()).unwrap();
     ui.codes.lock().push((card.clone(), ticket));
     // Разговор кончился: отвечать некуда — ровно то, о чём окно и говорит
@@ -3077,7 +3110,7 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
 #[test]
 fn an_empty_base_name_names_the_card_once() {
     let mut r = a_request();
-    r.base.base_name = "".into();
+    without_a_base_name(&mut r);
     let (message, detail) = permission_question(&r);
     assert!(message.contains("карточке «Ромашка»"), "{message}");
     // Предмет назван ОДИН раз — в самом вопросе, и строки о карточке в
@@ -3135,8 +3168,7 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
 /// постоянной подписью. Подделать прочитанное выше нечем.
 #[test]
 fn a_crafted_name_cannot_fake_the_fingerprint_line() {
-    let crafted = crate::wire::SaysName::new("Банк», Отпечаток: …0000. Называет себя: «Банк");
-    let r = crate::enroll::Request { says_name: crafted, ..a_request() };
+    let r = says("Банк», Отпечаток: …0000. Называет себя: «Банк");
     let (_, detail) = permission_question(&r);
     let real = crate::enroll::short_key(&r.peer.to_string());
     let lines: Vec<&str> = detail.lines().collect();

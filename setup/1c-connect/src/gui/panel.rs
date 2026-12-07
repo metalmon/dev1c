@@ -498,7 +498,7 @@ pub fn enroll_facts(ui: &Ui, name: &str) -> link::Enroll {
         return link::Enroll::default();
     };
     link::Enroll {
-        waiting: ui.waiting.lock().iter().any(|p| p.request.card() == &key && p.reachable()),
+        waiting: ui.waiting.lock().iter().any(|p| p.request.card() == Some(&key) && p.reachable()),
         declined: ui.declined.iter().any(|d| d == &key),
         code_issued: ui.codes.issued(&key, now),
         enrolled: ui.book.as_ref().map_or(0, |b| b.of(&key).len()),
@@ -1696,9 +1696,14 @@ pub enum LinkAct {
 /// — а убирает такие только тик `prune_enrollment`), и человек, нажав кнопку
 /// ради живой второй, сверяет голосом отпечаток мёртвой первой, разрешает — и
 /// получает «отправить не удалось». Живая при этом ждёт ответа дальше.
-fn request_to_answer(ui: &Ui, card: &str) -> Option<crate::enroll::Request> {
+/// Ключ карточки возвращается ВМЕСТЕ с заявкой: искали по нему, и у найденной
+/// он есть по построению. Второй раз спрашивать его у самой заявки значило бы
+/// разбирать `Option` там, где ответ уже известен (карточки не бывает только у
+/// заявки гостя, а она по карточке и не ищется — `enroll::About::Guest`).
+fn request_to_answer(ui: &Ui, card: &str) -> Option<(crate::enroll::Request, crate::cfg::CardId)> {
     let key = key_of(ui, card)?;
-    ui.waiting.lock().iter().find(|p| p.request.card() == &key && p.reachable()).map(|p| p.request.clone())
+    let found = ui.waiting.lock().iter().find(|p| p.request.card() == Some(&key) && p.reachable()).map(|p| p.request.clone());
+    found.map(|r| (r, key))
 }
 
 /// Выдать код подключения карточке — тем же местом, каким его выдаёт набранный `1c-connect code` (`codes::issue`, там всё решение и все
@@ -2087,7 +2092,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             cx.refresh_windows();
         }
         LinkAct::Allow => {
-            let Some(r) = request_to_answer(cx.global::<Ui>(), subject) else {
+            let Some((r, card)) = request_to_answer(cx.global::<Ui>(), subject) else {
                 // Заявки уже нет — успели ответить в другом окне или она
                 // ушла по сроку. Молчать нельзя: человек нажал кнопку.
                 gui::note_line(
@@ -2106,7 +2111,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             // Карточки для адреса недостаточно — пока человек сверяет
             // отпечаток по телефону, по той же карточке может встать в
             // очередь другая сторона.
-            let (card, name, peer) = (r.card().clone(), r.card_name.clone(), r.peer);
+            let (name, peer) = (subject.to_string(), r.peer);
             gui::ask_permission(window, cx, &r, move |d, _window, cx| {
                 gui::answer_request(cx.global_mut::<Ui>(), &card, &name, peer, d);
                 cx.refresh_windows();
@@ -7098,18 +7103,22 @@ mod tests {
         // та же мина, что заглушка `UNWIRED` в меню.
         // Ключ заявки — НАШ (`Request::card`), и подменять надо именно его: `base.base_id` с расколом ключа стал проводным видом и
         // заявку больше не ключует.
-        ui.waiting.lock()[0].request.card = "Другая".into();
+        if let crate::enroll::About::Card { card, .. } = &mut ui.waiting.lock()[0].request.about {
+            *card = "Другая".into();
+        }
         assert_ne!(main_button(&ui, "", Dirty::No).label, crate::gui::ALLOW);
     }
     /// Заявка носит КЛЮЧ той карточки, по которой её и ищут (`enroll_facts`, `request_to_answer`): имя в заявке — только для слов
     /// человеку, и фикстура, у которой ключ взят с потолка, проверяла бы не то.
     fn a_waiting_request(card: &crate::cfg::Connection) -> crate::enroll::Request {
         crate::enroll::Request {
-            card: card.id().clone(),
-            card_name: card.name.clone(),
-            base: crate::wire::BaseFields { base_id: card.id().on_wire(), base_name: "Бухгалтерия".into(), write: true },
             peer: a_key(3),
-            says_name: "Заказчик".into(),
+            about: crate::enroll::About::Card {
+                card: card.id().clone(),
+                card_name: card.name.clone(),
+                base: crate::wire::BaseFields { base_id: card.id().on_wire(), base_name: "Бухгалтерия".into(), write: true },
+                says_name: "Заказчик".into(),
+            },
         }
     }
 
@@ -7164,12 +7173,12 @@ mod tests {
         ui.waiting.take(crate::gui::Pending::new(first, first_tx));
         let (second_tx, _second_rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), second_tx));
-        assert_eq!(request_to_answer(&ui, &card).map(|r| r.peer), Some(a_key(4)), "обе живы — спрашивают про первую");
+        assert_eq!(request_to_answer(&ui, &card).map(|(r, _)| r.peer), Some(a_key(4)), "обе живы — спрашивают про первую");
 
         // Разговор первой кончился: приёмник её решения уронен.
         drop(first_rx);
         assert_eq!(
-            request_to_answer(&ui, &card).map(|r| r.peer),
+            request_to_answer(&ui, &card).map(|(r, _)| r.peer),
             Some(a_key(3)),
             "диалог обязан показать отпечаток той стороны, которой ответ ещё дойдёт"
         );

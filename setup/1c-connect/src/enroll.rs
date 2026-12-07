@@ -276,25 +276,67 @@ impl Cards {
 /// показа, а не провода.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// Имя карточки — ТОЛЬКО чтобы назвать её человеку в вопросе о разрешении. Сопоставляется заявка ключом (`card()`): имя человек правит когда хочет, и очередь заявок, ключёванная именем, теряла бы их при переименовании.
-    pub card_name: String,
-    /// Ключ карточки в НАШЕМ пространстве имён: заявка пришла к нам, и отвечает на неё наша книга допуска.
-    pub card: crate::cfg::CardId,
-    /// Как эта карточка выглядела на проводе — то, что мы показываем человеку в вопросе о разрешении.
-    pub base: BaseFields,
+    /// Ключ той стороны — единственное, что есть у ЛЮБОЙ заявки: по нему её
+    /// адресуют (`names`), его отпечаток человек сверяет голосом, и у гостя
+    /// это всё, что о нём известно вообще.
     pub peer: EndpointId,
-    /// Чужие слова — и тип это держит: показать невычищенное нельзя, потому
-    /// что невычищенного `SaysName` не бывает (см. `wire::SaysName`).
-    pub says_name: SaysName,
+    /// О чём просят — и это СЛУЧАЙ, а не набор полей, которые у гостя пришлось
+    /// бы чем-то заполнять (замысел 7.12, раздел «Приём»).
+    pub about: About,
+}
+
+/// О чём заявка. Два случая, и ни одного общего поля, кроме ключа, который
+/// живёт выше.
+///
+/// **Гостю фиктивной карточки не заводится.** `CardId` у заявки гостя значил
+/// бы, что он просится к КАРТОЧКЕ, — а он идёт к той базе, которая открыта в
+/// коннекторе сейчас, и карточки у него нет вовсе (`guest::Door`). Подставить
+/// её сюда значило бы вернуть незаконную пару `Alone` через чёрный ход:
+/// `Side::WithAgents` на карточке «всё на одной машине» противоречит закону
+/// сочетаний (`Pair::of` — отказ), и первое же место, которое прочитало бы
+/// карточку гостя как настоящую, сложило бы эту пару.
+#[derive(Debug, Clone)]
+pub enum About {
+    /// Партнёр просит зачислить его К КАРТОЧКЕ: у него есть и она, и база, и
+    /// самоназвание.
+    Card {
+        /// Имя карточки — ТОЛЬКО чтобы назвать её человеку в вопросе о разрешении. Сопоставляется заявка ключом (`card()`): имя человек правит когда хочет, и очередь заявок, ключёванная именем, теряла бы их при переименовании.
+        card_name: String,
+        /// Ключ карточки в НАШЕМ пространстве имён: заявка пришла к нам, и отвечает на неё наша книга допуска.
+        card: crate::cfg::CardId,
+        /// Как эта карточка выглядела на проводе — то, что мы показываем человеку в вопросе о разрешении.
+        base: BaseFields,
+        /// Чужие слова — и тип это держит: показать невычищенное нельзя, потому
+        /// что невычищенного `SaysName` не бывает (см. `wire::SaysName`).
+        says_name: SaysName,
+    },
+    /// Незнакомый агентский клиент просит пустить его к открытой базе. Ни
+    /// карточки, ни полей базы, ни самоназвания: своего `hello` у его протокола
+    /// нет вовсе, и назвать себя ему нечем.
+    Guest,
 }
 
 impl Request {
     /// К какой карточке эта заявка — КЛЮЧОМ в нашем пространстве имён.
+    /// `None` — заявка гостя: карточки у него нет (довод — в `About`).
     ///
     /// Своё поле под него появилось с расколом ключа (шаг 2 плана пары B): прежде он брался из `base.base_id`, а тот стал проводным
     /// (`wire::CardRef`). Книга допуска ключуется нашим ключом, и подставить в неё проводный больше не выходит по типу.
-    pub fn card(&self) -> &CardId {
-        &self.card
+    pub fn card(&self) -> Option<&CardId> {
+        match &self.about {
+            About::Card { card, .. } => Some(card),
+            About::Guest => None,
+        }
+    }
+
+    /// Имя карточки для СЛОВ человеку. `None` — у гостя его нет, и слова о
+    /// заявке (`request_came`, `request_gone`, `answered`) говорят про него
+    /// своё, а не подставляют выдуманное имя в чужую фразу.
+    pub fn card_name(&self) -> Option<&str> {
+        match &self.about {
+            About::Card { card_name, .. } => Some(card_name),
+            About::Guest => None,
+        }
     }
 }
 
@@ -510,10 +552,14 @@ impl Pending {
 pub struct Requests(std::sync::Arc<std::sync::Mutex<Vec<Pending>>>);
 
 /// Что сталось с заявкой, когда на неё ответили, — для слов вызывающему: карточка (ей гасят код) и её имя.
+///
+/// И то и другое `Option`: у заявки гостя карточки нет (довод — в `About`),
+/// гасить ему нечего — кода он не вставлял, — а слова о нём говорятся свои
+/// (`answered`).
 #[derive(Debug)]
 pub struct Answered {
-    pub card: CardId,
-    pub name: String,
+    pub card: Option<CardId>,
+    pub name: Option<String>,
     /// Ответ правда уехал в разговор. `false` — заявка найдена, а послать
     /// решение уже некуда; человеку это говорится словами (`answered`).
     pub sent: bool,
@@ -540,9 +586,9 @@ impl Requests {
     /// **Отвеченная переживает ответ ровно на свой срок, а не до первой уборки.** Столько она прожила бы, не ответь на неё никто, —
     /// и ровно столько второй набранный `allow` по тому же отпечатку обязан читать «уже ответили», а не «такой заявки нет»: это
     /// разные беды, и человеку они говорятся разными словами.
-    pub fn prune(&self, now: std::time::Instant) -> Vec<String> {
+    pub fn prune(&self, now: std::time::Instant) -> Vec<Option<String>> {
         let mut held = self.lock();
-        let gone = held.iter().filter(|p| !p.reachable() && !p.answered()).map(|p| p.request.card_name.clone()).collect();
+        let gone = held.iter().filter(|p| !p.reachable() && !p.answered()).map(|p| p.request.card_name().map(str::to_string)).collect();
         held.retain(|p| p.reachable() || (p.answered() && p.left_at(now) > Duration::ZERO));
         gone
     }
@@ -553,11 +599,15 @@ impl Requests {
     /// Вытесняется только заявка ТОГО ЖЕ ключа и ТОЙ ЖЕ стороны — то есть повтор, у которого отпечаток на экране ровно тот же (HIGH 1
     /// проверки безопасности: «ответ человека применяется не к той заявке, которую ему показали»). Правило живёт здесь, а не в окне:
     /// заявки кладут оба пути подъёма, и разойтись им негде.
+    ///
+    /// У гостя карточки нет вовсе, и правило читается о нём тем же текстом: повтор того же ключа вытесняет себя, а второй ждущий встал
+    /// бы в очередь. До очереди, впрочем, не доходит — второго незнакомца дверь не принимает вовсе и отказывает ему словами
+    /// (`guest::Door::waiting`).
     pub fn take(&self, pending: Pending) -> bool {
-        let (card, peer) = (pending.request.card().clone(), pending.request.peer);
+        let (card, peer) = (pending.request.card().cloned(), pending.request.peer);
         let mut held = self.lock();
-        held.retain(|p| !(p.request.card() == &card && p.request.peer == peer));
-        let queued = held.iter().any(|p| p.request.card() == &card && p.reachable());
+        held.retain(|p| !(p.request.card() == card.as_ref() && p.request.peer == peer));
+        let queued = held.iter().any(|p| p.request.card() == card.as_ref() && p.reachable());
         held.push(pending);
         queued
     }
@@ -582,14 +632,15 @@ impl Requests {
         let hits: Vec<usize> = held
             .iter()
             .enumerate()
-            .filter(|(_, p)| names(&p.request.peer, fingerprint) && card.is_none_or(|c| p.request.card_name == c))
+            // Названная карточка исключает заявку гостя: имени карточки у неё нет, и назвавший карточку спрашивал не про него.
+            .filter(|(_, p)| names(&p.request.peer, fingerprint) && card.is_none_or(|c| p.request.card_name() == Some(c)))
             .map(|(i, _)| i)
             .collect();
         let [one] = hits[..] else {
             return Err(if hits.is_empty() { NO_SUCH_REQUEST } else { AMBIGUOUS_FINGERPRINT });
         };
         let p = &mut held[one];
-        let (card, name) = (p.request.card().clone(), p.request.card_name.clone());
+        let (card, name) = (p.request.card().cloned(), p.request.card_name().map(str::to_string));
         // Отказ самого канала наружу не едет: его слова писаны тому, кто правит вызов, а не тому, кто набрал команду. Человеку обе
         // причины («уже ответили», «разговор кончился») говорятся одними словами — теми же, что говорит окно (`answered`).
         let sent = p.answer(d).is_ok();
@@ -677,11 +728,16 @@ pub const AMBIGUOUS_FINGERPRINT: &str = "Этому описанию отвеч�
 ///
 /// `queued` — встала ли заявка В ОЧЕРЕДЬ за другой по той же карточке. Про очередь человеку говорится словами: строка списка у
 /// карточки одна, и по ней не видно, что за первой заявкой стоит вторая.
-pub fn request_came(card: &str, queued: bool) -> String {
-    if queued {
-        format!("К «{card}» просят разрешить подключение ещё с одного компьютера — ответите по очереди")
-    } else {
-        format!("Вас просят разрешить подключение к «{card}»")
+/// `card` — имя карточки; `None` значит заявку гостя: карточки у него нет
+/// вовсе, и подставлять выдуманное имя в эту же фразу было бы прямой
+/// неправдой — он просит не к карточке, а к той базе, которая открыта сейчас.
+/// Очереди у гостя не бывает: второго незнакомца дверь не принимает
+/// (`guest::Door`).
+pub fn request_came(card: Option<&str>, queued: bool) -> String {
+    match (card, queued) {
+        (None, _) => "Вас просят пустить агента к открытой базе".into(),
+        (Some(card), true) => format!("К «{card}» просят разрешить подключение ещё с одного компьютера — ответите по очереди"),
+        (Some(card), false) => format!("Вас просят разрешить подключение к «{card}»"),
     }
 }
 
@@ -691,8 +747,15 @@ pub fn request_came(card: &str, queued: bool) -> String {
 /// редкая: `Pending::reachable` отвечает по уронённому приёмнику, а роняет его ЛЮБОЙ конец разговора, и чаще всего это наш
 /// собственный срок на решение (`DECISION`) — та сторона в это время жива и ждёт. Поэтому говорится ровно то, что известно
 /// наверняка, и говорится, что делать.
-pub fn request_gone(card: &str) -> String {
-    format!("Просьба подключиться к «{card}» отменилась: ответа слишком долго не было. Попросите позвонить снова и ответьте сразу.")
+pub fn request_gone(card: Option<&str>) -> String {
+    match card {
+        Some(card) => {
+            format!("Просьба подключиться к «{card}» отменилась: ответа слишком долго не было. Попросите позвонить снова и ответьте сразу.")
+        }
+        // Заявка гостя: карточки у неё нет (`About::Guest`), и говорится то же
+        // самое о том, что у неё есть.
+        None => "Просьба пустить агента отменилась: ответа слишком долго не было. Попросите позвонить снова и ответьте сразу.".into(),
+    }
 }
 
 /// Что сказать человеку об ответе на заявку — ОДНИ слова на окно и на командную строку (решение 7 задачи 7: второго словаря на то же
@@ -704,8 +767,12 @@ pub fn request_gone(card: &str) -> String {
 ///
 /// `sent` — дошло ли решение до разговора. Не дошло — причин две (на заявку уже ответили; разговор кончился сам), и человеку они
 /// говорятся одними словами нарочно: отличить их он не может, а делать ему в обоих случаях одно и то же (см. `Pending::answer`).
-pub fn answered(name: &str, d: Decision, sent: bool) -> (crate::journal::Kind, String) {
+/// `name` — имя карточки; `None` значит заявку гостя, и о нём говорится своё:
+/// фразы про «подключение к карточке» у него нет предмета (довод — в
+/// `request_came`).
+pub fn answered(name: Option<&str>, d: Decision, sent: bool) -> (crate::journal::Kind, String) {
     use crate::journal::Kind;
+    let Some(name) = name else { return guest_answered(d, sent) };
     match (d, sent) {
         // Закрыл диалог не решив — заявка никуда не делась, и молчать об этом нельзя.
         (Decision::NoAnswer, _) => {
@@ -714,6 +781,18 @@ pub fn answered(name: &str, d: Decision, sent: bool) -> (crate::journal::Kind, S
         (_, false) => (Kind::Warn, format!("Ответ по «{name}» отправить не удалось: там уже не ждут ответа. Попросите позвонить снова")),
         (Decision::Allow, true) => (Kind::Ok, format!("Подключение к «{name}» разрешено")),
         (Decision::Deny, true) => (Kind::Say, format!("Подключение к «{name}» отклонено")),
+    }
+}
+
+/// То же об ответе ГОСТЮ — те же четыре случая и те же разряды, другие только
+/// слова: карточки у него нет, и сказать «подключение к …» о нём нечем.
+fn guest_answered(d: Decision, sent: bool) -> (crate::journal::Kind, String) {
+    use crate::journal::Kind;
+    match (d, sent) {
+        (Decision::NoAnswer, _) => (Kind::Warn, "Просьба пустить агента никуда не делась — ответить можно, пока он ждёт".into()),
+        (_, false) => (Kind::Warn, "Ответ агенту отправить не удалось: он больше не ждёт. Попросите позвонить снова".into()),
+        (Decision::Allow, true) => (Kind::Ok, "Агенту разрешено подключаться к открытой базе".into()),
+        (Decision::Deny, true) => (Kind::Say, "Агенту отказано".into()),
     }
 }
 
@@ -1087,7 +1166,10 @@ where
     // Шаг четвёртый: человек. `enroll_wait` уходит ДО диалога — иначе зовущая
     // сторона просидит минуты в тишине и сочтёт её обрывом.
     write_msg(w, &Msg::EnrollWait).await?;
-    let request = Request { card_name: card.name.clone(), card: card.id().clone(), base: shown_base, peer, says_name: says_name.clone() };
+    let request = Request {
+        peer,
+        about: About::Card { card_name: card.name.clone(), card: card.id().clone(), base: shown_base, says_name: says_name.clone() },
+    };
     let decision = tokio::time::timeout(DECISION, async {
         tokio::select! {
             d = decide(request) => Some(d),
@@ -1744,12 +1826,57 @@ mod tests {
     /// какие — проверяется поведение канала ответа, а не разбор заявки.
     fn a_request() -> Request {
         Request {
-            card_name: "Ромашка".into(),
-            card: "b1".into(),
-            base: crate::wire::BaseFields { base_id: "b1".into(), base_name: "База b1".into(), write: true },
             peer: iroh::SecretKey::from_bytes(&[42u8; 32]).public(),
-            says_name: "Заказчик".into(),
+            about: About::Card {
+                card_name: "Ромашка".into(),
+                card: "b1".into(),
+                base: crate::wire::BaseFields { base_id: "b1".into(), base_name: "База b1".into(), write: true },
+                says_name: "Заказчик".into(),
+            },
         }
+    }
+
+    /// Заявка ГОСТЯ: ключ — и больше ничего. Литерал, а не помощник с полями:
+    /// полей у неё нет вовсе, и это в ней главное.
+    fn a_guest_request(key: u8) -> Request {
+        Request { peer: iroh::SecretKey::from_bytes(&[key; 32]).public(), about: About::Guest }
+    }
+
+    /// **Заявка гостя — СЛУЧАЙ, а не карточка-пустышка** (задача 4, решение
+    /// замысла «Приём»): ни карточки, ни её имени у неё нет, адресуется она тем
+    /// же отпечатком, а слова о ней свои.
+    ///
+    /// Фиктивный `CardId` прошёл бы все прежние тесты этого файла насквозь — и
+    /// вернул бы незаконную пару `Alone` через чёрный ход. Сторожится это тем,
+    /// что `card()` у гостя `None` ПО ТИПУ, и тем, что названная карточка его
+    /// не находит: назвавший карточку спрашивал не про него.
+    #[test]
+    fn a_guest_request_has_no_card_and_is_spoken_of_in_its_own_words() {
+        let r = a_guest_request(9);
+        assert!(r.card().is_none(), "карточки у гостя нет вовсе");
+        assert!(r.card_name().is_none(), "и имени её — тоже: подставить его в чужую фразу было бы неправдой");
+
+        // Слова о нём не называют карточки и не ставят кавычек вокруг пустоты.
+        for text in [request_came(None, false), request_gone(None), answered(None, Decision::Allow, true).1] {
+            assert!(text.contains("гент"), "о госте говорится словом продукта: {text}");
+            assert!(!text.contains('«'), "названия карточки у него нет, и кавычкам тут нечего обнимать: {text}");
+        }
+        assert_eq!(answered(None, Decision::Allow, true).0, crate::journal::Kind::Ok, "разряд тот же, что у разрешения карточке");
+
+        // Адресуется он отпечатком — тем же, что и всякая заявка.
+        let store = Requests::default();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        store.take(Pending::new(r.clone(), tx));
+        let full = r.peer.to_string();
+        assert_eq!(
+            store.answer(&full, Some("Ромашка"), Decision::Allow).unwrap_err(),
+            NO_SUCH_REQUEST,
+            "названа карточка — спрашивали не про гостя"
+        );
+        let done = store.answer(&full, None, Decision::Allow).expect("отпечатком гость называется");
+        assert!(done.sent, "ответ уехал в тот самый разговор");
+        assert!(done.card.is_none(), "гасить ему нечего: кода подключения он не вставлял вовсе");
+        assert!(done.name.is_none(), "и назвать карточку в словах ответа нечем");
     }
 
     /// На заявку отвечают ОДИН раз: второй ответ — отказ словами, а не тихая потеря.
@@ -1842,7 +1969,13 @@ mod tests {
         // бы в одну ещё до уборки.
         let hang = |name: &str| {
             let (tx, rx) = tokio::sync::oneshot::channel::<Decision>();
-            store.take(Pending::new(Request { card_name: name.into(), card: name.into(), ..a_request() }, tx));
+            let about = About::Card {
+                card_name: name.into(),
+                card: name.into(),
+                base: crate::wire::BaseFields { base_id: name.into(), base_name: "База".into(), write: true },
+                says_name: "Заказчик".into(),
+            };
+            store.take(Pending::new(Request { about, ..a_request() }, tx));
             rx
         };
         // Первая отвечена человеком, вторая умерла сама (приёмник уронен), третья ждёт.
@@ -1854,14 +1987,14 @@ mod tests {
         assert_eq!(store.lock().len(), 3, "фикстура: в списке три заявки");
 
         let now = std::time::Instant::now();
-        assert_eq!(store.prune(now), vec!["Клевер".to_string()], "словами провожают только ту, что умерла, не дождавшись ответа");
-        let left: Vec<String> = store.lock().iter().map(|p| p.request.card_name.clone()).collect();
+        assert_eq!(store.prune(now), vec![Some("Клевер".to_string())], "словами провожают только ту, что умерла, не дождавшись ответа");
+        let left: Vec<String> = store.lock().iter().filter_map(|p| p.request.card_name().map(str::to_string)).collect();
         assert_eq!(left, vec!["Ромашка".to_string(), "Пижма".to_string()], "отвеченная свой срок ещё живёт, ждущая — тем более");
 
         // Срок отвеченной вышел — она уходит, и молча: слова ответа человек уже прочитал.
         let later = now + DECISION + Duration::from_secs(1);
         assert!(store.prune(later).is_empty(), "об отвеченной вслед ничего не говорят");
-        let left: Vec<String> = store.lock().iter().map(|p| p.request.card_name.clone()).collect();
+        let left: Vec<String> = store.lock().iter().filter_map(|p| p.request.card_name().map(str::to_string)).collect();
         assert_eq!(left, vec!["Пижма".to_string()], "а живая заявка уборкой не задета ни на каком сроке");
     }
 
@@ -2302,7 +2435,8 @@ mod tests {
         let slot = shown.clone();
         let server = tokio::spawn(async move {
             let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, Ceiling::Full, |req| async move {
-                *slot.lock().unwrap() = Some(req.says_name.clone());
+                let About::Card { says_name, .. } = &req.about else { panic!("заявка партнёра — к карточке") };
+                *slot.lock().unwrap() = Some(says_name.clone());
                 Decision::Allow
             })
             .await;
@@ -2565,9 +2699,12 @@ mod tests {
         let (out, book) = tokio::time::timeout(WAIT, server).await.expect("принимающая сторона не уложилась в срок").unwrap();
         node.close().await;
         let request = shown.lock().unwrap().take().expect("человека спросили");
-        assert_eq!(request.card_name, "Заказчик", "названа НАША карточка — к ней пускают");
-        assert_eq!(request.base.base_name.as_str(), "База заказчика", "а база в вопросе — ЧУЖАЯ, из заявки");
-        assert_eq!(request.base.base_id, "theirs".into(), "и ключ базы тоже её");
+        let About::Card { card_name, base, .. } = &request.about else {
+            panic!("заявка партнёра — к карточке: {:?}", request.about)
+        };
+        assert_eq!(card_name, "Заказчик", "названа НАША карточка — к ней пускают");
+        assert_eq!(base.base_name.as_str(), "База заказчика", "а база в вопросе — ЧУЖАЯ, из заявки");
+        assert_eq!(base.base_id, "theirs".into(), "и ключ базы тоже её");
         let Ok(Outcome::Enrolled(base)) = &out else { panic!("зачисление состоялось: {out:?}") };
         assert_eq!(base.base_id, crate::wire::CardRef::from("mine"), "исход несёт НАШУ карточку: по ней принимающая числит поток");
         assert_eq!(book.of(&"mine".into()).len(), 1, "и книга записала разрешение по нашей карточке");

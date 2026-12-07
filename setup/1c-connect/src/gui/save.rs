@@ -1877,10 +1877,15 @@ pub fn permission_question(r: &crate::enroll::Request) -> (String, String) {
     // строка о базе из подробности уходит. Отдельного слова «База не
     // указана» здесь не ставим: оно про поле карточки, которое человек
     // правит, а не про то, что у него спрашивают сейчас.
-    let message = if r.base.base_name.is_empty() {
-        format!("Разрешить подключение к карточке «{}»?", r.card_name)
-    } else {
-        format!("Разрешить подключение к базе «{}»?", r.base.base_name)
+    // Заявка гостя: ни базы, ни имени карточки у неё нет вовсе — он идёт к той
+    // базе, которая открыта в коннекторе сейчас, и спросить про него можно
+    // только это (`enroll::About::Guest`).
+    let message = match &r.about {
+        crate::enroll::About::Guest => "Пустить агента к открытой базе?".to_string(),
+        crate::enroll::About::Card { card_name, base, .. } if base.base_name.is_empty() => {
+            format!("Разрешить подключение к карточке «{card_name}»?")
+        }
+        crate::enroll::About::Card { base, .. } => format!("Разрешить подключение к базе «{}»?", base.base_name),
     };
     // ДВЕ короткие строки и ни одной строчки теории.
     //
@@ -1899,7 +1904,13 @@ pub fn permission_question(r: &crate::enroll::Request) -> (String, String) {
     // прочитанное выше нечем, а дорисованное ниже стоит внутри кавычек.
     // Слова самоназвания — общие с командной строкой (`enroll::who_says`): список заявок у `1c-connect requests` называет ту сторону
     // ровно так же, и двух словарей на одно и то же в продукте нет.
-    let who = crate::enroll::who_says(&r.says_name);
+    // Самоназвания у гостя нет: своего `hello` у его протокола не бывает, и
+    // назвать себя ему нечем. Вторая строка говорит то, что о нём известно, —
+    // не «компьютер без имени» (это слова о партнёре, который себя не назвал).
+    let who = match &r.about {
+        crate::enroll::About::Card { says_name, .. } => crate::enroll::who_says(says_name),
+        crate::enroll::About::Guest => "Агентский клиент".to_string(),
+    };
     let detail = format!(
         "Отпечаток {}
 {who}",
@@ -2162,7 +2173,7 @@ pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
     // не только тот, у кого есть окно. Окну остаётся то, чего у бека нет, — своя строка журнала; слова у обоих одни
     // (`enroll::request_gone`).
     for card in ui.waiting.prune(Instant::now()) {
-        note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_gone(&card) });
+        note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_gone(card.as_deref()) });
     }
 }
 
@@ -2178,15 +2189,16 @@ pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
 /// теперь про то, что ждёт ответа сейчас, а не про то, что человек решил в
 /// прошлый раз (`link::contract_of`, порядок разбора).
 pub fn take_request(ui: &mut Ui, pending: Pending) {
-    let name = pending.request.card_name.clone();
+    let name = pending.request.card_name().map(str::to_string);
     // Само правило приёма — в беке (`enroll::Requests::take`): заявки кладут
     // оба пути подъёма, и вытеснение повтора, очередь чужой стороны и довод
     // HIGH 1 живут там одним местом на обоих. Слова человеку бек с ревью всей
     // работы говорит тоже (Important 3), и говорит ЭТИ ЖЕ — окну остаётся
     // перечитанная книга и строка в своём виде (`Line`).
-    let card = pending.request.card().clone();
+    // Карточки у заявки гостя нет вовсе, и отменять ей нечего: прошлый отказ человек ставил карточке, а гость ходит не к ней.
+    let card = pending.request.card().cloned();
     let queued = ui.waiting.take(pending);
-    ui.declined.retain(|c| *c != card);
+    ui.declined.retain(|c| Some(c) != card.as_ref());
     // Новая заявка значит, что по каналу что-то произошло, — а значит книгу
     // мог переписать разговор (зачисление соседней карточки, отзыв из
     // второго процесса). Перечитываем здесь, на событии (Important 3 ревью):
@@ -2196,7 +2208,7 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
     // Слова — в `enroll::request_came` и только там: с ревью всей работы их
     // говорит и бек без окна, и второго текста на тот же случай нет (тот же
     // приём и тот же довод, что у `request_gone` выше).
-    note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_came(&name, queued) });
+    note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_came(name.as_deref(), queued) });
 }
 
 /// Положить решение человека туда, где его ждут, и сказать о нём словами.
@@ -2235,7 +2247,7 @@ pub fn answer_request(ui: &mut Ui, card: &crate::cfg::CardId, name: &str, peer: 
         // Молчать нельзя — человек закрыл диалог и обязан узнать, что
         // заявка никуда не пропала и ждёт его там же. Слова — общие с
         // командной строкой (`enroll::answered`), своих у окна больше нет.
-        let (kind, text) = crate::enroll::answered(name, d, false);
+        let (kind, text) = crate::enroll::answered(Some(name), d, false);
         note_line(ui, Line { kind, text });
         return;
     }
@@ -2257,7 +2269,7 @@ pub fn answer_request(ui: &mut Ui, card: &crate::cfg::CardId, name: &str, peer: 
     // отвеченной заявке отвечать уже некуда (`Pending::reachable`).
     let sent = {
         let mut held = ui.waiting.lock();
-        held.iter_mut().find(|p| p.request.card() == card && p.request.peer == peer).map(|p| p.answer(d).is_ok())
+        held.iter_mut().find(|p| p.request.card() == Some(card) && p.request.peer == peer).map(|p| p.answer(d).is_ok())
     };
     let Some(sent) = sent else {
         // Та заявка, которую показали, ушла. Отвечать на ЧУЖУЮ, стоящую в
@@ -2313,7 +2325,7 @@ pub fn answer_request(ui: &mut Ui, card: &crate::cfg::CardId, name: &str, peer: 
     // Имя, а не ключ: ключ карточки человеку не показывается нигде
     // (`cfg::CardId`, «Чем он не является»), а эти строки когда-то печатали в
     // журнал тридцать два знака hex — найдено текстовым проходом 10.11.
-    let (kind, text) = crate::enroll::answered(name, d, sent);
+    let (kind, text) = crate::enroll::answered(Some(name), d, sent);
     note_line(ui, Line { kind, text });
 }
 

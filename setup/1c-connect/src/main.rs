@@ -655,9 +655,9 @@ fn peer_wiring(ctx: &Ctx, requests: &enroll::Requests) -> anyhow::Result<(peer::
                     // разговоров одна на окно и на бек — а уборка уже писала туда «заявка отменилась» про то, о чём никогда не
                     // сообщали. Слова — у зачисления (`enroll::request_came`), те же самые, что печатает окно.
                     peer_out::Out::Enroll(p) => {
-                        let name = p.request.card_name.clone();
+                        let name = p.request.card_name().map(str::to_string);
                         let queued = requests.take(p);
-                        let e = Event::Say(enroll::request_came(&name, queued));
+                        let e = Event::Say(enroll::request_came(name.as_deref(), queued));
                         journal::say(&kit, &e);
                         sink(e);
                     }

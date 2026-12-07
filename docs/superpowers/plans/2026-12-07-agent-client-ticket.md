@@ -31,7 +31,7 @@
 
 ---
 
-### Задача 1: Узел с несколькими ALPN и своим файлом ключа
+### Task 1: Узел с несколькими ALPN и своим файлом ключа
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/node.rs`
@@ -70,7 +70,7 @@ async fn a_node_answers_on_a_guest_alpn() {
 
 ---
 
-### Задача 2: Память разрешённых гостей
+### Task 2: Память разрешённых гостей
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/guests.rs`
@@ -123,7 +123,7 @@ fn an_allowed_guest_survives_a_restart() {
 
 ---
 
-### Задача 3: Гостевая дверь — приём, допуск, разговор
+### Task 3: Гостевая дверь — приём, допуск, разговор
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/guest.rs`
@@ -209,7 +209,7 @@ async fn the_door_rises_again_for_an_allowed_guest() {
 
 ---
 
-### Задача 4: Заявка незнакомого гостя и разрешение
+### Task 4: Заявка незнакомого гостя и разрешение
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/enroll.rs` (гостевой случай заявки), `setup/1c-connect/src/guest.rs`
@@ -267,7 +267,7 @@ async fn revoking_cuts_a_working_guest_at_once() {
 
 ---
 
-### Задача 5: Окно — группа разрешений локальной карточке, действие и код агента
+### Task 5: Окно — группа разрешений локальной карточке, действие и код агента
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (`accepting_block`, подвал), `setup/1c-connect/src/codes.rs` (`NOT_ACCEPTING_NOTE`), `setup/1c-connect/src/gui/link.rs` (слово действия), `docs/superpowers/specs/interface-blocks.md` (словарь: у «кода» два вида)
@@ -315,7 +315,7 @@ fn a_guest_stands_in_the_allowed_list_as_an_agent() {
 
 ---
 
-### Задача 6: Командная строка и дверь
+### Task 6: Командная строка и дверь
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/door.rs` (`Ask::Guest`, отзыв по ключу), `setup/1c-connect/src/main.rs` (подкоманда), `setup/1c-connect/src/gui/mod.rs` (ответ двери в живом экземпляре)

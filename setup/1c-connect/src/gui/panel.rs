@@ -2500,8 +2500,9 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                     Line {
                         kind: Kind::Ok,
                         text: format!(
-                            "Приём агента открыт на {} минут — передайте код для агента тому, кого пускаете",
-                            crate::guest::RECEPTION.as_secs() / 60
+                            "Приём агента открыт на {} минут — передайте код для агента тому, кого пускаете. {}",
+                            crate::guest::RECEPTION.as_secs() / 60,
+                            crate::guest::CLIENT_MAY_DROP
                         ),
                     }
                 }

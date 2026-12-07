@@ -797,7 +797,10 @@ fn let_agent_in_for(kit: &Kit, peer: &crate::peer::Peer) -> Result<String, Strin
     let minutes = crate::guest::RECEPTION.as_secs() / 60;
     Ok(match code {
         Some((code, note)) => {
-            let mut out = format!("Приём агента открыт на {minutes} минут.\nКод для агента: {code}\nПередайте его тому, кого пускаете.");
+            let mut out = format!(
+                "Приём агента открыт на {minutes} минут.\nКод для агента: {code}\nПередайте его тому, кого пускаете.\n{}",
+                crate::guest::CLIENT_MAY_DROP
+            );
             if let Some(note) = note {
                 out.push('\n');
                 out.push_str(note);

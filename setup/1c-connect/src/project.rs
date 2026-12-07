@@ -269,7 +269,7 @@ fn must_wait(p: &Project, args: &[&str], cancel: &AtomicBool) -> Result<String, 
 /// git вместо причины.
 pub fn not_laid_out(dir: &std::path::Path) -> String {
     format!(
-        "{} не разложен: нет git-репозитория — нажмите «Установить» в окне или выполните 1c-connect install (host.project)",
+        "В папке {} негде вести историю изменений: нажмите «Установить» в окне или выполните 1c-connect install — папка будет подготовлена.",
         dir.display()
     )
 }
@@ -1260,11 +1260,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let p = Project { dir: dir.clone(), git: system_git() };
         let e = push(&p, "выгрузка", &AtomicBool::new(false)).unwrap_err();
-        assert!(e.contains("не разложен") && e.contains("install"), "{e}");
+        assert!(e.contains("историю изменений") && e.contains("install"), "{e}");
         assert!(!e.contains("GIT_DISCOVERY"), "сырой git наружу не идёт: {e}");
         // Та же причина и у приёма ветки.
         let e = pull(&p, &AtomicBool::new(false)).unwrap_err();
-        assert!(e.contains("не разложен"), "{e}");
+        assert!(e.contains("историю изменений"), "{e}");
     }
 
     #[test]

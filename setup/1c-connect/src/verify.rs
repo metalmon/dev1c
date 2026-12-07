@@ -908,7 +908,14 @@ fn project_fact(ctx: &Ctx, tools: &std::path::Path) -> Check {
         // режиме навязанной у нас нет, а показывать `main` там, где человек
         // стоит на своей ветке, значило бы спорить с карточкой состояния.
         Layout::Ok => Check::pass(PROJECT, format!("{}, ветка {}", p.dir.display(), crate::project::branch_label(&p))),
-        Layout::Missing => Check::fail(PROJECT, format!("{} не разложен", p.dir.display()), "1c-connect install (host.project)"),
+        // **Слова не про раскладку, а про то, чего человеку не хватает** (замечание владельца 7.12 на живом окне: «что там красным
+        // горит проект не разложен, что это значит?»). «Разложен» — слово нашей кухни: человек видит папку, а не раскладку. И
+        // хвост «(host.project)» со экрана убран: имя факта нужно отчёту поддержки, а в отчёте факт и так назван своим именем.
+        Layout::Missing => Check::fail(
+            PROJECT,
+            format!("{} — пока обычная папка: выгрузке из 1С негде вести историю", p.dir.display()),
+            "нажмите «Установить» — коннектор подготовит эту папку",
+        ),
         Layout::BaseDir(f) => {
             Check::fail(PROJECT, format!("{} — каталог базы ({f})", p.dir.display()), "project в 1c-connect.toml — другой каталог")
         }

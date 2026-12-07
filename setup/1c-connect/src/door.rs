@@ -63,7 +63,9 @@ pub const DIAL_WAIT: Duration = crate::enroll::DECISION.saturating_add(crate::en
 /// Десять минут — не замер, а выбор: столько человек ещё готов смотреть в консоль. Будет мало — удлинится по живому прогону.
 pub const SYNC_WAIT: Duration = Duration::from_secs(600);
 
-/// О чём клиент спрашивает живого. `Status` первый, потому что ничего не меняет; `Peers` и `Revoke` последние — их нарочно отложили на после того, как круг сопряжения замкнулся (задача 9).
+/// О чём клиент спрашивает живого. `Status` первый, потому что ничего не меняет; `Peers` и `Revoke` отложили на после того, как круг
+/// сопряжения замкнулся (задача 9); `Guest` — последним из всех: то же самое, что кнопка «Пустить агента» в окне, и закрывает он
+/// закон 3 спеки интерфейса («командная строка умеет всё, что окно») для гостевой двери (задача 6 работы 7.12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
     Status,
@@ -114,7 +116,11 @@ pub enum Ask {
     /// Карточка здесь не `Option` по той же причине, по какой у `Ask::Answer` она `Option`: там без неё заявка чаще всего находится
     /// одна, а здесь «все карточки» — обычное положение дел, и выбирать за человека нельзя.
     Revoke {
-        card: String,
+        /// Имя карточки. У партнёра — обязательно: разрешение принадлежит паре «карточка + сторона» (довод выше), и выбирать за
+        /// человека между его карточками нельзя. `None` здесь — НЕ «любая карточка» (такого выбора эта дверь не делает никогда,
+        /// тем же запретом, каким `enroll::Whose` не путает «гость» с «любая»): у агентского клиента (`guests::Guests`) карточки
+        /// не бывает вовсе, и `None` однозначно значит «это агент, отзываю по одному ключу».
+        card: Option<String>,
         fingerprint: String,
     },
     /// **Обменять папку соединения с той стороной — и дождаться исхода.** `card` — имя соединения; `None` — текущее.
@@ -127,6 +133,17 @@ pub enum Ask {
     Sync {
         card: Option<String>,
     },
+    /// **Пустить агента**: открыть приём незнакомых агентских клиентов на срок двери (`guest::RECEPTION`) — та же работа, что
+    /// умеет кнопка «Пустить агента» в карточке, и своя подкоманда командной строки, как велит закон 3 спеки интерфейса (задача 6
+    /// работы 7.12).
+    ///
+    /// Без полей: гость следует за текущей базой, а не за названной карточкой (замысел 7.12, «Место — там же, где все
+    /// разрешения»), и спрашивать имя тут было бы вопросом не о том.
+    ///
+    /// Список агентов и их отзыв — НЕ здесь: список агент делит с партнёрами в одном ответе (`Ask::Peers`, `peers_for`
+    /// добавляет его строки к тем же, что у карточки), а отзыв — в `Ask::Revoke` с пустой карточкой. Заводить тут второй список и
+    /// второй отзыв значило бы завести вторую меру ровно там, где первая уже отвечает.
+    Guest,
 }
 
 /// Что человек ОТВЕТИЛ заявке — и только то, что он правда отвечает: пускаю или не пускаю.
@@ -164,7 +181,9 @@ impl Ask {
             // Заявки и ответ на заявку живого не ЖДУТ: список лежит у него в памяти, а ответ — это одна посылка в уже открытый канал
             // решения. Своего срока им не заводим (решение ведущего, задача 7): мера обычного вопроса на то и обычная.
             // Книга допуска тоже не ЖДЁТ: оба вопроса о ней — чтение и правка файла под межпроцессным замком, дело на миллисекунды.
-            Ask::Status | Ask::Code { .. } | Ask::Requests | Ask::Answer { .. } | Ask::Peers { .. } | Ask::Revoke { .. } => ASK_WAIT,
+            Ask::Status | Ask::Code { .. } | Ask::Requests | Ask::Answer { .. } | Ask::Peers { .. } | Ask::Revoke { .. } | Ask::Guest => {
+                ASK_WAIT
+            }
             Ask::Dial { .. } => DIAL_WAIT.saturating_add(ASK_WAIT),
             Ask::Sync { .. } => SYNC_WAIT.saturating_add(ASK_WAIT),
         }
@@ -231,8 +250,10 @@ pub struct RequestView {
 /// на то же самое в командной строке не заводится.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyView {
-    /// Имя карточки, к которой зачислена эта сторона, — локальное, как его видит человек в списке.
-    pub card: String,
+    /// Имя карточки, к которой зачислена эта сторона, — локальное, как его видит человек в списке. `None` — уже разрешённый
+    /// агентский клиент (`guests::Guests`): у него карточки не бывает вовсе, он идёт к базе, которая открыта сейчас. Тот же
+    /// приём и тот же довод, что у `RequestView::card`.
+    pub card: Option<String>,
     /// Отпечаток ЦЕЛИКОМ — он же однозначный АДРЕС для `revoke`. Печатается нарочно, хотя глазам длинен: коротким сокращением
     /// отозвать однозначно НЕЛЬЗЯ (тот же довод и та же находка обзора безопасности, что у `RequestView::fingerprint`).
     pub fingerprint: String,
@@ -392,9 +413,10 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
         }
         // Книга допуска живёт на диске, и оба эти вопроса читают её оттуда заново — ровно как настройки выше и по тому же доводу:
         // правда про разрешения в файле, а человек правит его (и отзывает из окна) при живом беке.
-        Ask::Peers { card } => Answer::Peers(peers_for(&kit, card.as_deref())),
-        Ask::Revoke { card, fingerprint } => Answer::Done(revoke_for(&kit, &peer, &card, &fingerprint)),
+        Ask::Peers { card } => Answer::Peers(peers_for(&kit, &peer, card.as_deref())),
+        Ask::Revoke { card, fingerprint } => Answer::Done(revoke_for(&kit, &peer, card.as_deref(), &fingerprint)),
         Ask::Sync { card } => Answer::Done(sync_for(&kit, &peer, card.as_deref())),
+        Ask::Guest => Answer::Done(let_agent_in_for(&peer)),
     })
 }
 
@@ -493,21 +515,28 @@ pub const AMBIGUOUS_PARTY: &str = "Этому описанию отвечает 
 /// Карточки берутся из НАСТРОЕК, а не из книги (`Book::cards`), и это не недосмотр: `revoke` адресуется ИМЕНЕМ карточки, а у ключа,
 /// осиротевшего после правки `id` руками, имени нет вовсе — показать его значило бы напечатать строку, которую нечем набрать. Про такие
 /// записи человеку говорит окно отдельными словами (`gui::save::note_orphans`), и второго рассказа о них здесь не заводится.
-pub fn peers_for(kit: &Kit, card: Option<&str>) -> Result<Vec<PartyView>, String> {
+pub fn peers_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Result<Vec<PartyView>, String> {
     let cfg = settings(kit)?;
     let book = crate::enrolled::Book::open(kit.state())?;
     let asked: Vec<&crate::cfg::Connection> = match card {
         Some(name) => vec![cfg.by_name(name).ok_or_else(|| no_such_card(name))?],
         None => cfg.connections.iter().collect(),
     };
-    Ok(asked.iter().flat_map(|c| book.of(&c.id()).into_iter().map(|p| party_view(&cfg, c, &p))).collect())
+    let mut out: Vec<PartyView> = asked.iter().flat_map(|c| book.of(&c.id()).into_iter().map(|p| party_view(&cfg, c, &p))).collect();
+    // Агентские клиенты — своя память (`guests::Guests`), не книга, и к ОДНОЙ карточке не привязаны: гость следует за текущей
+    // базой, а не за названной (докстрока модуля `guest.rs`, «Список гостей»). Показываем их только в обзоре по всем
+    // соединениям: спроси человек про именованную «Б», а мы приплели бы агента — он читал бы про «Б» то, что на деле про текущую.
+    if card.is_none() {
+        out.extend(guest_party_views(kit, peer, &cfg)?);
+    }
+    Ok(out)
 }
 
 /// Одна зачисленная сторона готовыми словами — одно место, где они складываются.
 fn party_view(cfg: &crate::cfg::Cfg, c: &crate::cfg::Connection, p: &crate::enrolled::Party) -> PartyView {
     let full = p.key.to_string();
     PartyView {
-        card: c.name.clone(),
+        card: Some(c.name.clone()),
         short: crate::enroll::short_key(&full),
         fingerprint: full,
         // Самоназвание в книге уже вычищено (`wire::SaysName`), но СЛОВА о нём — «Компьютер без имени» и кавычки вокруг названного —
@@ -515,6 +544,35 @@ fn party_view(cfg: &crate::cfg::Cfg, c: &crate::cfg::Connection, p: &crate::enro
         says_name: crate::enroll::who_says(&crate::wire::SaysName::new(&p.says_name)),
         access: crate::peer::access_label(cfg, c, p.peer_write).to_string(),
     }
+}
+
+/// Разрешённые агентские клиенты — тем же видом строки, что зачисленные партнёры, и в том же списке (`peers_for` выше): человек
+/// ищет «кому я что разрешил» в одном месте, а не в двух.
+///
+/// `card: None` у каждой строки — РОД, а не «не досталось имени» (тот же приём, что у `RequestView::card`): у агента карточки не
+/// бывает вовсе. «Работает сейчас» — живость соединения гостевой двери (`guest::Door::live`, то есть `Channel::is_open`), а не
+/// отдельный счёт (замысел 7.12, «Живой реестр гостей не заводится»). «Доступ» — потолок МАШИНЫ (решение владельца 7.12: «потолок
+/// гостя — потолок машины»), а не потолок одной карточки: гость не зачислен ни к одной из них, и `peer::access_label`, считающий
+/// три стороны партнёрского зачисления, здесь ничего не знал бы про вторую и третью.
+fn guest_party_views(kit: &Kit, peer: &crate::peer::Peer, cfg: &crate::cfg::Cfg) -> Result<Vec<PartyView>, String> {
+    let guests = crate::guests::Guests::open(kit.state())?;
+    let live = peer.door().map(|d| d.live()).unwrap_or_default();
+    let access = if cfg.may_write_now() { "Чтение и запись" } else { "Только чтение" };
+    Ok(guests
+        .all()
+        .into_iter()
+        .map(|g| {
+            let full = g.key.to_string();
+            let says_name = if live.contains(&g.key) { "Агент — работает сейчас" } else { "Агент" };
+            PartyView {
+                card: None,
+                short: crate::enroll::short_key(&full),
+                fingerprint: full,
+                says_name: says_name.to_string(),
+                access: access.to_string(),
+            }
+        })
+        .collect())
 }
 
 /// Забрать у ОДНОЙ стороны разрешение — ровно то же дело, что делает кнопка «Отозвать разрешение» в карточке
@@ -527,7 +585,21 @@ fn party_view(cfg: &crate::cfg::Cfg, c: &crate::cfg::Connection, p: &crate::enro
 /// Сторона ищется среди зачисленных к НАЗВАННОЙ карточке, и ищется тем же сличителем, что заявки (`enroll::names`): человек набирает
 /// ту же строку, которую видит в списке, и правило «что считается названным» у обоих одно. Совпало больше одной — отказ словами, а не
 /// выбор первой.
-pub fn revoke_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint: &str) -> Result<String, String> {
+///
+/// **Разводит партнёра от агента САМ `card`, а не второй `Ask`.** `Some(name)` — партнёр книги, именем какой карточки; `None` — не
+/// «любая карточка» (такого выбора мы за человека не делаем, докстрока `Ask::Revoke`), а «карточки не бывает вовсе» — агентский
+/// клиент. Вопрос один («забрать разрешение по адресу из списка `peers`»), и развилка внутри него честнее второго вопроса рядом.
+pub fn revoke_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>, fingerprint: &str) -> Result<String, String> {
+    match card {
+        Some(card) => revoke_party_for(kit, peer, card, fingerprint),
+        None => revoke_guest_for(kit, peer, fingerprint),
+    }
+}
+
+/// Партнёрская половина `revoke_for` — ровно то же дело, что делает кнопка «Отозвать разрешение» в карточке
+/// (`gui::panel::revoke_party`), и теми же двумя действиями: запись из книги и живой поток этой стороны. Довод целиком — в
+/// докстроке `revoke_for` выше.
+fn revoke_party_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint: &str) -> Result<String, String> {
     let cfg = settings(kit)?;
     let key = cfg.by_name(card).map(crate::cfg::Connection::id).ok_or_else(|| no_such_card(card))?;
     let mut book = crate::enrolled::Book::open(kit.state())?;
@@ -541,6 +613,38 @@ pub fn revoke_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint: 
     peer.revoked(&key, one.key);
     Ok(crate::enrolled::revoked_words(card, one.key))
 }
+
+/// Агентская половина `revoke_for` — отзыв по ОДНОМУ ключу, без карточки: у агентского клиента её не бывает вовсе.
+///
+/// **Запись и живое соединение снимает `Peer::revoke_agent` ОДНИМ зовом, и это не половина дела, оставленная на потом.** Тот же
+/// путь, которым отзывает окно (`gui::panel::revoke_agent`): запись в список гостей и переспрос двери (нужно, чтобы дверь погасла,
+/// когда разрешённых больше не осталось) живут ВМЕСТЕ в потоке узла (докстрока `peer::Cmd::RevokeAgent` — «чтобы „отозвать“ не
+/// оказалось двумя половинами в двух местах»), а живой разговор рубит сторож самой двери на следующем такте (`guest::until_revoked`
+/// читает тот же файл). Второй раз эту запись здесь не переписываем — то была бы вторая мера на то же самое. Слова говорит эта
+/// функция, как и партнёрской половине: человек нажал (набрал) «отозвать», и молчание он прочитал бы как снятый доступ.
+///
+/// Сличитель отпечатка — тот же `enroll::names`, что у партнёра: короткое сокращение подбирается перебором, и совпавшие двое
+/// получают отказ, а не выбор первого.
+fn revoke_guest_for(kit: &Kit, peer: &crate::peer::Peer, fingerprint: &str) -> Result<String, String> {
+    let guests = crate::guests::Guests::open(kit.state())?;
+    let hits: Vec<crate::guests::Guest> = guests.all().into_iter().filter(|g| crate::enroll::names(&g.key, fingerprint)).collect();
+    let [one] = &hits[..] else {
+        return Err(if hits.is_empty() { NO_SUCH_GUEST } else { AMBIGUOUS_GUEST }.to_string());
+    };
+    let short = crate::enroll::short_key(&one.key.to_string());
+    peer.revoke_agent(one.key);
+    Ok(format!("Агент {short} отозван."))
+}
+
+/// Отпечаток не называет ни одного разрешённого агентского клиента. Свои слова, а не `NO_SUCH_PARTY`: у агента нет карточки, и
+/// говорить о ней нечего.
+pub const NO_SUCH_GUEST: &str =
+    "Этому отпечатку не отвечает ни один разрешённый агентский клиент — проверьте отпечаток: его печатает 1c-connect peers.";
+
+/// Отпечатку отвечает больше одного разрешённого агентского клиента — тот же разряд находки, что у `AMBIGUOUS_PARTY`, и тот же
+/// совет: назвать ключ целиком, а не дать программе выбрать за человека.
+pub const AMBIGUOUS_GUEST: &str = "Этому описанию отвечает сразу несколько агентских клиентов — которого из них отзывать, отсюда не \
+                                   видно.\nНазовите отпечаток ЦЕЛИКОМ: его печатает 1c-connect peers.";
 
 /// Список заявок человеку — строками, и здесь, а не в `main.rs`: тот же довод, что у `status_lines`, — слова проверяет тест.
 ///
@@ -593,9 +697,21 @@ pub fn peer_lines(v: &[PartyView], card: Option<&str>) -> Vec<String> {
     let mut out = vec![format!("Разрешено подключаться ({}):", v.len())];
     for p in v {
         out.push(String::new());
-        out.push(format!("  «{}» · {} · {}", p.card, p.says_name, p.access));
+        // У агентского клиента карточки нет вовсе (`PartyView::card`) — тот же приём, что у `request_lines`: он идёт к базе,
+        // которая открыта сейчас, а не к одной из карточек.
+        let about = match &p.card {
+            Some(name) => format!("«{name}»"),
+            None => "к открытой базе".into(),
+        };
+        out.push(format!("  {about} · {} · {}", p.says_name, p.access));
         out.push(format!("  сверить голосом: {}", p.short));
-        out.push(format!("  отозвать: 1c-connect revoke {} \"{}\"", p.fingerprint, p.card));
+        // Готовая строка отзыва несёт карточку, только когда она есть: у агента её не бывает, и набранный `revoke` без второго
+        // слова — это и есть его адрес (`Ask::Revoke::card == None`), а не недосказанность.
+        let revoke = match &p.card {
+            Some(name) => format!("1c-connect revoke {} \"{name}\"", p.fingerprint),
+            None => format!("1c-connect revoke {}", p.fingerprint),
+        };
+        out.push(format!("  отозвать: {revoke}"));
     }
     out
 }
@@ -613,6 +729,44 @@ fn named(cfg: &crate::cfg::Cfg, card: Option<&str>) -> String {
 fn issue_for(kit: &Kit, peer: &crate::peer::Peer, codes: &crate::codes::Codes, card: Option<&str>) -> Result<crate::codes::Issued, String> {
     let cfg = settings(kit)?;
     crate::codes::issue(kit, &cfg, Some(peer), codes, &named(&cfg, card), true)
+}
+
+/// Пустить агента — то же самое, что кнопка «Пустить агента» в окне (`Peer::let_agent_in`): открыть приём незнакомых на срок
+/// двери (`guest::RECEPTION`), и дверь поднимется сама, если не стоит (`guest::Door::settle`, довод в его докстроке — здесь
+/// поднимать нечего).
+///
+/// **Код агента печатается здесь же, а не вторым набранным.** Окно умеет отдать его бесплатно: оно рисует карточку заново на
+/// каждый кадр и читает `guest::Door::address()` той же отрисовкой (`gui::panel::agents_now`) — а у командной строки второго
+/// кадра не бывает, и бросить человека со словами «приём открыт», но без адреса, по которому стучаться, значило бы сделать
+/// половину работы, которую кнопка делает целиком.
+///
+/// **Ждём коротко и ограниченно, а не как `dial`/`sync`.** Встать двери — не разговор с человеком у чужого экрана: прочитать файл
+/// ключа и занять порт (`guest::Door::raise` сети не ждёт, в отличие от главного узла и его `online()`), и это секунды, не минуты.
+/// Не успела за этот срок — причина переживаемая (ключ, порт), и слова об этом не выдумывают код, которого ещё нет: тот же
+/// `1c-connect guest`, набранный снова, его и покажет.
+fn let_agent_in_for(peer: &crate::peer::Peer) -> Result<String, String> {
+    peer.let_agent_in();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut code = None;
+    while code.is_none() && std::time::Instant::now() < deadline {
+        code = peer.door().and_then(|d| d.address());
+        if code.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Срок приёма — тот же, что и у окна (`guest::RECEPTION`), и своего числа здесь не заводим: вторая мера на тот же срок
+    // разошлась бы с ним на первой же правке.
+    let minutes = crate::guest::RECEPTION.as_secs() / 60;
+    Ok(match code {
+        Some(addr) => format!(
+            "Приём агента открыт на {minutes} минут.\nКод для агента: {}\nПередайте его тому, кого пускаете.",
+            iroh_tickets::endpoint::EndpointTicket::from(addr)
+        ),
+        None => format!(
+            "Приём агента открыт на {minutes} минут, но гостевая дверь пока не встала.\n\
+             Повторите 1c-connect guest через секунду — код появится, когда она поднимется."
+        ),
+    })
 }
 
 /// Позвонить и ДОЖДАТЬСЯ исхода (решение ведущего: человеку в консоли нужен ответ, а не обещание).
@@ -830,7 +984,7 @@ fn refused(q: &Ask, why: String) -> Answer {
         Ask::Code { .. } => Answer::Code(Err(why)),
         Ask::Dial { .. } => Answer::Dialled(Err(why)),
         Ask::Requests => Answer::Requests(Err(why)),
-        Ask::Answer { .. } | Ask::Revoke { .. } | Ask::Sync { .. } => Answer::Done(Err(why)),
+        Ask::Answer { .. } | Ask::Revoke { .. } | Ask::Sync { .. } | Ask::Guest => Answer::Done(Err(why)),
         Ask::Peers { .. } => Answer::Peers(Err(why)),
     }
 }
@@ -1854,8 +2008,21 @@ mod tests {
             panic!("отказ обязан приехать видом списка зачисленных, а не пустым списком")
         };
         assert_eq!(why, crate::peer::NOT_READY);
-        let revoke = Ask::Revoke { card: "Ромашка".into(), fingerprint: "…1234".into() };
+        let revoke = Ask::Revoke { card: Some("Ромашка".into()), fingerprint: "…1234".into() };
         let Ok(Answer::Done(Err(why))) = ask_at(&name, revoke) else {
+            panic!("отказ обязан приехать видом сделанного дела")
+        };
+        assert_eq!(why, crate::peer::NOT_READY);
+        // Отзыв агента (карточки нет вовсе, `card: None`) — тот же вид ответа и те же слова: вопрос один («забрать разрешение»),
+        // развилка внутри него — довод в докстроке `revoke_for`.
+        let revoke_guest = Ask::Revoke { card: None, fingerprint: "…1234".into() };
+        let Ok(Answer::Done(Err(why))) = ask_at(&name, revoke_guest) else {
+            panic!("отказ обязан приехать видом сделанного дела — агент той же дорогой, что партнёр")
+        };
+        assert_eq!(why, crate::peer::NOT_READY);
+        // «Пустить агента» — красный тест задачи 6: без живого экземпляра это отказ словами в том же виде ответа, а не пустой
+        // успех. Пустой успех здесь читался бы как «приём открыт» там, где открывать было нечем.
+        let Ok(Answer::Done(Err(why))) = ask_at(&name, Ask::Guest) else {
             panic!("отказ обязан приехать видом сделанного дела")
         };
         assert_eq!(why, crate::peer::NOT_READY);
@@ -1891,7 +2058,7 @@ mod tests {
         };
         assert_eq!(both.len(), 2, "зачислены обе стороны: {both:?}");
 
-        let said = ask_at(&stand.name, Ask::Revoke { card: "Ромашка".into(), fingerprint: a.to_string() });
+        let said = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: a.to_string() });
         let Ok(Answer::Done(Ok(words))) = said else { panic!("отзыв обязан состояться: {said:?}") };
         assert!(words.contains("Ромашка") && words.contains(&crate::enroll::short_key(&a.to_string())), "сказано, что отозвали: {words}");
 
@@ -1907,7 +2074,7 @@ mod tests {
         assert!(book.enrolled_to(&card, b).expect("книга прочиталась").is_some(), "второе зачисление в файле цело");
 
         // Второй отзыв того же — слова, а не молчаливый успех: разрешения уже нет, и человеку это надо прочесть.
-        let again = ask_at(&stand.name, Ask::Revoke { card: "Ромашка".into(), fingerprint: a.to_string() });
+        let again = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: a.to_string() });
         let Ok(Answer::Done(Err(no))) = again else { panic!("второй отзыв обязан быть отказом: {again:?}") };
         assert_eq!(no, NO_SUCH_PARTY);
     }
@@ -1932,7 +2099,7 @@ mod tests {
         let card = two_enrolled(&stand, a, b);
 
         let short = crate::enroll::short_key(&a.to_string());
-        let both = ask_at(&stand.name, Ask::Revoke { card: "Ромашка".into(), fingerprint: short });
+        let both = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: short });
         let Ok(Answer::Done(Err(no))) = both else { panic!("сокращение называет обеих — отказ: {both:?}") };
         assert_eq!(no, AMBIGUOUS_PARTY, "отказ зовёт назвать ключ целиком");
 
@@ -1941,7 +2108,7 @@ mod tests {
         assert_eq!(book.of(&card).len(), 2, "ни одно разрешение не снято вслепую");
 
         // А полный ключ однозначен всегда — им человек и отзывает.
-        let whole = ask_at(&stand.name, Ask::Revoke { card: "Ромашка".into(), fingerprint: a.to_string() });
+        let whole = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: a.to_string() });
         assert!(matches!(whole, Ok(Answer::Done(Ok(_)))), "полный ключ называет ровно одну сторону: {whole:?}");
         let left = crate::enrolled::Book::open(stand.kit.state()).expect("книга допуска").of(&card);
         assert_eq!(left.len(), 1, "сняли одно разрешение");
@@ -1963,7 +2130,7 @@ mod tests {
             panic!("список обязан доехать")
         };
         let first = list.iter().find(|p| p.fingerprint == a.to_string()).expect("первая сторона в списке");
-        assert_eq!(first.card, "Ромашка");
+        assert_eq!(first.card.as_deref(), Some("Ромашка"));
         assert_eq!(first.short, crate::enroll::short_key(&a.to_string()), "голосом сверяют короткий — тот же, что в окне");
         assert_eq!(first.says_name, "«Заказчик»", "самоназвание — теми же словами, что в диалоге разрешения");
         assert_eq!(first.access, "Чтение и запись", "право — действующее, и словами карточки (`peer::access_label`)");
@@ -1987,6 +2154,78 @@ mod tests {
         let about_card = peer_lines(&[], Some("Ромашка"));
         assert!(about_card[0].contains("Ромашка"), "{about_card:?}");
         assert_ne!(about_card, peer_lines(&[], None), "про одну карточку и про все — разные слова");
+    }
+
+    /// **`peers` показывает агентских клиентов в том же списке, что партнёров, а `revoke` отзывает их по одному ключу — без
+    /// карточки** (задача 6 работы 7.12: командная строка обязана уметь то же, что окно — кнопку «Пустить агента», список
+    /// агентов и отзыв).
+    ///
+    /// Мера на ДВЕРЬ, а не на `guests::Guests` (у него свой тест): что агент доезжает до того же ответа, что партнёр, что его
+    /// строка несёт `card: None` (род, а не недосказанность — тот же приём, что у `RequestView::card`), что по ИМЕНОВАННОЙ
+    /// карточке агент не показывается (он не привязан к одной), и что отзыв по пустой карточке находит именно его.
+    #[test]
+    fn peers_shows_allowed_agents_and_revoke_takes_them_by_key_alone() {
+        let stand = a_stand("guest-peers", "accept", true);
+        // Гостевая дверь поднимается в потоке узла ПОСЛЕ его собственного `online()` (до десяти секунд, `peer::ONLINE_WAIT`) —
+        // та же причина, по которой соседние меры ждут узел этим же сторожем, а не спят на глазок.
+        wait_until_reachable(&stand);
+        let key = iroh::SecretKey::generate().public();
+        let guests = crate::guests::Guests::open(stand.kit.state()).expect("список гостей открылся");
+        guests.allow(key).unwrap();
+
+        let Ok(Answer::Peers(Ok(list))) = ask_at(&stand.name, Ask::Peers { card: None }) else {
+            panic!("список обязан доехать")
+        };
+        let agent = list.iter().find(|p| p.fingerprint == key.to_string()).expect("агент в списке");
+        assert_eq!(agent.card, None, "у агента карточки нет вовсе — это род, а не недосказанность");
+        assert_eq!(agent.short, crate::enroll::short_key(&key.to_string()));
+
+        let lines = peer_lines(&list, None);
+        assert!(lines.iter().any(|l| l.contains("к открытой базе")), "агент показан без карточки: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("revoke") && l.contains(&agent.fingerprint) && !l.contains('"')),
+            "готовая строка отзыва несёт ключ и НЕ несёт имени карточки: {lines:?}"
+        );
+
+        // Карточку назвали — агента в списке больше нет: он не привязан к одной карточке, у «Ромашка» своё, партнёрское, место.
+        let Ok(Answer::Peers(Ok(named))) = ask_at(&stand.name, Ask::Peers { card: Some("Ромашка".into()) }) else {
+            panic!("список по карточке обязан доехать")
+        };
+        assert!(named.iter().all(|p| p.card.is_some()), "по именованной карточке агента не показываем: {named:?}");
+
+        // Отзыв — по ключу, без карточки.
+        let revoked = ask_at(&stand.name, Ask::Revoke { card: None, fingerprint: key.to_string() });
+        assert!(matches!(revoked, Ok(Answer::Done(Ok(_)))), "{revoked:?}");
+        // Запись и переспрос двери делает поток узла одним зовом (`Peer::revoke_agent`), тем же путём, что и окно — ждём
+        // коротко, а не спим на глазок.
+        let mut cleared = false;
+        for _ in 0..200 {
+            if !guests.allowed(key) {
+                cleared = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cleared, "ключ обязан перестать быть разрешённым после отзыва");
+
+        // Второй отзыв того же ключа — слова, а не молчаливый успех: разрешения уже нет, и человеку это надо прочесть.
+        let again = ask_at(&stand.name, Ask::Revoke { card: None, fingerprint: key.to_string() });
+        let Ok(Answer::Done(Err(no))) = again else { panic!("второй отзыв обязан быть отказом: {again:?}") };
+        assert_eq!(no, NO_SUCH_GUEST);
+    }
+
+    /// **Красный тест задачи 6: командная строка умеет «Пустить агента», и умеет это целиком** — открыть приём И отдать код, а
+    /// не бросить человека со словами без адреса, по которому стучаться.
+    #[test]
+    fn asking_the_door_to_let_an_agent_in_opens_reception_and_hands_back_the_code() {
+        let stand = a_stand("let-agent-in", "accept", true);
+        // Та же причина, что в соседнем тесте: гостевая дверь встаёт ПОСЛЕ `online()` главного узла.
+        wait_until_reachable(&stand);
+        let answer = ask_at(&stand.name, Ask::Guest);
+        let Ok(Answer::Done(Ok(words))) = answer else { panic!("приём обязан открыться словами: {answer:?}") };
+        assert!(words.contains("Приём агента открыт"), "{words}");
+        assert!(words.contains("Код для агента"), "команда ждёт код, а не бросает человека со словами без адреса: {words}");
+        assert!(stand.peer.door().and_then(|d| d.address()).is_some(), "дверь действительно встала");
     }
 
     /// **Сроки вокруг звонка идут строго по возрастанию: дело, дверь, клиент** (находка ревью круга 1, Major 1).

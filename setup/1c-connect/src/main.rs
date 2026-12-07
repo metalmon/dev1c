@@ -103,6 +103,9 @@ enum Cmd {
         /// Имя соединения, чью папку обменять; без имени — текущее.
         card: Option<String>,
     },
+    /// Пустить агента: открыть приём незнакомых агентских клиентов на срок двери и показать код для него — то же самое, что
+    /// кнопка «Пустить агента» в карточке (закон 3 спеки интерфейса: командная строка умеет всё, что окно).
+    Guest,
     /// Показать, кто просит разрешения подключиться.
     Requests,
     /// Разрешить подключение по заявке; готовую строку печатает `requests`.
@@ -128,8 +131,10 @@ enum Cmd {
     Revoke {
         /// Отпечаток той стороны целиком — его печатает `peers` строкой «отозвать».
         fingerprint: String,
-        /// Имя соединения: разрешение принадлежит паре «соединение + сторона», и без имени отозвалось бы не то.
-        card: String,
+        /// Имя соединения: разрешение принадлежит паре «соединение + сторона», и без имени отозвалось бы не то. Без него — это
+        /// отзыв агентского клиента: у него соединения не бывает вовсе, и это НЕ «любое из них» (такого выбора команда не
+        /// делает), а однозначно «это агент» (`door::Ask::Revoke`, там довод).
+        card: Option<String>,
     },
     /// Переключить текущее соединение; без имени — список, текущее отмечено.
     Use {
@@ -276,8 +281,10 @@ fn run() -> Result<()> {
     // `requests`, `allow` и `decline` — туда же и по тому же доводу, что `code` и `dial`: вся их работа — стук в управляющую дверь,
     // пароля они не используют вовсе, а отказать им на чужом шифртексте значило бы, что человек не может ответить на заявку ровно
     // тогда, когда настройки переехали с другой машины.
-    // `peers` и `revoke` — последние по тому же доводу, и для `revoke` он весомее прочих: отказать в ОТЗЫВЕ разрешения из-за
-    // непрочитанного пароля значило бы оставить доступ у того, у кого человек его прямо сейчас забирает.
+    // `peers` и `revoke` — по тому же доводу, и для `revoke` он весомее прочих: отказать в ОТЗЫВЕ разрешения из-за непрочитанного
+    // пароля значило бы оставить доступ у того, у кого человек его прямо сейчас забирает.
+    // `guest` — тем же доводом, что `code`: вся его работа — стук в управляющую дверь («Пустить агента»), пароля он не
+    // использует вовсе.
     let read_only = matches!(
         cmd,
         Cmd::Status
@@ -288,6 +295,7 @@ fn run() -> Result<()> {
             | Cmd::Code { .. }
             | Cmd::Dial { .. }
             | Cmd::Sync { .. }
+            | Cmd::Guest
             | Cmd::Requests
             | Cmd::Allow { .. }
             | Cmd::Decline { .. }
@@ -426,6 +434,7 @@ fn run() -> Result<()> {
         Cmd::Code { card } => issue_code(&ctx, card)?,
         Cmd::Dial { code, card } => dial(&ctx, code, card)?,
         Cmd::Sync { card } => sync_folder(&ctx, card)?,
+        Cmd::Guest => let_agent_in(&ctx)?,
         Cmd::Requests => show_requests(&ctx)?,
         Cmd::Allow { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Allow)?,
         Cmd::Decline { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Deny)?,
@@ -479,6 +488,16 @@ fn sync_folder(ctx: &Ctx, card: Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// Подкоманда `guest`: тот же клиент двери, что `code` и `dial`, — и то же самое, что кнопка «Пустить агента» в карточке (закон 3
+/// спеки интерфейса: командная строка умеет всё, что окно). Приём и код агента печатает `door::let_agent_in_for` через ответ
+/// двери; своих слов у команды нет — второй словарь на то же самое заводить незачем.
+fn let_agent_in(ctx: &Ctx) -> Result<()> {
+    let answer = door::ask(&ctx.kit, door::Ask::Guest).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
+    Ok(())
+}
+
 /// Подкоманда `requests`: тот же клиент двери, что `code` и `dial`, и ничего не поднимает. Заявки живут в памяти ЖИВОГО экземпляра —
 /// на диске их нет и быть не может, — поэтому без него это «сделать не удалось», а не пустой список: пустота тут читалась бы как
 /// «никто не просит», и человек на живом прогоне спокойно ждал бы звонка, на который уже некому ответить.
@@ -526,11 +545,13 @@ fn show_peers(ctx: &Ctx, card: Option<String>) -> Result<()> {
 }
 
 /// Подкоманда `revoke`: забрать у одной стороны разрешение — то же дело, что кнопка «Отозвать разрешение» в карточке, и те же слова
-/// (`enrolled::revoked_words` через `door::revoke_for`).
+/// (`enrolled::revoked_words`/`let short = …` через `door::revoke_for`).
 ///
-/// Адрес — ПАРА: отпечаток и имя карточки, обе половины обязательны (`door::Ask::Revoke`, там довод целиком). Не отозвали — это «не
-/// сделано»: причина названа, код возврата не ноль, тем же правилом, что у `allow`.
-fn revoke_peer(ctx: &Ctx, card: String, fingerprint: String) -> Result<()> {
+/// Адрес партнёра — ПАРА: отпечаток и имя карточки, обе половины обязательны (`door::Ask::Revoke`, там довод целиком). Адрес
+/// агентского клиента — ОДИН отпечаток: карточки у него не бывает вовсе, и `card: None` здесь значит ровно это, а не «любую из
+/// карточек» (такого выбора команда не делает). Не отозвали — это «не сделано»: причина названа, код возврата не ноль, тем же
+/// правилом, что у `allow`.
+fn revoke_peer(ctx: &Ctx, card: Option<String>, fingerprint: String) -> Result<()> {
     let answer = door::ask(&ctx.kit, door::Ask::Revoke { card, fingerprint }).map_err(|e| anyhow::anyhow!("{e}"))?;
     let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
     println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
@@ -991,22 +1012,30 @@ mod tests {
         assert!(Cli::try_parse_from(["1c-connect", "decline"]).is_err(), "и отклонять тоже");
     }
 
-    /// `peers` имя карточки не требует (без него — все соединения: человек приходит посмотреть, кому он что дал, а не кому дал по
-    /// текущей карточке), а `revoke` требует ОБЕ половины адреса. Отпечаток первым — тем же порядком, что у `allow`: строка, которую
-    /// человек копирует из списка, у обеих команд читается одинаково.
+    /// «Пустить агента» есть и в командной строке — красный тест задачи 6 работы 7.12 (закон 3 спеки интерфейса: командная
+    /// строка умеет всё, что окно, и подкоманда у действия подвала своя).
     #[test]
-    fn peers_takes_an_optional_card_and_revoke_needs_both_halves_of_the_address() {
+    fn the_guest_subcommand_parses() {
+        assert!(Cli::try_parse_from(["1c-connect", "guest"]).is_ok(), "«пустить агента» есть и в командной строке");
+    }
+
+    /// `peers` имя карточки не требует (без него — все соединения: человек приходит посмотреть, кому он что дал, а не кому дал по
+    /// текущей карточке). `revoke` партнёра требует ОБЕ половины адреса — отпечаток первым, тем же порядком, что у `allow`: строка,
+    /// которую человек копирует из списка, у обеих команд читается одинаково. А вот БЕЗ имени карточки `revoke` больше не ошибка:
+    /// у агентского клиента (`guests::Guests`) карточки не бывает вовсе, и отпечаток один — его адрес целиком (задача 6).
+    #[test]
+    fn peers_takes_an_optional_card_and_revoke_takes_a_card_for_a_peer_or_none_for_an_agent() {
         let cli = Cli::try_parse_from(["1c-connect", "peers"]).expect("peers без имени разбирается");
         assert!(matches!(cli.cmd, Some(Cmd::Peers { card: None })));
         let cli = Cli::try_parse_from(["1c-connect", "peers", "Ромашка"]).expect("peers с именем разбирается");
         assert!(matches!(cli.cmd, Some(Cmd::Peers { card: Some(c) }) if c == "Ромашка"));
         let cli = Cli::try_parse_from(["1c-connect", "revoke", "…8d61", "Ромашка"]).expect("revoke с обеими половинами разбирается");
-        assert!(matches!(cli.cmd, Some(Cmd::Revoke { fingerprint, card }) if fingerprint == "…8d61" && card == "Ромашка"));
-        assert!(
-            Cli::try_parse_from(["1c-connect", "revoke", "…8d61"]).is_err(),
-            "без имени карточки отозвалось бы не то: разрешение принадлежит паре"
-        );
-        assert!(Cli::try_parse_from(["1c-connect", "revoke"]).is_err(), "и без отпечатка отзывать нечего");
+        assert!(matches!(cli.cmd, Some(Cmd::Revoke { fingerprint, card: Some(c) }) if fingerprint == "…8d61" && c == "Ромашка"));
+        // Без второго слова — отзыв АГЕНТА: карточки у него нет вовсе, и это не «любая из карточек партнёра» (такого выбора
+        // команда не делает никогда), а чёткий третий случай.
+        let cli = Cli::try_parse_from(["1c-connect", "revoke", "…8d61"]).expect("revoke без карточки разбирается — это отзыв агента");
+        assert!(matches!(cli.cmd, Some(Cmd::Revoke { fingerprint, card: None }) if fingerprint == "…8d61"));
+        assert!(Cli::try_parse_from(["1c-connect", "revoke"]).is_err(), "без отпечатка отзывать нечего ни партнёру, ни агенту");
     }
 
     /// Ровно два сервера — те самые имена, что увидит `settings.json` Zed и

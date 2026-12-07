@@ -100,7 +100,13 @@ enum Cmd {
     ///
     /// Команда, а не вызов из окна: канал живёт в этом потоке и больше нигде, и второй его держатель был бы вторым пробиванием NAT
     /// (тот же довод, что у `Calls`). Окну в ответ едут строки журнала — обычной дорогой `say`, как у всякой долгой работы.
-    Sync { card: CardId },
+    Sync {
+        card: CardId,
+        /// Кому рассказать исход — тому, кто ждёт ответа, а не обещания. Пусто — никому: так посылает кнопка в окне, ей довольно
+        /// строк журнала. Непусто — так спрашивает набранная команда через управляющую дверь (`door::Ask::Sync`), и ей нужен исход,
+        /// иначе она уйдёт с нулём, ничего не узнав.
+        told: Option<std::sync::mpsc::Sender<Result<crate::folder::exchange::Done, String>>>,
+    },
     /// Снять поток зачисленной стороны ПРЯМО СЕЙЧАС, сказав ей словами.
     ///
     /// Иначе отзыв действовал бы только на следующем круге той стороны, а
@@ -192,7 +198,14 @@ impl Peer {
 
     /// Обменять папку соединения с той стороной. Отказ здесь один: потока узла нет — значит и обмениваться нечем.
     pub fn sync(&self, card: &CardId) -> Result<(), String> {
-        self.cmd.send(Cmd::Sync { card: card.clone() }).map_err(|_| NO_NODE.to_string())
+        self.cmd.send(Cmd::Sync { card: card.clone(), told: None }).map_err(|_| NO_NODE.to_string())
+    }
+
+    /// То же самое, но с обратной дорогой: получивший приёмник дождётся исхода словами. Так обменивает набранная команда — ей нужен
+    /// ответ, а не обещание (тот же приём и тот же довод, что у `dial_waiting`).
+    pub fn sync_waiting(&self, card: &CardId) -> Result<std::sync::mpsc::Receiver<Result<crate::folder::exchange::Done, String>>, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd.send(Cmd::Sync { card: card.clone(), told: Some(tx) }).map(|()| rx).map_err(|_| NO_NODE.to_string())
     }
 
     /// Снять живой поток отозванной стороны. Молча: запись об отзыве уже
@@ -368,19 +381,30 @@ async fn serve(
             Cmd::Dial { card, name, code, told } => {
                 start_call(&node, &channels, &kit, &tx, &live, &serves, &mut calls, Dialling { id: card, name }, code, told)
             }
-            Cmd::Sync { card } => {
+            Cmd::Sync { card, told } => {
                 let (kit, tx, channels, live) = (kit.clone(), tx.clone(), channels.clone(), live.clone());
                 tokio::spawn(async move {
                     // Занято — значит обмен по этой папке уже идёт, и второй
                     // такой же читал бы и писал бы те же файлы рядом с первым.
                     let Some(_taken) = crate::folder::exchange::shared().busy.take(&card) else {
                         say(&tx, common::Event::Warn(crate::folder::exchange::ALREADY.to_string()));
+                        if let Some(waiting) = told {
+                            let _ = waiting.send(Err(crate::folder::exchange::ALREADY.to_string()));
+                        }
                         return;
                     };
                     let name = card.to_string();
-                    match sync_folder(&kit, &tx, &channels, &live, &card).await {
-                        Ok(done) => say(&tx, common::Event::Ok(crate::folder::exchange::said(&done))),
+                    let out = sync_folder(&kit, &tx, &channels, &live, &card).await;
+                    // Журнал говорит ВСЕГДА — он память машины; ждущий узнаёт то
+                    // же самое, если он есть. Два слушателя у одного исхода, а
+                    // не две меры: слова обоим даёт одно место (`exchange::said`
+                    // у удачи, причина у отказа).
+                    match &out {
+                        Ok(done) => say(&tx, common::Event::Ok(crate::folder::exchange::said(done))),
                         Err(why) => say(&tx, common::Event::Fail(format!("Папка не обменялась ({name}): {why}"))),
+                    }
+                    if let Some(waiting) = told {
+                        let _ = waiting.send(out);
                     }
                 });
             }

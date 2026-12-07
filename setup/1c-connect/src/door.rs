@@ -54,6 +54,15 @@ const ASK_WAIT: Duration = Duration::from_secs(5);
 /// Сколько отмерено самому ЗВОНКУ — одна мера, из которой выведены все остальные сроки вокруг него (`Ask::wait` у двери, ожидание клиента, строка предупреждения `main.rs::DIAL_MINUTES`). Звонок ждёт ЧЕЛОВЕКА у чужого экрана, и сроки у этого ожидания уже посчитаны зачислением: принимающая сторона отмеряет на решение `DECISION`, зовущая — его же плюс `PATIENCE` на саму пересылку (см. их докстроки). Своего числа здесь не заводим — оно разошлось бы с их при первой же правке сроков.
 pub const DIAL_WAIT: Duration = crate::enroll::DECISION.saturating_add(crate::enroll::PATIENCE);
 
+/// Сколько команда ждёт ОБМЕНА ПАПКОЙ.
+///
+/// **Это срок команды, а не срок обмена.** Обмен живёт в экземпляре и после этого срока продолжается: шестьдесят семь тысяч файлов
+/// за десять минут не всегда и уложатся. Поэтому истёкший срок здесь — не «не вышло», а «команда не дождалась», и слова об этом
+/// говорят ровно так (`sync_for`): итог всё равно допишется в журнал, который человек и читает.
+///
+/// Десять минут — не замер, а выбор: столько человек ещё готов смотреть в консоль. Будет мало — удлинится по живому прогону.
+pub const SYNC_WAIT: Duration = Duration::from_secs(600);
+
 /// О чём клиент спрашивает живого. `Status` первый, потому что ничего не меняет; `Peers` и `Revoke` последние — их нарочно отложили на после того, как круг сопряжения замкнулся (задача 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
@@ -108,6 +117,16 @@ pub enum Ask {
         card: String,
         fingerprint: String,
     },
+    /// **Обменять папку соединения с той стороной — и дождаться исхода.** `card` — имя соединения; `None` — текущее.
+    ///
+    /// Та же работа, что у кнопки «Синхронизировать папку» в окне, и тем же путём: дверь просит живой экземпляр, а делает он
+    /// (`peer::Cmd::Sync`). Второй дороги к обмену не заводится — иначе их стало бы две, и однажды они разошлись бы.
+    ///
+    /// Нужна она не для красоты списка команд: без неё обмен нельзя ни прогнать на двух машинах без человека у экрана, ни завести
+    /// по расписанию. У всех соседних долгих действий такая двойка есть (`export`, `import`, `install`), а у обмена не было.
+    Sync {
+        card: Option<String>,
+    },
 }
 
 /// Что человек ОТВЕТИЛ заявке — и только то, что он правда отвечает: пускаю или не пускаю.
@@ -147,6 +166,7 @@ impl Ask {
             // Книга допуска тоже не ЖДЁТ: оба вопроса о ней — чтение и правка файла под межпроцессным замком, дело на миллисекунды.
             Ask::Status | Ask::Code { .. } | Ask::Requests | Ask::Answer { .. } | Ask::Peers { .. } | Ask::Revoke { .. } => ASK_WAIT,
             Ask::Dial { .. } => DIAL_WAIT.saturating_add(ASK_WAIT),
+            Ask::Sync { .. } => SYNC_WAIT.saturating_add(ASK_WAIT),
         }
     }
 
@@ -373,6 +393,7 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
         // правда про разрешения в файле, а человек правит его (и отзывает из окна) при живом беке.
         Ask::Peers { card } => Answer::Peers(peers_for(&kit, card.as_deref())),
         Ask::Revoke { card, fingerprint } => Answer::Done(revoke_for(&kit, &peer, &card, &fingerprint)),
+        Ask::Sync { card } => Answer::Done(sync_for(&kit, &peer, card.as_deref())),
     })
 }
 
@@ -608,6 +629,25 @@ pub fn dialled_words(card: &str, o: &crate::enroll::Outcome) -> Result<String, S
     }
 }
 
+/// Обменять папку и ДОЖДАТЬСЯ исхода — то же дело, что делает кнопка в окне, и тем же приказом живому экземпляру.
+///
+/// Срок — `SYNC_WAIT`; истёк он — не «не вышло», а «команда не дождалась», и сказано это прямо: обмен продолжается там, где живёт,
+/// и допишет итог в журнал. Выдумывать по истечении срока отказ значило бы соврать человеку о работе, которая идёт.
+fn sync_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Result<String, String> {
+    let cfg = settings(kit)?;
+    let name = named(&cfg, card);
+    let key = cfg.by_name(&name).map(crate::cfg::Connection::id).ok_or_else(|| crate::codes::gone(&name))?;
+    let waiting = peer.sync_waiting(&key)?;
+    match waiting.recv_timeout(SYNC_WAIT) {
+        Ok(Ok(done)) => Ok(format!("«{name}»: {}", crate::folder::exchange::said(&done))),
+        Ok(Err(why)) => Err(format!("«{name}»: {why}")),
+        Err(_) => Err(format!(
+            "«{name}»: обмен идёт дольше, чем ждёт команда.
+Он не оборван: итог допишется в журнал программы."
+        )),
+    }
+}
+
 /// Имя двери — единственное место, где оно строится (тот же довод, что у `single_instance::show_event_name`: вторая формулировка смотрела бы не на тот объект). Ключ — `single_instance::account`, тот же, что у замка, и это буквально один ключ: дверь и есть замок.
 ///
 /// Чистки имени здесь нет и не нужно: SID и uid состоят из латиницы, цифр и дефиса, и годятся в имя канала и в имя файла как есть. Гашение, которое стояло тут прежде, теряло различия и схлопывало разные учётные записи в одну (см. `single_instance::account`).
@@ -777,7 +817,7 @@ fn refused(q: &Ask, why: String) -> Answer {
         Ask::Code { .. } => Answer::Code(Err(why)),
         Ask::Dial { .. } => Answer::Dialled(Err(why)),
         Ask::Requests => Answer::Requests(Err(why)),
-        Ask::Answer { .. } | Ask::Revoke { .. } => Answer::Done(Err(why)),
+        Ask::Answer { .. } | Ask::Revoke { .. } | Ask::Sync { .. } => Answer::Done(Err(why)),
         Ask::Peers { .. } => Answer::Peers(Err(why)),
     }
 }
@@ -1949,6 +1989,14 @@ mod tests {
         assert!(DIAL_WAIT < at_the_door, "срок двери обязан пережить само дело: {DIAL_WAIT:?} против {at_the_door:?}");
         assert!(at_the_door < at_the_client, "срок клиента обязан пережить дверь: {at_the_door:?} против {at_the_client:?}");
         assert_eq!(at_the_door - DIAL_WAIT, ASK_WAIT, "запас взят не на глазок, а обычным сроком обмена");
+
+        // Обмен папкой живёт по тому же правилу и тем же запасом: он тоже
+        // ЖДЁТ дела, которое длиннее пяти секунд, и сравняй сроки — человек
+        // прочёл бы «дверь не ответила» вместо «обмен ещё идёт».
+        let folder = Ask::Sync { card: None };
+        assert!(SYNC_WAIT < folder.wait(), "срок двери переживает обмен: {SYNC_WAIT:?} против {:?}", folder.wait());
+        assert!(folder.wait() < folder.client_wait(), "а срок клиента — дверь");
+        assert_eq!(folder.wait() - SYNC_WAIT, ASK_WAIT, "тот же запас, что у звонка");
     }
 
     /// **Чем платят за истёкший срок двери** — и почему запас выше не роскошь. Дело не уложилось в срок, который отмерила ему дверь: ответа она не пишет вовсе, и клиент читает не причину, а оборванный разговор. Проверяется на обычном вопросе (`Code`, срок `ASK_WAIT`) — у звонка то же самое стоило бы тесту пяти с половиной минут.

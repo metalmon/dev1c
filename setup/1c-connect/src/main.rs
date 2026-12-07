@@ -98,6 +98,11 @@ enum Cmd {
         /// Имя соединения, которым звонить; без имени — текущее.
         card: Option<String>,
     },
+    /// Обменять папку соединения с той стороной — то же, что кнопка «Синхронизировать папку» в окне.
+    Sync {
+        /// Имя соединения, чью папку обменять; без имени — текущее.
+        card: Option<String>,
+    },
     /// Показать, кто просит разрешения подключиться.
     Requests,
     /// Разрешить подключение по заявке; готовую строку печатает `requests`.
@@ -282,6 +287,7 @@ fn run() -> Result<()> {
             | Cmd::Use { .. }
             | Cmd::Code { .. }
             | Cmd::Dial { .. }
+            | Cmd::Sync { .. }
             | Cmd::Requests
             | Cmd::Allow { .. }
             | Cmd::Decline { .. }
@@ -419,6 +425,7 @@ fn run() -> Result<()> {
         Cmd::Use { name } => use_connection(&ctx, name.as_deref())?,
         Cmd::Code { card } => issue_code(&ctx, card)?,
         Cmd::Dial { code, card } => dial(&ctx, code, card)?,
+        Cmd::Sync { card } => sync_folder(&ctx, card)?,
         Cmd::Requests => show_requests(&ctx)?,
         Cmd::Allow { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Allow)?,
         Cmd::Decline { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Deny)?,
@@ -458,6 +465,17 @@ fn dial(ctx: &Ctx, code: String, card: Option<String>) -> Result<()> {
     let door::Answer::Dialled(out) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
     let text = door::dialled_words(&name, &out.map_err(|e| anyhow::anyhow!("{e}"))?).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("{text}");
+    Ok(())
+}
+
+/// Подкоманда `sync`: тот же клиент двери, что `dial`, и так же ЖДЁТ исхода — человеку в консоли нужен ответ, а не обещание.
+///
+/// Делает обмен живой экземпляр (окно или `serve`), а не эта команда: канал живёт у него, и второй держатель того же канала был бы
+/// вторым пробиванием NAT. Своих слов у команды нет вовсе — и удачу, и отказ произносит `door::sync_for`.
+fn sync_folder(ctx: &Ctx, card: Option<String>) -> Result<()> {
+    let answer = door::ask(&ctx.kit, door::Ask::Sync { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
     Ok(())
 }
 
@@ -944,6 +962,11 @@ mod tests {
         assert!(matches!(cli.cmd, Some(Cmd::Dial { code, card: None }) if code == "кодик"));
         let cli = Cli::try_parse_from(["1c-connect", "dial", "кодик", "Ромашка"]).expect("dial с кодом и именем разбирается");
         assert!(matches!(cli.cmd, Some(Cmd::Dial { code, card: Some(n) }) if code == "кодик" && n == "Ромашка"));
+        // Обмен папкой: без имени — текущее соединение, с именем — названное.
+        let cli = Cli::try_parse_from(["1c-connect", "sync"]).expect("sync без имени разбирается");
+        assert!(matches!(cli.cmd, Some(Cmd::Sync { card: None })));
+        let cli = Cli::try_parse_from(["1c-connect", "sync", "Ромашка"]).expect("и с именем");
+        assert!(matches!(cli.cmd, Some(Cmd::Sync { card: Some(n) }) if n == "Ромашка"));
         assert!(Cli::try_parse_from(["1c-connect", "dial"]).is_err(), "без кода звонить некуда — отказ, а не пустая строка в узел");
     }
 

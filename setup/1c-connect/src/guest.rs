@@ -57,6 +57,24 @@ pub const KEY_FILE: &str = "guest.key";
 /// карточки никого не оповещает — её читают.
 const BASE_WATCH: Duration = Duration::from_millis(200);
 
+/// Сколько потоков вызовов гость держит одновременно.
+///
+/// **Ставится средствами QUIC**, настоящим вызовом
+/// `Connection::set_max_concurrent_bi_streams` (`talk`), а не своим счётчиком:
+/// второй предел поверх транспорта дал бы два разных мнения о том, когда
+/// отказывать, — от этого продукт уже однажды отказался (`channel::accept_all`).
+///
+/// Восемь — то же число, каким спека ограничивает потоки ОБМЕНА (решение 8):
+/// нового числа под тот же по сути вопрос («сколько потоков в одном
+/// соединении многовато») не вводим. Гость — ОДИН агентский клиент: сегодня
+/// его разговор идёт одним долгим потоком, переподключение даёт второй на
+/// время, и восемь — запас, а не рабочая величина.
+///
+/// Что бывает на потолке: QUIC просто не даёт той стороне открыть девятый,
+/// пока не закрылся какой-то из восьми, — он ждёт, а не отказывает. Своих
+/// слов человеку тут поэтому нет и не нужно.
+const GUEST_STREAMS: u32 = 8;
+
 /// Код закрытия соединения на проводе — ноль, «закрыли нарочно».
 ///
 /// Причина уже сказана словами рядом, и второй её экземпляр числом не
@@ -101,20 +119,34 @@ struct Standing {
     /// заводит.
     channels: Channels,
     accept: tokio::task::JoinHandle<()>,
+    /// Рантайм, на котором дверь поднялась, — взятый при подъёме и принесённый
+    /// СЮДА, в `Drop`.
+    ///
+    /// **Не `Handle::try_current()`, и это находка ревью задачи 3 (Important
+    /// 1).** Гасят дверь `lower` и `settle`, а зовёт их окно с главного потока
+    /// GPUI — рантайма там нет вовсе, `try_current` отказывает, и закрытие
+    /// узла не звалось бы. Живые соединения гостей держат `Endpoint` за `Arc`,
+    /// так что человек гасил дверь, а гость продолжал работать: ровно то
+    /// третье состояние («живой, молчащий и бесполезный»), которое запрещено
+    /// законом 5 спеки интерфейса. `Handle` клонируется и `spawn` с чужого
+    /// потока умеет — поэтому берётся он один раз, в `raise`, где рантайм есть
+    /// по построению (она `async`), а не угадывается на выходе.
+    rt: tokio::runtime::Handle,
 }
 
-/// Дверь опустили — приём обязан уйти вместе с ней, а не остаться жить
-/// отвязанной задачей (тот же разряд находок, что у `peer::Falls`).
+/// Дверь опустили — вместе с ней обязаны уйти и приём, и узел.
+///
+/// Приём — `abort`-ом (брошенная `JoinHandle` задачу ОТВЯЗЫВАЕТ, а не роняет:
+/// тот же разряд находок, что у `peer::Falls`). Узел — задачей на том
+/// рантайме, где дверь поднялась: вежливое закрытие асинхронно, а `Drop`
+/// ждать не умеет (тот же приём, что у `channel::Control::drop`). Закрытие
+/// узла рвёт и его соединения — поэтому гость, уже бывший на проводе,
+/// узнаёт о погашенной двери, а не продолжает работать за ней.
 impl Drop for Standing {
     fn drop(&mut self) {
         self.accept.abort();
-        // Вежливое закрытие асинхронно, а `Drop` ждать не умеет — тот же
-        // приём, что у `channel::Control::drop`: есть рантайм — закрываем
-        // задачей, нет — узел закрывается сам, когда уйдёт последняя копия.
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            let node = self.node.clone();
-            rt.spawn(async move { node.close().await });
-        }
+        let node = self.node.clone();
+        self.rt.spawn(async move { node.close().await });
     }
 }
 
@@ -224,7 +256,10 @@ impl Door {
         };
         let channels = Channels::default();
         let accept = tokio::spawn(accepting(self.clone(), node.clone(), channels.clone()));
-        *self.lock_standing() = Some(Standing { node, channels, accept });
+        // Рантайм берётся ЗДЕСЬ — там, где он есть по построению, а не на
+        // выходе, где его может не быть (довод в поле `Standing::rt`).
+        let rt = tokio::runtime::Handle::current();
+        *self.lock_standing() = Some(Standing { node, channels, accept, rt });
     }
 
     /// Открыть приём незнакомых на названный срок — и встать, если ещё не
@@ -368,15 +403,24 @@ async fn accepting(door: Door, node: Node, channels: Channels) {
     }
 }
 
-/// Один гость: допуск, потоки вызовов и сторож открытой базы.
+/// Один гость: допуск, предел потоков, потоки вызовов и сторож открытой базы.
 ///
-/// **Предела одновременных потоков своим счётчиком здесь нет** — его держит
-/// сам QUIC (`max_concurrent_bi_streams` соединения). Довод целиком — в
-/// докстроке `channel::accept_all`: второй предел поверх транспорта дал бы
-/// два разных мнения о том, когда отказывать.
+/// **Предел одновременных потоков ставится средствами QUIC и настоящим
+/// вызовом** — `Connection::set_max_concurrent_bi_streams` ниже. Своего
+/// счётчика поверх транспорта нет: второй предел дал бы два разных мнения о
+/// том, когда отказывать (довод целиком — в докстроке `channel::accept_all`).
+/// До круга правок задачи 3 ссылка на этот вызов жила в докстроках, а в коде
+/// предел был безымянным умолчанием quinn — расхождение докстроки с кодом
+/// (Important 2 ревью).
 ///
 /// Журнал — по одной строке на подключение, отключение и отказ. На вызов — ни
 /// одной: их у агента сотни за сеанс, и журнал человека ими бы захлебнулся.
+///
+/// **Место четвёртому сторожу.** Отзыв разрешения будет рубить живого гостя
+/// ТЕМ ЖЕ приёмом, что и уход базы (решение контроллера по Important 3): `who`
+/// здесь на руках, и ветка `select!` ниже встанет рядом с `until_base_leaves`.
+/// Через `Channels` до гостя тянуться не надо и нельзя: `keep` вытесняет по
+/// ключу, и второе соединение того же ключа отняло бы у набора первое.
 async fn talk(door: Door, channels: Channels, conn: Connection) {
     let who = conn.remote_id();
     let short = short_key(&who.to_string());
@@ -385,6 +429,7 @@ async fn talk(door: Door, channels: Channels, conn: Connection) {
         door.say(Event::Warn(format!("Агентский клиент {short} не допущен: {}", no.line())));
         return;
     }
+    conn.set_max_concurrent_bi_streams(VarInt::from_u32(GUEST_STREAMS));
     let channel = channels.keep(conn.clone());
     door.say(Event::Say(format!("Агентский клиент {short} подключился")));
     // Поток за потоком, пока соединение живо: `answer` отказывает ровно
@@ -526,6 +571,23 @@ mod tests {
         c
     }
 
+    /// Параметры, у которых база стоит НА ТОМ компьютере: третий вопрос
+    /// допуска отвечает «нет».
+    ///
+    /// `base_here` снимается РУКОЙ, и сторож ниже — не украшение: умолчание
+    /// `Connection::default()` здесь `true` (рукописный `impl Default`, довод
+    /// в `cfg.rs`), так что «ничего не ставить» дало бы базу ЗДЕСЬ и тест не
+    /// сторожил бы ничего. Ровно на этом он и упал в первом прогоне круга
+    /// правок.
+    fn elsewhere(names: &[&str]) -> Cfg {
+        let mut c = crate::cfg::cfg_with(names);
+        for conn in c.connections.iter_mut() {
+            conn.base_here = false;
+        }
+        assert!(!c.current().base_is_here(), "образец обязан держать базу не здесь, иначе тест ничего не сторожит");
+        c
+    }
+
     /// Агентский клиент: свой узел iroh, который только звонит.
     async fn caller() -> Node {
         Node::with(iroh::SecretKey::generate()).await.unwrap()
@@ -543,15 +605,42 @@ mod tests {
         live: Option<Live>,
         tx: UnboundedSender<Out>,
         dir: PathBuf,
-        /// Держатели: ушедший `Sender` читался бы как «сеанс кончился», а
-        /// закрытый приёмник — как «слушать журнал некому».
+        /// Журнал двери. Он же держатель: закрытый приёмник читался бы как
+        /// «слушать журнал некому».
+        out: futures::channel::mpsc::UnboundedReceiver<Out>,
+        /// Держатель: ушедший `Sender` читался бы как «сеанс кончился».
         _stop: Option<tokio::sync::watch::Sender<bool>>,
-        _out: futures::channel::mpsc::UnboundedReceiver<Out>,
     }
 
     impl Drop for Stand {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Stand {
+        /// Строки журнала двери, накопленные до появления искомой — или до
+        /// срока, если она так и не появилась.
+        ///
+        /// Опросом, а не разовым вычерпыванием: сказанное дверью и прочитанное
+        /// гостем идут разными дорогами (журнал — в ручку, причина отказа — по
+        /// проводу), и к мигу, когда гость увидел закрытие, строка могла ещё
+        /// не лечь. Утверждать по вычерпанному сразу значило бы сторожить
+        /// скорость, а не факт.
+        async fn journal_until(&mut self, needle: &str) -> Vec<String> {
+            let deadline = Instant::now() + WAIT;
+            let mut seen: Vec<String> = Vec::new();
+            loop {
+                while let Ok(out) = self.out.try_recv() {
+                    if let Out::Say(e) = out {
+                        seen.push(format!("{e:?}"));
+                    }
+                }
+                if seen.iter().any(|l| l.contains(needle)) || Instant::now() >= deadline {
+                    return seen;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
 
@@ -577,7 +666,7 @@ mod tests {
         };
         let (tx, out) = futures::channel::mpsc::unbounded();
         let door = Door::raise(&Kit::at(&dir), guests.clone(), serving.clone(), tx.clone()).await.unwrap();
-        Stand { door, guests, serving, live, tx, dir, _stop: stop, _out: out }
+        Stand { door, guests, serving, live, tx, dir, out, _stop: stop }
     }
 
     /// Звонок гостя в дверь названным ALPN.
@@ -753,9 +842,18 @@ mod tests {
     #[tokio::test]
     async fn a_guest_is_cut_when_the_open_base_becomes_someone_elses() {
         let guest = caller().await;
-        let s = stand("cut", &[guest.id()], Some(here(&["Buh", "Away"]))).await;
+        let mut s = stand("cut", &[guest.id()], Some(here(&["Buh", "Away"]))).await;
         let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
+
+        // Этот путь — ВПУЩЕН и срублен следом, и журнал его называет
+        // «подключился». Утверждение нужно соседу
+        // (`a_guest_is_refused_at_the_first_call_...`): там та же строка
+        // запрещена, и вдвоём они различают недопуск НА ВХОДЕ от впуска с
+        // разрывом через такт. Слова отказа у обоих путей одни, журнал —
+        // разный, и подделать это нечем.
+        let lines = s.journal_until("подключился").await;
+        assert!(lines.iter().any(|l| l.contains("подключился")), "впущенный гость обязан называться подключённым: {lines:?}");
 
         // Текущая карточка переключается на ту, где база НА ТОМ компьютере.
         let mut after = here(&["Buh", "Away"]);
@@ -834,5 +932,68 @@ mod tests {
         s.door.settle().await;
         assert!(s.door.address().is_some(), "разрешённый гость — повод стоять");
         assert_eq!(ask(&dial(&guest, &s.door, GUEST_ALPNS[0]).await, 1).await["id"], 1, "и дозваниваться по ней можно");
+    }
+
+    /// Круг правок, Important 1 ревью: дверь гасят с потока БЕЗ рантайма —
+    /// именно так её гасит окно с главного потока GPUI.
+    ///
+    /// Прежде `Drop for Standing` спрашивал `Handle::try_current()`, и на том
+    /// потоке он отказывал: узел не закрывался, живые соединения гостей
+    /// держали его за `Arc`, и человек гасил дверь, а гость продолжал
+    /// работать. Все девять прежних тестов этого не видели — они зовут
+    /// `lower()` изнутри `#[tokio::test]`, то есть по единственному пути,
+    /// который и работал.
+    #[tokio::test]
+    async fn a_door_lowered_from_a_thread_without_a_runtime_goes_dark_for_a_guest_already_on_the_wire() {
+        let guest = caller().await;
+        let s = stand("lower-off-thread", &[guest.id()], Some(here(&["Buh"]))).await;
+        let was = by_loopback(&s.door.node());
+        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
+
+        // Гасим с чужого потока, где рантайма нет вовсе.
+        let door = s.door.clone();
+        std::thread::spawn(move || door.lower()).join().unwrap();
+        assert!(s.door.address().is_none(), "дверь опущена");
+
+        // Узел закрыт, и гость об этом узнаёт: соединения больше нет.
+        let gone = tokio::time::timeout(WAIT, conn.closed()).await;
+        assert!(gone.is_ok(), "погашенная дверь обязана погаснуть и для того, кто уже на проводе");
+
+        // И снаружи правда нет ничего: новый звонок не состоится.
+        let no = tokio::time::timeout(MISMATCH, guest.endpoint().connect(was, GUEST_ALPNS[0])).await;
+        assert!(matches!(no, Err(_) | Ok(Err(_))), "у погашенной двери стучаться некуда");
+    }
+
+    /// Круг правок, находка контроллера: третий вопрос допуска на ПЕРВОМ
+    /// звонке.
+    ///
+    /// Подмена `if !open.base_is_here()` на `if false` оставляла все девять
+    /// тестов зелёными: единственный, кто сторожил решение владельца «только
+    /// владелец базы пускает», проверял ДРУГОЙ путь — уход базы из-под уже
+    /// работающего гостя (`until_base_leaves`). Вход был не закреплён ничем.
+    ///
+    /// Сторожится это ЖУРНАЛОМ, а не словами отказа: при снятой проверке
+    /// гость был бы впущен, а через такт его срубил бы сторож базы — теми же
+    /// словами. Разница видна там, где её не подделать: допущенный печатает
+    /// «подключился», недопущенный — «не допущен», и второго у первого не
+    /// бывает.
+    #[tokio::test]
+    async fn a_guest_is_refused_at_the_first_call_when_the_open_base_is_not_ours() {
+        let guest = caller().await;
+        let mut s = stand("not-ours", &[guest.id()], Some(elsewhere(&["Away"]))).await;
+        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+
+        let why = refusal(&conn).await;
+        assert!(human(&why), "рубим словами, а не молча: {why}");
+        assert!(why.contains("друг"), "и говорим, что база не наша: {why}");
+
+        let lines = s.journal_until("не допущен").await;
+        assert!(lines.iter().any(|l| l.contains("не допущен")), "отказ обязан лечь в журнал одной строкой: {lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.contains("подключился")),
+            "гость к чужой базе не допускается НА ВХОДЕ, а не впускается и рубится следом: {lines:?}"
+        );
+        assert!(s.door.live().is_empty(), "и соединения дверь не приняла");
     }
 }

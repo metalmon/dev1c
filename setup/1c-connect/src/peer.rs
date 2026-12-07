@@ -30,6 +30,7 @@ use crate::cfg::CardId;
 use crate::channel::{self, Channels, Gone, Reins, Round, Stopped};
 use crate::enroll::{self, Pending};
 use crate::enrolled::{Book, Partner, Partners};
+use crate::guests::Guests;
 use crate::node::Node;
 use crate::peer_out::{Flow, Out};
 use crate::wire::{code, Ceiling, Refuse};
@@ -348,6 +349,30 @@ async fn serve(
     // замок, и второе открытие той же базы — отказ). Живут они здесь, в потоке
     // узла, потому что здесь живёт и всё, что их спрашивает.
     tokio::spawn(accepting(node.clone(), channels.clone(), kit.clone(), tx.clone(), live.clone(), serves.clone()));
+    // **Гостевая дверь — ВТОРОЙ узел, и живёт она здесь же** (замысел 7.12). Здесь, а не в окне, по тому же доводу, по которому
+    // здесь живёт главный узел: подъём открывает сокет, приём висит часами, и с главного потока окна этого звать нельзя.
+    //
+    // Поднимается она СВОИМ решением, а не нашим: стоит, пока открыт приём незнакомых или в списке гостей кто-то есть, и гаснет,
+    // когда не осталось ни того, ни другого (`guest::Door::settle` — единственное место, где этот вопрос решается). Здесь остаётся
+    // ровно зов. Приём при запуске закрыт, поэтому на свежей машине без разрешённых гостей узла двери не будет вовсе.
+    //
+    // Ручка двери наружу пока не отдаётся: органы окна и подкоманды командной строки заводят задачи 5 и 6 этой же работы, и
+    // отдавать её раньше значило бы объявить `Peer::door()`, которого никто не спрашивает.
+    let _door = match Guests::open(kit.state()) {
+        Ok(guests) => match crate::guest::Door::raise(&kit, Arc::new(guests), serves.clone(), tx.clone()).await {
+            Ok(door) => Some(door),
+            // Отказ двери не кончает поток узла: партнёрская половина от неё не зависит, и терять её из-за ключа гостя нельзя.
+            // Но и молчать нельзя — иначе снаружи просто нет ничего, и человеку негде узнать почему.
+            Err(e) => {
+                say(&tx, common::Event::Fail(e));
+                None
+            }
+        },
+        Err(e) => {
+            say(&tx, common::Event::Fail(e));
+            None
+        }
+    };
     let mut calls: HashMap<CardId, tokio::task::JoinHandle<()>> = HashMap::new();
     // Карточки, у которых партнёр уже записан, звонят САМИ, без щелчка:
     // человек разрешил подключение однажды, и перезапуск программы не повод
@@ -1024,7 +1049,11 @@ async fn one_round(
 ///
 /// Ребёнок уходит за задачей сам: `Job` моста лежит на её стеке, а `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` гасит его на `drop`
 /// (`job::Job`).
-struct Falls(tokio::task::JoinHandle<()>);
+///
+/// `pub(crate)`, а не частный: гостевая дверь (`guest::one_call`) держит мост ровно тем же приёмом и по той же причине — её поток
+/// тоже снимают `abort`-ом, когда дверь гаснет. Копия этого типа рядом разошлась бы с этим на первой правке, а цена расхождения —
+/// ровно тот разряд находок, ради которого он и написан.
+pub(crate) struct Falls(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for Falls {
     fn drop(&mut self) {

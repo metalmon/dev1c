@@ -148,7 +148,16 @@ fn unfit(path: &str) -> Option<Why> {
         // длинного имени. Отвергаем вид «до шести знаков без тильды, тильда,
         // цифры» целиком — своя опись таких имён не рождает, прислать их мог
         // только тот, кто прицелился.
-        if let Some((head, tail)) = seg.split_once('~') {
+        // Расширение у псевдонима тоже бывает: `Разошлось.старое` Windows
+        // коротко зовёт `РАЗОШ~1.СТА` (находка автоматической проверки
+        // безопасности 7.12 — первая редакция смотрела на звено целиком и
+        // такой вид пропускала). Снимаем одно расширение из трёх знаков и
+        // смотрим на основу.
+        let stem = match seg.rsplit_once('.') {
+            Some((head, ext)) if !head.is_empty() && ext.chars().count() <= 3 => head,
+            _ => seg,
+        };
+        if let Some((head, tail)) = stem.split_once('~') {
             if !head.is_empty() && head.chars().count() <= 6 && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
                 return Some(Why::ShortName);
             }
@@ -210,6 +219,14 @@ pub fn decide(mine: &Listing, theirs: &Listing, snap: &Snapshot, i_asked: bool) 
     let mut paths: BTreeSet<&str> = m.keys().copied().collect();
     paths.extend(t.keys().copied());
     paths.extend(snap.paths());
+    // **Нечитаемый файл — это «есть, но неизвестно какой», а НЕ «нет».**
+    // Находка автоматической проверки безопасности 7.12, и она про потерю
+    // файла у ТОЙ стороны: файл, занятый Word, в опись не попадает, и без
+    // этой строки решение читало бы его как «удалён у меня» и велело бы
+    // удалить его у них. С ним не делается ничего: он назван строкой журнала
+    // там, где его не прочитали (`exchange::talk`), и второй раз говорить о
+    // нём незачем.
+    let unread: std::collections::HashSet<&str> = mine.unread.iter().map(|(p, _)| p.as_str()).collect();
     // Исключения — первыми. Своя опись их уже отсеяла, но ИХ опись приехала с
     // провода: там мог оказаться и дневник git, и мусор 1С — от другой версии
     // программы или нарочно.
@@ -218,6 +235,9 @@ pub fn decide(mine: &Listing, theirs: &Listing, snap: &Snapshot, i_asked: bool) 
 
     let mut out = Vec::new();
     for p in paths {
+        if unread.contains(p) {
+            continue;
+        }
         // Два имени, которые Windows считает одним файлом, не трогаем ни с
         // одной стороны: любая запись затёрла бы второй файл.
         if clash.contains(&p.to_lowercase()) {
@@ -378,8 +398,9 @@ mod tests {
 
         // И псевдоним подпапки проигравших — тоже не дорога в неё: запись по
         // нему легла бы поверх единственной копии правки человека.
-        let aside = decide(&listing(&[]), &listing(&[("РАЗОШ~1/счёт.pdf", A)]), &Snapshot::default(), true);
+        let aside = decide(&listing(&[]), &listing(&[("РАЗОШ~1/счёт.pdf", A), ("РАЗОШ~1.СТА/счёт.pdf", A)]), &Snapshot::default(), true);
         assert!(aside.iter().all(|a| matches!(a, Act::Skip(_, Why::ShortName))), "{aside:?}");
+        assert_eq!(aside.len(), 2, "псевдоним с расширением — тоже псевдоним");
 
         // Человеческое имя с тильдой при этом законно: правило просит короткое
         // начало И цифры до конца звена, а не одну тильду.
@@ -483,6 +504,26 @@ mod tests {
             assert!(advice.ends_with('.'), "{why:?}: совет — целая фраза, а не обрывок: «{advice}»");
             assert!(said.chars().next().unwrap().is_lowercase(), "{why:?}: причина встаёт в середину строки, с маленькой буквы");
         }
+    }
+
+    /// **Нечитаемый у меня файл не велит удалять его у них** (находка автоматической проверки безопасности 7.12).
+    ///
+    /// Файл, занятый Word, в опись не попадает — и без особой строки решение прочитало бы его как «удалён у меня», то есть велело
+    /// бы снести у ТОЙ стороны живой файл человека. Про такой файл не делается ничего: он уже назван строкой журнала там, где его
+    /// не прочитали.
+    #[test]
+    fn a_file_we_could_not_read_is_not_a_file_we_deleted() {
+        let mut mine = listing(&[("общий.txt", A)]);
+        mine.unread = vec![("занят.docx".to_string(), "файл открыт в другой программе".to_string())];
+        let theirs = listing(&[("общий.txt", A), ("занят.docx", A)]);
+        let was = snap(&[("общий.txt", A), ("занят.docx", A)]);
+
+        let acts = decide(&mine, &theirs, &was, true);
+        assert_eq!(acts, vec![Act::Keep("общий.txt".into())], "про нечитаемый файл — ни слова и ни одного действия: {acts:?}");
+        assert!(
+            !acts.iter().any(|a| matches!(a, Act::DeleteThere(_) | Act::Receive(_))),
+            "ни удаления у них, ни перезаписи у себя: {acts:?}"
+        );
     }
 
     /// Дневник git, приехавший в ЧУЖОЙ описи, в решение не попадает: исключения проверяются первыми.

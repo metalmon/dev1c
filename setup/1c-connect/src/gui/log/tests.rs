@@ -102,7 +102,7 @@ fn the_unread_badge_counts_feed_entries_not_lines() {
 /// произнести (вторая половина).
 #[test]
 fn two_identical_heads_in_a_row_show_their_count() {
-    let day = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 9, minute: 0 };
+    let day = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 9, minute: 0, second: 0 };
     let head = Stamped { line: Line { kind: Kind::Head, text: "Выгрузка · 09:00".into() }, stamp: day };
     let out = entries(&[head.clone(), head.clone()], day);
     assert_eq!(out.len(), 2, "{out:?}");
@@ -121,10 +121,17 @@ fn note_line_appends_marks_and_head_lines_to_the_log_file() {
     note_line(&mut ui, Line { kind: Kind::Head, text: "— устанавливаю — · 12:34".into() });
     note_line(&mut ui, Line { kind: Kind::Ok, text: "готово".into() });
     let text = std::fs::read_to_string(ui.kit.state_path(LOG_FILE)).unwrap();
+    // Отметка времени снимается: её метит сама запись (`journal::write`,
+    // правка 8.12), и сторожит её свой тест (`journal::tests`) — а здесь речь
+    // про значки и пустую строку перед заголовком. Снимается длиной, а не
+    // поиском: начертание у отметки одно (`Stamp::ymd_hms`), и знаки её все
+    // латинские цифры, так что граница знака совпадает с границей байта.
+    let stamped = journal::day_stamp().ymd_hms().len() + 1;
+    let body: String = text.lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("{}\n", &l[stamped..]) }).collect();
     // «Готово» с заглавной: `note_line` поднимает первую букву до записи, и
     // файл журнала говорит ровно то же, что окно. Заголовок раздела
     // начинается с тире — не буква, поднимать нечего.
-    assert_eq!(text, "\n— устанавливаю — · 12:34\n✓ Готово\n");
+    assert_eq!(body, "\n— устанавливаю — · 12:34\n✓ Готово\n");
 }
 
 /// Начала фраз — с заглавной, но не ценой правды: техническое имя, путь,
@@ -320,15 +327,15 @@ fn the_httpd_queue_is_named_only_when_there_is_more_than_one_base() {
 /// уже нет.
 #[test]
 fn the_group_label_climbs_the_ladder() {
-    let today = Stamp { year: 2026, month: 11, day: 14, weekday: 5, hour: 0, minute: 0 };
+    let today = Stamp { year: 2026, month: 11, day: 14, weekday: 5, hour: 0, minute: 0, second: 0 };
     assert_eq!(group_label(today, today), "Сегодня");
-    let yesterday = Stamp { year: 2026, month: 11, day: 13, weekday: 4, hour: 0, minute: 0 };
+    let yesterday = Stamp { year: 2026, month: 11, day: 13, weekday: 4, hour: 0, minute: 0, second: 0 };
     assert_eq!(group_label(yesterday, today), "Вчера");
     // Три дня назад, в пределах этой недели — падеж винительный: «в среду».
-    let wednesday = Stamp { year: 2026, month: 11, day: 11, weekday: 2, hour: 0, minute: 0 };
+    let wednesday = Stamp { year: 2026, month: 11, day: 11, weekday: 2, hour: 0, minute: 0, second: 0 };
     assert_eq!(group_label(wednesday, today), "В среду");
     // Старше этой недели — дата, месяц в родительном падеже.
-    let older = Stamp { year: 2026, month: 11, day: 3, weekday: 1, hour: 0, minute: 0 };
+    let older = Stamp { year: 2026, month: 11, day: 3, weekday: 1, hour: 0, minute: 0, second: 0 };
     assert_eq!(group_label(older, today), "3 ноября");
 }
 
@@ -338,7 +345,7 @@ fn the_group_label_climbs_the_ladder() {
 /// разделённые чужой строкой — НЕ склеиваются.
 #[test]
 fn the_same_line_twice_in_a_row_is_one_line_with_a_count() {
-    let day = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 9, minute: 0 };
+    let day = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 9, minute: 0, second: 0 };
     let say = |text: &str| Stamped { line: Line { kind: Kind::Say, text: text.into() }, stamp: day };
     let lines =
         vec![say("Режим работы: Локально"), say("Режим работы: Локально"), say("base_path — путь к базе"), say("base_path — путь к базе")];
@@ -368,7 +375,7 @@ fn the_same_line_twice_in_a_row_is_one_line_with_a_count() {
 /// своё время» — можно, и это ровно то, что ломалось.
 #[test]
 fn a_feed_entry_carries_the_time_of_its_own_line() {
-    let at = |hour: u32, minute: u32| Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour, minute };
+    let at = |hour: u32, minute: u32| Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour, minute, second: 0 };
     let say = |text: &str, stamp: Stamp| Stamped { line: Line { kind: Kind::Say, text: text.into() }, stamp };
     let lines = vec![say("утренняя", at(9, 5)), say("вечерняя", at(21, 40)), say("вечерняя", at(21, 41))];
     let out = entries(&lines, at(23, 0));
@@ -391,8 +398,8 @@ fn a_feed_entry_carries_the_time_of_its_own_line() {
 /// (не только у смены дня внутри ленты).
 #[test]
 fn a_group_caption_stands_before_the_first_line_of_its_day() {
-    let today = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 0, minute: 0 };
-    let yesterday = Stamp { year: 2026, month: 11, day: 8, weekday: 6, hour: 0, minute: 0 };
+    let today = Stamp { year: 2026, month: 11, day: 9, weekday: 0, hour: 0, minute: 0, second: 0 };
+    let yesterday = Stamp { year: 2026, month: 11, day: 8, weekday: 6, hour: 0, minute: 0, second: 0 };
     let old = Stamped { line: Line { kind: Kind::Ok, text: "вчерашняя строка".into() }, stamp: yesterday };
     let new = Stamped { line: Line { kind: Kind::Ok, text: "сегодняшняя строка".into() }, stamp: today };
     let out = entries(&[old.clone(), new.clone()], today);

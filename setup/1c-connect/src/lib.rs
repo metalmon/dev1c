@@ -24,6 +24,9 @@ pub mod enrolled;
 pub mod flow;
 pub mod folder;
 pub mod gate;
+/// Память разрешённых агентских клиентов — отдельная от книги зачислений
+/// (`enrolled.rs`): задача 2 работы «Агентский клиент получает свою дверь».
+pub mod guests;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod holder;

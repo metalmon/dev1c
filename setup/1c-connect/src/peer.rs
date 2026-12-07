@@ -1420,7 +1420,8 @@ async fn serve_blob(
     let store = match crate::folder::exchange::shared().stores.of(kit, &card).await {
         Ok(s) => s,
         Err(e) => {
-            say(tx, common::Event::Warn(format!("Файл не отдан: {e:#}")));
+            crate::debug::aside(|| format!("хранилище карточки «{card}» не открылось: {e:#}"));
+            say(tx, common::Event::Warn(format!("«{card}»: файл не отдан, хранилище обмена не открылось.")));
             control.end(None).await;
             return;
         }
@@ -1429,8 +1430,10 @@ async fn serve_blob(
     if let Some(l) = crate::debug::step(|| format!("отдача по карточке «{card}» кончилась: {out:?}")) {
         say(tx, common::Event::Say(l));
     }
-    if let Err(why) = out {
-        say(tx, common::Event::Warn(format!("Файл не отдан: {why}")));
+    // Причина отдачи тоже говорится СЛОВАМИ (`exchange::NOT_GIVEN`, там и довод): «encode error» живого прогона 7.12 не значило
+    // человеку ничего. Причина с провода — в отладочном следе строкой выше.
+    if out.is_err() {
+        say(tx, common::Event::Warn(crate::folder::exchange::NOT_GIVEN.to_string()));
     }
 }
 

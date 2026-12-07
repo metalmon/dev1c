@@ -2270,10 +2270,12 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
 /// которой отвечает набранный `allow` (`door::answer_for`), гостя находила
 /// всегда — значит второй здесь и не нужно.
 ///
-/// `name` — имя карточки, если заявка про карточку; `None` — заявка гостя.
-/// Оно же и отделяет одно от другого при поиске: сторона законно стучится в
-/// несколько карточек одним ключом, и отпечаток их не различает (докстрока
-/// `Requests::answer`).
+/// `name` — имя карточки, если заявка про карточку; `None` — заявка агента, и
+/// это РОД заявки, а не «любая» (`enroll::Whose`: третье состояние заведено
+/// ровно затем, чтобы ответ про агента не лёг на партнёрскую заявку того же
+/// ключа — Important 2 ревью и находка автопроверки безопасности). Окно всегда
+/// знает, про кого показало диалог, поэтому `Whose::Any` отсюда не уходит
+/// никогда.
 pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d: crate::enroll::Decision) {
     use crate::enroll::Decision;
     if d == Decision::NoAnswer {
@@ -2300,7 +2302,8 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
     // Со списка заявка при этом НЕ снимается: снимет её уборка
     // (`prune_enrollment`), а с экрана она пропадает сама — отвеченной
     // заявке отвечать уже некуда (`Pending::reachable`).
-    let answered = ui.waiting.answer(&peer.to_string(), name, d);
+    let whose = name.map_or(crate::enroll::Whose::Guest, crate::enroll::Whose::Card);
+    let answered = ui.waiting.answer(&peer.to_string(), whose, d);
     let Ok(crate::enroll::Answered { card, sent, .. }) = answered else {
         // Та заявка, которую показали, ушла. Отвечать на ЧУЖУЮ, стоящую в
         // очереди по той же карточке, нельзя: отпечаток у неё другой, а

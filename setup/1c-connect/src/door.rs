@@ -447,7 +447,10 @@ pub fn answer_for(
     said: Said,
 ) -> Result<String, String> {
     let d: crate::enroll::Decision = said.into();
-    let done = requests.answer(fingerprint, card, d).map_err(str::to_string)?;
+    // Человек назвал карточку — спрашивают про неё; не назвал — про любую заявку этого ключа (`enroll::Whose`, там довод, почему
+    // «любая» и «про гостя» — РАЗНЫЕ состояния, а не одно `None`).
+    let whose = card.map_or(crate::enroll::Whose::Any, crate::enroll::Whose::Card);
+    let done = requests.answer(fingerprint, whose, d).map_err(str::to_string)?;
     // Гасить нечего, если карточки нет: кода агентский клиент не вставлял вовсе (`enroll::About::Guest`).
     if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.sent, d, &done.card) {
         codes.forget(card);

@@ -556,6 +556,40 @@ pub struct Requests(std::sync::Arc<std::sync::Mutex<Vec<Pending>>>);
 /// И то и другое `Option`: у заявки гостя карточки нет (довод — в `About`),
 /// гасить ему нечего — кода он не вставлял, — а слова о нём говорятся свои
 /// (`answered`).
+/// Про КОГО спрашивают, отвечая по отпечатку, — ТРИ состояния, а не два.
+///
+/// **Чем куплено (Important 2 ревью задачи 5 работы 7.12, и то же самое независимо нашла автоматическая проверка безопасности).**
+/// Прежде вторая половина адреса была `Option<&str>`, и `None` значило «любая заявка этого ключа». Пока гостя в продукте не было,
+/// это было безобидно. Как только окно стало отвечать агенту (а карточки у его заявки нет вовсе), `None` получило ВТОРОЙ смысл —
+/// «про гостя», — и два смысла в одном значении дали подмену предмета разрешения: один ключ законно стучится и в карточку, и в
+/// гостевую дверь (замысел прямо называет такую машину законной), и «Разрешить», нажатое в диалоге ПРО АГЕНТА, легло бы на
+/// партнёрскую заявку либо умерло бы неоднозначностью. Человек разрешил одно, разрешилось другое — худший разряд из возможных.
+///
+/// ОДНА сторона законно стучится и в НЕСКОЛЬКО карточек (по карточке на базу у одного партнёра), и ключ у этих заявок один:
+/// отпечаток их не различает вовсе, даже полный. Поэтому ключ заявки — пара (отпечаток, про кого), и без второй половины
+/// командная строка не умела бы того, что умеет окно, — против закона 3 спеки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose<'a> {
+    /// Названная карточка — заявка партнёра именно к ней. Имя, а не ключ: человек набирает то, что видит в списке.
+    Card(&'a str),
+    /// Заявка агента: карточки у неё нет вовсе, и партнёрская заявка этим ответом не отвечается НИКОГДА.
+    Guest,
+    /// Человек не назвал ничего: любая заявка этого ключа. Так спрашивает набранный `allow <отпечаток>` без имени карточки — и
+    /// только он: окно всегда знает, про кого показало диалог.
+    Any,
+}
+
+impl Whose<'_> {
+    /// Та ли это заявка. Род сверяется ВСЕГДА, а не только когда назвали имя: именно пропуск этой сверки и был дефектом.
+    fn fits(self, r: &Request) -> bool {
+        match self {
+            Whose::Card(name) => r.card_name() == Some(name),
+            Whose::Guest => r.card_name().is_none(),
+            Whose::Any => true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Answered {
     pub card: Option<CardId>,
@@ -623,17 +657,14 @@ impl Requests {
     ///
     /// Ищется среди ВСЕХ заявок, а не только тех, кому можно ответить: отвеченная остаётся в списке до уборки нарочно — иначе второй
     /// `allow` по тому же отпечатку прочёл бы «такой заявки нет» (см. докстроку `Requests`).
-    /// `card` — имя карточки, если человек его назвал. Нужно оно затем, что ОДНА сторона законно стучится в НЕСКОЛЬКО карточек (по
-    /// карточке на базу у одного партнёра), и ключ у этих заявок один: отпечаток их не различает вовсе, даже полный. Ключ заявки —
-    /// пара (отпечаток, карточка), и без второй половины командная строка не умела бы того, что умеет окно, — против закона 3
-    /// спеки. Имя, а не ключ карточки: человек набирает то, что видит в списке.
-    pub fn answer(&self, fingerprint: &str, card: Option<&str>, d: Decision) -> Result<Answered, &'static str> {
+    /// `whose` — про КОГО спрашивают: про названную карточку, про агента или про любую заявку этого ключа (`Whose`, там довод,
+    /// почему состояний три).
+    pub fn answer(&self, fingerprint: &str, whose: Whose, d: Decision) -> Result<Answered, &'static str> {
         let mut held = self.lock();
         let hits: Vec<usize> = held
             .iter()
             .enumerate()
-            // Названная карточка исключает заявку гостя: имени карточки у неё нет, и назвавший карточку спрашивал не про него.
-            .filter(|(_, p)| names(&p.request.peer, fingerprint) && card.is_none_or(|c| p.request.card_name() == Some(c)))
+            .filter(|(_, p)| names(&p.request.peer, fingerprint) && whose.fits(&p.request))
             .map(|(i, _)| i)
             .collect();
         let [one] = hits[..] else {
@@ -1869,14 +1900,58 @@ mod tests {
         store.take(Pending::new(r.clone(), tx));
         let full = r.peer.to_string();
         assert_eq!(
-            store.answer(&full, Some("Ромашка"), Decision::Allow).unwrap_err(),
+            store.answer(&full, Whose::Card("Ромашка"), Decision::Allow).unwrap_err(),
             NO_SUCH_REQUEST,
             "названа карточка — спрашивали не про гостя"
         );
-        let done = store.answer(&full, None, Decision::Allow).expect("отпечатком гость называется");
+        let done = store.answer(&full, Whose::Guest, Decision::Allow).expect("отпечатком гость называется");
         assert!(done.sent, "ответ уехал в тот самый разговор");
         assert!(done.card.is_none(), "гасить ему нечего: кода подключения он не вставлял вовсе");
         assert!(done.name.is_none(), "и назвать карточку в словах ответа нечем");
+    }
+
+    /// **Ответ про агента не достаётся заявке партнёра того же ключа** (Important 2 ревью задачи 5 работы 7.12 и находка
+    /// автоматической проверки безопасности, разряд «подмена предмета разрешения»: человек разрешил одно, разрешилось другое).
+    ///
+    /// Случай живой и прямо назван замыслом законным: на машине стоит и коннектор-партнёр, и агентский клиент, и ключ у них один
+    /// (взаимное исключение держат ДВЕРИ, а не сверка ключей). Тогда у одного отпечатка две заявки разного РОДА.
+    ///
+    /// Падало так: вторая половина адреса была `Option<&str>`, и `None` значило «любая заявка этого ключа». Окно стало отвечать
+    /// агенту этим же `None` — и «Разрешить», нажатое в диалоге про агента, ложилось на партнёрскую заявку либо умирало
+    /// неоднозначностью. Род теперь сверяется ВСЕГДА (`Whose`).
+    #[tokio::test]
+    async fn an_answer_about_a_guest_never_lands_on_a_partner_request_of_the_same_key() {
+        let key = 42u8;
+        let guest = Request { peer: iroh::SecretKey::from_bytes(&[key; 32]).public(), about: About::Guest };
+        let partner = a_request();
+        assert_eq!(guest.peer, partner.peer, "прибор теста: ключ у обеих заявок обязан быть ОДИН");
+
+        let store = Requests::default();
+        let (guest_tx, mut guest_rx) = tokio::sync::oneshot::channel();
+        let (partner_tx, mut partner_rx) = tokio::sync::oneshot::channel();
+        store.take(Pending::new(partner.clone(), partner_tx));
+        store.take(Pending::new(guest.clone(), guest_tx));
+        let full = guest.peer.to_string();
+
+        // Спросили про АГЕНТА — ответ лёг на гостевую заявку, и только на неё.
+        let done = store.answer(&full, Whose::Guest, Decision::Allow).expect("заявка агента по этому ключу одна");
+        assert!(done.card.is_none(), "ответ ушёл заявке БЕЗ карточки: {done:?}");
+        assert_eq!(guest_rx.try_recv().unwrap(), Decision::Allow, "решение доехало до разговора агента");
+        assert_eq!(partner_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty), "партнёру не досталось ничего");
+
+        // И наоборот: спросили про КАРТОЧКУ — отвечается партнёрская, а не гостевая.
+        let done = store.answer(&full, Whose::Card("Ромашка"), Decision::Deny).expect("заявка к этой карточке одна");
+        assert_eq!(done.name.as_deref(), Some("Ромашка"), "{done:?}");
+        assert_eq!(partner_rx.try_recv().unwrap(), Decision::Deny);
+
+        // А «любая» — только для набранной команды без имени карточки, и она на двух заявках одного ключа честно отказывает,
+        // а не выбирает первую: подмена предмета тихой быть не вправе.
+        let both = Requests::default();
+        let (a, _a_rx) = tokio::sync::oneshot::channel();
+        let (b, _b_rx) = tokio::sync::oneshot::channel();
+        both.take(Pending::new(a_request(), a));
+        both.take(Pending::new(guest, b));
+        assert_eq!(both.answer(&full, Whose::Any, Decision::Allow).unwrap_err(), AMBIGUOUS_FINGERPRINT);
     }
 
     /// На заявку отвечают ОДИН раз: второй ответ — отказ словами, а не тихая потеря.
@@ -1944,12 +2019,16 @@ mod tests {
         let (_a_rx, _b_rx) = (hang(a), hang(b));
 
         let short = short_key(&a.to_string());
-        assert_eq!(store.answer(&short, None, Decision::Allow).unwrap_err(), AMBIGUOUS_FINGERPRINT, "сокращение называет обеих — отказ");
+        assert_eq!(
+            store.answer(&short, Whose::Any, Decision::Allow).unwrap_err(),
+            AMBIGUOUS_FINGERPRINT,
+            "сокращение называет обеих — отказ"
+        );
         // Канал решения у обеих цел: наугад не ответили ни одной.
         assert!(store.lock().iter().all(|p| p.reachable()), "ни одна заявка не получила чужого ответа");
 
         // А полный ключ однозначен всегда — им человек и отвечает.
-        let done = store.answer(&a.to_string(), None, Decision::Allow).expect("полный ключ называет ровно одну заявку");
+        let done = store.answer(&a.to_string(), Whose::Any, Decision::Allow).expect("полный ключ называет ровно одну заявку");
         assert!(done.sent);
         assert_eq!(store.lock().iter().filter(|p| p.reachable()).count(), 1, "вторая осталась ждать своего ответа");
     }
@@ -1980,7 +2059,7 @@ mod tests {
         };
         // Первая отвечена человеком, вторая умерла сама (приёмник уронен), третья ждёт.
         let answered = hang("Ромашка");
-        store.answer(&a_request().peer.to_string(), Some("Ромашка"), Decision::Allow).expect("на первую ответили");
+        store.answer(&a_request().peer.to_string(), Whose::Card("Ромашка"), Decision::Allow).expect("на первую ответили");
         drop(answered);
         drop(hang("Клевер"));
         let _alive = hang("Пижма");

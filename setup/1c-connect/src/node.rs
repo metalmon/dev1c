@@ -563,25 +563,30 @@ mod tests {
     #[test]
     fn field_for_node_key_matches_the_old_constant_name() {
         assert_eq!(field_for(KEY_FILE), "node_key");
+        assert_ne!(field_for("guest.key"), field_for(KEY_FILE), "у двух разных личностей — два разных поля, не одно");
     }
 
-    /// Узел, поднятый с обоими гостевыми ALPN, принимает звонок по первому
-    /// из них, и установленное соединение называет ровно его — звонящий
-    /// набирает один конкретный ALPN (`endpoint.connect` берёт его явно, не
-    /// список), а не «что-то из списка той стороны».
+    /// Узел, поднятый с обоими гостевыми ALPN, принимает звонок по КАЖДОМУ
+    /// из них — весь смысл списка в том, что оба имени живые, а не только
+    /// первое; второе ALPN сегодня иначе проверялось бы только строкой в
+    /// `the_guest_alpns_are_both_names_of_the_client`, без дозвона по нему.
+    /// Звонящий набирает один конкретный ALPN за раз (`endpoint.connect`
+    /// берёт его явно, не список), а не «что-то из списка той стороны».
     #[tokio::test]
     async fn a_node_answers_on_a_guest_alpn() {
         let a = Node::with(SecretKey::generate()).await.unwrap();
         let b = Node::with_alpns(SecretKey::generate(), GUEST_ALPNS.iter().map(|alpn| alpn.to_vec()).collect()).await.unwrap();
         let to = by_loopback(&b);
 
-        let listening = b.clone();
-        let heard = tokio::spawn(async move { tokio::time::timeout(PATIENCE, listening.accept()).await.unwrap().unwrap().unwrap() });
+        for alpn in GUEST_ALPNS {
+            let listening = b.clone();
+            let heard = tokio::spawn(async move { tokio::time::timeout(PATIENCE, listening.accept()).await.unwrap().unwrap().unwrap() });
 
-        let _conn =
-            tokio::time::timeout(PATIENCE, a.endpoint().connect(to, GUEST_ALPNS[0])).await.expect("дозвон не уложился в срок").unwrap();
-        let got = tokio::time::timeout(PATIENCE, heard).await.expect("приём не уложился в срок").unwrap();
-        assert_eq!(got.alpn(), GUEST_ALPNS[0], "узел принял по гостевому ALPN, не по своему");
+            let _conn =
+                tokio::time::timeout(PATIENCE, a.endpoint().connect(to.clone(), alpn)).await.expect("дозвон не уложился в срок").unwrap();
+            let got = tokio::time::timeout(PATIENCE, heard).await.expect("приём не уложился в срок").unwrap();
+            assert_eq!(got.alpn(), alpn, "узел принял по гостевому ALPN, не по своему");
+        }
         a.close().await;
         b.close().await;
     }

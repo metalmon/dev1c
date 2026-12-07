@@ -479,6 +479,51 @@ pub fn tray_state_of(dot: super::Dot) -> TrayState {
     }
 }
 
+/// Ждёт ли решения человека хоть одна карточка — ОДНА мера на оба рода стука,
+/// партнёра и агента: оба уже сходятся в одном состоянии контракта
+/// (`Contract::Waiting`, довод — в его докстроке: «человек ждёт одного и того
+/// же, чтобы ответить»), и `link::waits_for_answer` читает ровно это
+/// состояние, не разбирая, кто стучится.
+///
+/// **Заведена этой задачей — шаг 1 брифа нашёл дыру.** `tray_state_now` до
+/// неё переводила в бейдж точку `panel::card`, а та считает её по ТРАНСПОРТУ
+/// (`link: &State`, один на машину) и вердикту готовности — про `Enroll`
+/// (кто сейчас ждёт зачисления) она не знает вовсе. Значит ни код партнёра,
+/// ни стук агента до сих пор значка не поднимали: окно, свёрнутое в трей,
+/// обещало тишину про оба рода стука одинаково, не только про гостя. Отсюда
+/// и форма решения — не отдельный признак для агента, а одна проверка по
+/// ВСЕМ соединениям сразу, той же мерой, что уже поднимает строку списка
+/// (`link::list`).
+pub(crate) fn anything_knocking(ui: &Ui) -> bool {
+    let current = ui.cfg.current().name.clone();
+    ui.cfg.connections.iter().any(|c| {
+        let transport = link::transport_of(&current, &ui.link, &c.name);
+        let e = super::panel::enroll_facts(ui, &c.name);
+        link::waits_for_answer(c, transport.as_ref(), &e)
+    })
+}
+
+/// Стук, который обязан перебить и значок, и подсказку, — но не идущую
+/// операцию (`ui.progress`): то же правило «операция побеждает», каким уже
+/// живёт `panel::card` (докстрока `tray_state_of` выше). Одна функция на обе
+/// дороги (`tray_state_now` в `mod.rs` и подсказка в `sync_tray`), а не её
+/// условие, переписанное дважды, — второй счёт одного вопроса уже стоил этой
+/// ветке шести находок.
+pub(crate) fn knocking_now(ui: &Ui) -> bool {
+    ui.progress.is_none() && anything_knocking(ui)
+}
+
+/// Слова подсказки значка, когда стучится партнёр или агент — одни на
+/// обоих: контракт зовёт их общее ожидание одним словом
+/// (`contract_word(Contract::Waiting)`), и подсказка не заводит для трея
+/// второго словаря. Называет ПРЕДМЕТ (чего просят) и куда за ответом —
+/// окно; кто именно стучится, тут не говорится вовсе: имя, отпечаток и
+/// разбор заявки — дело раскрытой карточки, не значка (закон окна 6).
+pub(crate) fn knock_tooltip() -> String {
+    let what = crate::contract::contract_word(crate::contract::Contract::Waiting).unwrap_or("ждёт разрешения");
+    format!("1c-connect: {what} — откройте окно")
+}
+
 /// Доступен ли пункт включения: трей живёт по тем же правилам, что окно
 /// (спека, «Трей живёт по тем же правилам») — замок запирает только включение,
 /// выключить обслуживание можно всегда. Обратная сторона `panel::switch_locked`
@@ -1555,10 +1600,10 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
 mod tests {
     use super::{
         access_not_applied_line, agent_available, agent_checked, agent_menu_id, apply_switch_current_decision, busy_now_word, busy_refusal,
-        host_for_mode_change, icon_rgba, menu_action, mode_change_blocked, publication_after_switch, raise_session_after_mode_change,
-        save_host, save_tray_ceiling, session_back_refusal, should_raise_session, switch_current_outcome, toggle_enabled,
-        unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind, MenuAction, ModeWrite,
-        PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, ACCESS, ACCESS_SUBMENU, AGENTS_SUBMENU,
+        host_for_mode_change, icon_rgba, knock_tooltip, menu_action, mode_change_blocked, publication_after_switch,
+        raise_session_after_mode_change, save_host, save_tray_ceiling, session_back_refusal, should_raise_session, switch_current_outcome,
+        toggle_enabled, unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind,
+        MenuAction, ModeWrite, PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, ACCESS, ACCESS_SUBMENU, AGENTS_SUBMENU,
     };
     use crate::cfg::Connection;
     use crate::editors;
@@ -1919,6 +1964,83 @@ mod tests {
         ui.gate = None;
         ui.link = State::Off;
         assert_eq!(tray_state_now(&ui, now), TrayState::Off);
+    }
+
+    /// Задача 7 работы 7.12: при свёрнутом в трей окне стук агента уходил в
+    /// тишину — значок единственный орган, который виден всегда. Шаг 1
+    /// задания нашёл: сегодня значок про стук не знает вовсе, ни про
+    /// партнёрский, ни про агентский (`panel::card` читает ТРАНСПОРТ, не
+    /// `Enroll`) — значит мера одна на оба рода стука (`tray::anything_knocking`),
+    /// не отдельная ради гостя.
+    ///
+    /// Ждёт агент → значок в состоянии «нужен человек»; ответили → вернулся
+    /// в прежнее. И то же самое для ждущего ПАРТНЁРА: одна мера, две дороги
+    /// к ней.
+    #[test]
+    fn a_knocking_agent_shows_on_the_tray() {
+        use crate::enroll::{About, Request};
+        use crate::gui::{tray_state_now, Pending, Verdict};
+        use crate::session::State;
+        use crate::wire::BaseFields;
+
+        let now = Instant::now();
+        let key = iroh::SecretKey::from_bytes(&[9; 32]).public();
+
+        // Агент: карточка «всё на одной машине», обслуживание включено, вопросов к готовности нет.
+        let mut ui = Ui::for_test();
+        ui.cfg.current_mut().mode = "local".into();
+        ui.cfg.current_mut().role = "accept".into();
+        ui.link = State::Up { since: now };
+        ui.gate = None;
+        ui.verdict = Verdict::Ready;
+        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "пока не стучали — обычный зелёный");
+
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        ui.waiting.take(Pending::new(Request { peer: key, about: About::Guest }, tx));
+        assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
+
+        ui.waiting.lock().clear();
+        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "ответили — вернулся в прежнее");
+
+        // Партнёр: та же мера, другая дорога к ней — заявка К КАРТОЧКЕ, не к гостю.
+        let mut ui = Ui::for_test();
+        ui.cfg.current_mut().mode = "tunnel".into();
+        ui.cfg.current_mut().role = "accept".into();
+        ui.link = State::Up { since: now };
+        ui.gate = None;
+        ui.verdict = Verdict::Ready;
+        assert_eq!(tray_state_now(&ui, now), TrayState::Up);
+
+        let card = ui.cfg.current().clone();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let request = Request {
+            peer: key,
+            about: About::Card {
+                card: card.id().clone(),
+                card_name: card.name.clone(),
+                base: BaseFields { base_id: card.id().on_wire(), base_name: "Бухгалтерия".into(), write: true },
+                says_name: "Заказчик".into(),
+            },
+        };
+        ui.waiting.take(Pending::new(request, tx));
+        assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
+        ui.waiting.lock().clear();
+        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "ответили — вернулся в прежнее");
+    }
+
+    /// Шаг 3 задания: подсказка значка называет ПРЕДМЕТ стука человеческими
+    /// словами — чего просят и где отвечать, — а не детали протокола: без
+    /// латиницы, без имени чужого продукта, без отпечатка целиком (закон
+    /// окна 6). Проверяется словами ПОСЛЕ имени программы: «1c-connect» —
+    /// имя этой самой программы, а не чужое, и значок называл его в подсказке
+    /// всегда, задолго до этой задачи.
+    #[test]
+    fn the_tray_tooltip_names_the_knock_in_plain_words() {
+        let text = knock_tooltip();
+        let words = text.strip_prefix("1c-connect: ").unwrap_or(&text);
+        assert!(words.contains("ждёт разрешения"), "называет, чего просят: {text}");
+        assert!(words.contains("окно"), "называет, где отвечать: {text}");
+        assert!(!words.chars().any(|c| c.is_ascii_alphabetic()), "без латиницы и без имени чужого продукта: {text}");
     }
 
     /// Смена режима не поднимает сеанс поверх погашенного обслуживания:

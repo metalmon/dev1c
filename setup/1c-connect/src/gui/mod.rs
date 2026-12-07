@@ -57,9 +57,13 @@ pub enum TrayState {
     Up,
     /// Операция идёт (или связь поднимается) — жёлтый.
     Busy,
-    /// Вердикт готовности провалился — оранжевый: «не всё готово», а не
-    /// «занято» и не «всё хорошо». Зелёным это состояние не бывает — ради
-    /// этого и заведено (спека, «Трей живёт по тем же правилам»).
+    /// Оранжевый — что-то требует внимания человека, а зелёным это не
+    /// бывает никогда (спека, «Трей живёт по тем же правилам»). Два повода,
+    /// не два цвета: вердикт готовности провалился («не всё готово») или
+    /// кто-то стучится и ждёт решения — партнёр или агент, одной мерой
+    /// (`tray::anything_knocking`, задача 7 работы 7.12). Второго оттенка
+    /// под стук не заводим: оба повода говорят человеку одно и то же —
+    /// «загляни в окно».
     Warn,
 }
 
@@ -943,9 +947,20 @@ fn quiet_ctx_with(ui: &Ui, cfg: Cfg) -> Ctx {
 /// Идущая проверка — единственное, чего карточка не видит: «Проверить»
 /// держит `ui.busy`, но не `ui.progress` (карточки хода у проверки нет).
 /// Для значка это та же занятость, что и операция.
+///
+/// **Стук — партнёра или агента, одной мерой (`tray::knocking_now`) — встаёт
+/// выше обычной точки карточки, но ниже занятости.** Задача 7 работы 7.12:
+/// до неё `panel::card` про `Enroll` не знает вовсе (её точка — ТРАНСПОРТ и
+/// вердикт), и свёрнутое в трей окно не говорило о стуке ничем — ни о
+/// гостевом, ни о партнёрском, одинаково. Второй меры под гостя здесь не
+/// заводим: `knocking_now` читает то же состояние контракта, что уже
+/// поднимает строку списка (`link::waits_for_answer`).
 fn tray_state_now(ui: &Ui, now: Instant) -> TrayState {
     if ui.busy.is_some() {
         return TrayState::Busy;
+    }
+    if tray::knocking_now(ui) {
+        return TrayState::Warn;
     }
     tray::tray_state_of(panel::card(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now).dot)
 }
@@ -1009,7 +1024,15 @@ fn sync_tray(ui: &mut Ui, now: Instant) {
         state: tray_state_now(ui, now),
         on: ui.link.is_on(),
         locked: ui.gate.is_some(),
-        tooltip: tray_tooltip(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now),
+        // Стук называется своими словами (`tray::knock_tooltip`), той же
+        // мерой, что подняла значок выше (`tray::knocking_now`) — развести
+        // их на два разных условия значило бы завести второй счёт одного
+        // вопроса.
+        tooltip: if tray::knocking_now(ui) {
+            tray::knock_tooltip()
+        } else {
+            tray_tooltip(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now)
+        },
     };
     if let Some(tray) = &ui.tray {
         tray.set_state(view.state, view.on, view.locked);

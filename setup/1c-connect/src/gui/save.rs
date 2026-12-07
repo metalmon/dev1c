@@ -2296,7 +2296,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
         // Молчать нельзя — человек закрыл диалог и обязан узнать, что
         // заявка никуда не пропала и ждёт его там же. Слова — общие с
         // командной строкой (`enroll::answered`), своих у окна больше нет.
-        let (kind, text) = crate::enroll::answered(name, d, false);
+        let (kind, text) = crate::enroll::answered(name, d, crate::enroll::Landed::No);
         note_line(ui, Line { kind, text });
         return;
     }
@@ -2318,7 +2318,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
     // заявке отвечать уже некуда (`Pending::reachable`).
     let whose = name.map_or(crate::enroll::Whose::Guest, crate::enroll::Whose::Card);
     let answered = ui.waiting.answer(&peer.to_string(), whose, d);
-    let Ok(crate::enroll::Answered { card, sent, .. }) = answered else {
+    let Ok(crate::enroll::Answered { card, landed, .. }) = answered else {
         // Та заявка, которую показали, ушла. Отвечать на ЧУЖУЮ, стоящую в
         // очереди по той же карточке, нельзя: отпечаток у неё другой, а
         // человек сверял этот. Он увидит её своим диалогом, когда нажмёт
@@ -2334,6 +2334,12 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
         note_line(ui, Line { kind: Kind::Say, text });
         return;
     };
+    // «Сделано ли хоть что-нибудь» — один вопрос и один ответ на него
+    // (`Landed::done`), общий с набранной командой. Третье состояние
+    // (`Landed::KeyOnly`: гость впущен, а разговора уже нет) для правок ниже
+    // ничем не отличается от обычного разрешения — отличается оно только
+    // СЛОВАМИ человеку, и их говорит `enroll::answered`.
+    let sent = landed.done();
     // Решение человека записывается в любом случае, дошло оно до той стороны
     // или нет: оно его, а не канала. «Отклонено» на строке карточки — исход,
     // который человек выбрал, и отменять его из-за оборванной связи значило
@@ -2386,7 +2392,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
     // Имя, а не ключ: ключ карточки человеку не показывается нигде
     // (`cfg::CardId`, «Чем он не является»), а эти строки когда-то печатали в
     // журнал тридцать два знака hex — найдено текстовым проходом 10.11.
-    let (kind, text) = crate::enroll::answered(name, d, sent);
+    let (kind, text) = crate::enroll::answered(name, d, landed);
     note_line(ui, Line { kind, text });
 }
 

@@ -492,11 +492,11 @@ pub fn answer_for(
     let whose = card.map_or(crate::enroll::Whose::Any, crate::enroll::Whose::Card);
     let done = requests.answer(fingerprint, whose, d)?;
     // Гасить нечего, если карточки нет: кода агентский клиент не вставлял вовсе (`enroll::About::Guest`).
-    if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.sent, d, &done.card) {
+    if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.landed.done(), d, &done.card) {
         codes.forget(card);
     }
-    let (kind, text) = crate::enroll::answered(done.name.as_deref(), d, done.sent);
-    if done.sent {
+    let (kind, text) = crate::enroll::answered(done.name.as_deref(), d, done.landed);
+    if done.landed.done() {
         Ok(text)
     } else {
         // Разряд складывает `answered`, и спорить с ним нечем: беда — это «не сделано», и человеку на неё нужен ненулевой код.

@@ -349,6 +349,18 @@ impl Channels {
         self.live(peer)
     }
 
+    /// Ключи тех, с кем канал жив ПРЯМО СЕЙЧАС.
+    ///
+    /// Заведено гостевой дверью (`guest::Door::live`, задача 3 работы 7.12): «работает ли этот агентский клиент» отвечается
+    /// `Channel::is_open()` его соединения, и своего реестра живых гостей продукт не заводит — тот был бы второй мерой того же, с
+    /// неизбежным расхождением на брошенной задаче. Партнёрской половине этот перечень тоже честен: кто в книге, спрашивают у
+    /// книги, а кто на проводе — здесь.
+    pub fn live_peers(&self) -> Vec<EndpointId> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|_, ch| ch.is_open());
+        held.keys().copied().collect()
+    }
+
     fn live(&self, peer: EndpointId) -> Option<Channel> {
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         held.retain(|_, ch| ch.is_open());

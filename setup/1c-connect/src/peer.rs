@@ -401,7 +401,7 @@ async fn serve(
                     // у удачи, причина у отказа).
                     match &out {
                         Ok(done) => say(&tx, common::Event::Ok(crate::folder::exchange::said(done))),
-                        Err(why) => say(&tx, common::Event::Fail(format!("Папка не обменялась ({name}): {why}"))),
+                        Err(why) => say(&tx, common::Event::Fail(format!("Обмен папкой не прошёл ({name}): {why}"))),
                     }
                     if let Some(waiting) = told {
                         let _ = waiting.send(out);
@@ -1379,7 +1379,7 @@ async fn serve_folder(
             let tell = if why == crate::folder::exchange::ALREADY { why.as_str() } else { crate::folder::exchange::NOT_READY_THERE };
             let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, tell);
             let _ = crate::wire::Frame::write(control.says(), &crate::wire::Msg::FolderNo(no)).await;
-            say(tx, common::Event::Fail(format!("Папка не обменялась: {why}")));
+            say(tx, common::Event::Fail(format!("Обмен папкой не прошёл: {why}")));
         }
     }
     control.end(None).await;

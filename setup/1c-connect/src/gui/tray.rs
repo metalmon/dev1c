@@ -503,14 +503,25 @@ pub(crate) fn anything_knocking(ui: &Ui) -> bool {
     })
 }
 
-/// Стук, который обязан перебить и значок, и подсказку, — но не идущую
-/// операцию (`ui.progress`): то же правило «операция побеждает», каким уже
-/// живёт `panel::card` (докстрока `tray_state_of` выше). Одна функция на обе
-/// дороги (`tray_state_now` в `mod.rs` и подсказка в `sync_tray`), а не её
-/// условие, переписанное дважды, — второй счёт одного вопроса уже стоил этой
-/// ветке шести находок.
+/// Стук, который обязан перебить и значок, и подсказку, — но не занятость:
+/// ни идущую операцию (`ui.progress`), ни идущую проверку без карточки хода
+/// (`ui.busy` — «Проверить»), тем же правилом «операция побеждает», каким
+/// уже живёт `panel::card`. Одна функция на обе дороги (`tray_state_now` в
+/// `mod.rs` и подсказка в `sync_tray`), а не её условие, переписанное
+/// дважды, — второй счёт одного вопроса уже стоил этой ветке шести находок.
+///
+/// **Круг правок 1, Important ревью.** Прежняя редакция спрашивала только
+/// `ui.progress.is_none()` — тот же признак, что держит `panel::card`
+/// (значок), но не тот, что держит сам `tray_state_now` (он гасит занятость
+/// РАНЬШЕ, проверкой `ui.busy.is_some()`, и к карточке за `progress` даже не
+/// доходит). «Проверить» ставит `ui.busy` БЕЗ `ui.progress`: значок уже
+/// говорил «Проверяю…» (жёлтый, по `ui.busy`), а подсказка — эту функцию
+/// позвав напрямую из `sync_tray`, в обход занятости значка — успевала
+/// отдать слова стука: два органа одного окна говорили разное одновременно.
+/// Добавленная проверка `ui.busy.is_none()` — тот же признак, что у значка,
+/// не второй его пересчёт.
 pub(crate) fn knocking_now(ui: &Ui) -> bool {
-    ui.progress.is_none() && anything_knocking(ui)
+    ui.busy.is_none() && ui.progress.is_none() && anything_knocking(ui)
 }
 
 /// Слова подсказки значка, когда стучится партнёр или агент — одни на
@@ -1600,7 +1611,7 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
 mod tests {
     use super::{
         access_not_applied_line, agent_available, agent_checked, agent_menu_id, apply_switch_current_decision, busy_now_word, busy_refusal,
-        host_for_mode_change, icon_rgba, knock_tooltip, menu_action, mode_change_blocked, publication_after_switch,
+        host_for_mode_change, icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_switch,
         raise_session_after_mode_change, save_host, save_tray_ceiling, session_back_refusal, should_raise_session, switch_current_outcome,
         toggle_enabled, unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind,
         MenuAction, ModeWrite, PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, ACCESS, ACCESS_SUBMENU, AGENTS_SUBMENU,
@@ -2026,6 +2037,38 @@ mod tests {
         assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
         ui.waiting.lock().clear();
         assert_eq!(tray_state_now(&ui, now), TrayState::Up, "ответили — вернулся в прежнее");
+    }
+
+    /// Круг правок 1, Important ревью: «Проверить» ставит `ui.busy` БЕЗ карточки хода (`ui.progress`) — значок
+    /// (`tray_state_now`) гасит занятость РАНЬШЕ именно этим признаком, а старая `knocking_now` спрашивала только
+    /// `ui.progress.is_none()`. Значок уже говорил «Проверяю…» (жёлтый), а подсказка (`sync_tray`, минуя занятость
+    /// значка) успевала отдать слова стука — два органа одного окна говорили разное одновременно.
+    #[test]
+    fn a_check_in_progress_and_a_knock_do_not_split_the_icon_from_the_tooltip() {
+        use crate::enroll::{About, Request};
+        use crate::gui::{tray_state_now, Pending, Verdict};
+        use crate::session::State;
+
+        let now = Instant::now();
+        let key = iroh::SecretKey::from_bytes(&[11; 32]).public();
+
+        let mut ui = Ui::for_test();
+        ui.cfg.current_mut().mode = "local".into();
+        ui.cfg.current_mut().role = "accept".into();
+        ui.link = State::Up { since: now };
+        ui.gate = None;
+        ui.verdict = Verdict::Ready;
+
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        ui.waiting.take(Pending::new(Request { peer: key, about: About::Guest }, tx));
+
+        // Идёт проверка — карточки хода у неё нет, но значку (и подсказке) это та же занятость.
+        ui.busy = Some(Busy::Check);
+        assert_eq!(tray_state_now(&ui, now), TrayState::Busy, "занятость побеждает даже поверх стука");
+        assert!(
+            !knocking_now(&ui),
+            "подсказка обязана увидеть ту же занятость, что и значок — иначе она отдаст слова стука поверх жёлтого «Проверяю…»"
+        );
     }
 
     /// Шаг 3 задания: подсказка значка называет ПРЕДМЕТ стука человеческими

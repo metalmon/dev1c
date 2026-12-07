@@ -8,7 +8,7 @@
 
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
@@ -19,6 +19,13 @@ use zeroize::Zeroizing;
 /// (`wire::Msg::Hello`, поля `proto_min`/`proto_max`) именно затем, чтобы
 /// отказ был словами и дошёл до окна обеих сторон.
 pub const ALPN: &[u8] = b"1c-connect";
+
+/// ALPN гостевой двери: чужой протокол, две строки подряд — не версия, а
+/// переименование клиента (замысел 7.12, раздел «Ребрендинг»: их клиент
+/// пережил переименование `thunderbolt` → `volt`). Принимаем ОБА списком, а
+/// не веткой кода по версии: список переживёт и следующее переименование,
+/// а выпущенные у партнёров тикеты не упадут из-за него.
+pub const GUEST_ALPNS: [&[u8]; 2] = [b"thunderbolt/mcp/0", b"volt/mcp/0"];
 
 /// Файл ключа узла в каталоге состояния.
 ///
@@ -36,11 +43,6 @@ pub const ALPN: &[u8] = b"1c-connect";
 /// личность в этом протоколе доказывает сам iroh и ничего сверх этого не
 /// предъявляется.
 const KEY_FILE: &str = "node.key";
-
-/// Имя поля для хранилища: оно же подмешивается в связанные данные, так что
-/// шифртекст ключа узла не откроется под именем пароля базы и наоборот
-/// (`secrets::Store::seal`).
-const KEY_FIELD: &str = "node_key";
 
 /// Узел этой машины. Клонируется дёшево (внутри `iroh::Endpoint`, он сам за
 /// `Arc`): принимающей половине и зовущей нужен один и тот же узел.
@@ -65,14 +67,27 @@ impl Node {
     /// Второго чтения из-за этого не завелось: `start` выше — тот же путь с
     /// тем же `key`, и зовут его только тесты, которым каталог удобнее ключа.
     ///
+    /// Выражена через `with_alpns` со своим единственным ALPN — второй узел
+    /// (гостевая дверь, замысел 7.12) зовёт ту же `with_alpns` напрямую, со
+    /// своим списком и своим ключом; копии подъёма не завелось.
+    pub(crate) async fn with(secret: SecretKey) -> Result<Self, String> {
+        Self::with_alpns(secret, vec![ALPN.to_vec()]).await
+    }
+
+    /// Поднимает узел, объявляющий НАЗВАННЫЙ список ALPN — тот же подъём, что
+    /// у `with`, только список не прибит. Параметризация, а не копия модуля:
+    /// гостевая дверь (чужой протокол, свой ключ) — тот же узел с другим
+    /// списком и другим секретом, а не второй `node.rs` со своей судьбой
+    /// (замысел 7.12, раздел «Гостевая дверь»).
+    ///
     /// Пресет `N0`: релеи и поиск адреса по ключу через серверы n0. Релей —
     /// запасной путь, когда прямой через NAT не пробивается; без него канал
     /// держался бы только там, где обе машины видны друг другу напрямую, а это
     /// не тот случай, под который писался протокол.
-    pub(crate) async fn with(secret: SecretKey) -> Result<Self, String> {
+    pub(crate) async fn with_alpns(secret: SecretKey, alpns: Vec<Vec<u8>>) -> Result<Self, String> {
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(secret)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns)
             .bind()
             .await
             .map_err(|e| format!("не удалось открыть узел: {e}. Проверьте, не запрещает ли брандмауэр исходящие соединения UDP."))?;
@@ -146,7 +161,11 @@ pub fn id_from_state(state_dir: &Path) -> Result<EndpointId, String> {
     Ok(key(state_dir)?.public())
 }
 
-fn key_path(state_dir: &Path) -> PathBuf {
+/// Путь файла ключа узла — удобство тестов, которым нужен путь к `node.key`
+/// без своего имени файла на руках. Рабочий код зовёт `key_named` напрямую,
+/// у которой файл — параметр, а не этот хелпер.
+#[cfg(test)]
+fn key_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join(KEY_FILE)
 }
 
@@ -188,11 +207,27 @@ fn store_for(state_dir: &Path) -> Result<crate::secrets::Store, String> {
 /// `sync_all`, а NTFS журналирует переименование отдельно от данных, так что
 /// крах питания оставляет ровно нулевой файл.
 pub fn key(state_dir: &Path) -> Result<SecretKey, String> {
+    key_named(state_dir, KEY_FILE)
+}
+
+/// То же самое, но для НАЗВАННОГО файла ключа: гостевая дверь (замысел 7.12)
+/// живёт в своём файле (`guest.key`) рядом с `node.key`, а не делит его с
+/// главным узлом, — иначе ключ гостя и ключ главного узла были бы одной
+/// личностью на проводе, а именно это разводит два узла.
+///
+/// Поле хранилища зависит от имени файла (`field_for` ниже), а не прибито
+/// одной строкой: поле подмешивается в связанные данные при запечатывании
+/// (`secrets::Store::seal`), и шифртекст одного файла ключа не должен
+/// открыться под именем другого — то же правило, по которому поле ключа
+/// узла не совпадает с полем пароля базы, развёрнутое теперь на второй файл
+/// ключа.
+pub fn key_named(state_dir: &Path, file: &str) -> Result<SecretKey, String> {
     let store = store_for(state_dir)?;
-    let path = key_path(state_dir);
+    let path = state_dir.join(file);
+    let field = field_for(file);
     match std::fs::read_to_string(&path) {
-        Ok(text) => from_file(&store, &path, &text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => make(&store, &path),
+        Ok(text) => from_file(&store, &path, &field, &text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => make(&store, &path, &field),
         Err(e) => Err(format!(
             "Ключ этой машины не прочитался.\nФайл {} есть, но его не удалось открыть: {e}\nПроверьте права на каталог и повторите запуск; файл \
              не удаляйте — в нём личность этой машины.",
@@ -201,9 +236,21 @@ pub fn key(state_dir: &Path) -> Result<SecretKey, String> {
     }
 }
 
+/// Имя поля хранилища для файла ключа: точка в имени файла становится
+/// подчёркиванием. Для `node.key` это даёт «node_key» — ровно то имя, под
+/// которым уже запечатаны значения на дисках людей, так что они продолжают
+/// открываться; для другого файла (`guest.key`) получится другое имя, и
+/// совпадения двух разных личностей под одним полем не бывает. Соответствие
+/// держит тест `field_for_node_key_matches_the_old_constant_name` ниже — его
+/// красный цвет означал бы, что уже выпущенные ключи узла перестали
+/// открываться.
+fn field_for(file: &str) -> String {
+    file.replace('.', "_")
+}
+
 /// Разбор того, что лежит в файле. Любая неудача — отказ, и в каждом тексте
 /// есть третья строка: что человеку делать и чем это обойдётся.
-fn from_file(store: &crate::secrets::Store, path: &Path, text: &str) -> Result<SecretKey, String> {
+fn from_file(store: &crate::secrets::Store, path: &Path, field: &str, text: &str) -> Result<SecretKey, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(format!(
@@ -218,7 +265,7 @@ fn from_file(store: &crate::secrets::Store, path: &Path, text: &str) -> Result<S
     // мало: в первых сборках ветки он ложился открытым текстом, и остаться
     // таким навсегда он не должен — запечатываем и перезаписываем на месте.
     let plain = !text.starts_with(crate::secrets::PREFIX);
-    let hex = store.open(KEY_FIELD, text).map(Zeroizing::new).map_err(|e| match e {
+    let hex = store.open(field, text).map(Zeroizing::new).map_err(|e| match e {
         crate::secrets::OpenError::Foreign => foreign_key_words(crate::holder::network_logon(), path),
         crate::secrets::OpenError::Broken(why) => format!(
             "Ключ этой машины не прочитался.\nПодвело не само значение, а чтение: {why}\nПовторите запуск; если повторяется — сообщите нам \
@@ -238,7 +285,7 @@ fn from_file(store: &crate::secrets::Store, path: &Path, text: &str) -> Result<S
         // так что отказать в запуске из-за неудавшейся ПЕРЕПЕЧАТКИ значило бы
         // лишить человека работы ради улучшения, которое повторится при
         // следующем запуске.
-        if let Ok(sealed) = store.seal(KEY_FIELD, &hex) {
+        if let Ok(sealed) = store.seal(field, &hex) {
             let _ = replace_sealed(path, &sealed);
         }
     }
@@ -295,10 +342,10 @@ pub(crate) fn foreign_key_words(network_logon: bool, path: &Path) -> String {
 /// проиграл гонку двух одновременных экземпляров, не затирает чужой ключ
 /// своим, а берёт тот, что уже лежит. Через общий `node.key.tmp` эта гонка
 /// кончалась бы двумя личностями, из которых одна тихо пропадала.
-fn make(store: &crate::secrets::Store, path: &Path) -> Result<SecretKey, String> {
+fn make(store: &crate::secrets::Store, path: &Path, field: &str) -> Result<SecretKey, String> {
     let secret = SecretKey::generate();
     let hex = Zeroizing::new(crate::secrets::hex::encode(&secret.to_bytes()));
-    let sealed = store.seal(KEY_FIELD, &hex).map_err(|e| {
+    let sealed = store.seal(field, &hex).map_err(|e| {
         format!(
             "Ключ этой машины не удалось запечатать.\nХранилище секретов отказало: {e}\nПовторите запуск; класть ключ открытым текстом нельзя \
              — это личность машины, и по ней её пускают к базам."
@@ -334,7 +381,7 @@ fn make(store: &crate::secrets::Store, path: &Path) -> Result<SecretKey, String>
                     path.display()
                 )
             })?;
-            from_file(store, path, &text)
+            from_file(store, path, field, &text)
         }
         Err(e) => Err(format!(
             "Ключ этой машины не записался.\nФайл {} не создался: {e}\nПроверьте права на каталог и повторите запуск.",
@@ -497,6 +544,46 @@ mod tests {
             "новая личность молча не заводится: это отменило бы все зачисления, а человек узнал бы об этом по тому, что его перестали пускать"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Два ALPN гостевой двери — ровно эти строки, в этом порядке (замысел
+    /// 7.12, раздел «Ребрендинг»): их клиент пережил переименование
+    /// (`thunderbolt` → `volt`), и выпущенные тикеты не должны падать, когда
+    /// он переименуется ещё раз, — списком ALPN, а не веткой кода, читающей
+    /// версию.
+    #[test]
+    fn the_guest_alpns_are_both_names_of_the_client() {
+        let names: Vec<&str> = GUEST_ALPNS.iter().map(|a| std::str::from_utf8(a).unwrap()).collect();
+        assert_eq!(names, vec!["thunderbolt/mcp/0", "volt/mcp/0"], "ребрендинг клиента не роняет выпущенные комплекты");
+    }
+
+    /// Старое имя поля («node_key») было константой, а не вычислением; этот
+    /// тест — довод, почему `field_for` не сломала уже запечатанные ключи,
+    /// когда константу убрали в пользу вычисления из имени файла.
+    #[test]
+    fn field_for_node_key_matches_the_old_constant_name() {
+        assert_eq!(field_for(KEY_FILE), "node_key");
+    }
+
+    /// Узел, поднятый с обоими гостевыми ALPN, принимает звонок по первому
+    /// из них, и установленное соединение называет ровно его — звонящий
+    /// набирает один конкретный ALPN (`endpoint.connect` берёт его явно, не
+    /// список), а не «что-то из списка той стороны».
+    #[tokio::test]
+    async fn a_node_answers_on_a_guest_alpn() {
+        let a = Node::with(SecretKey::generate()).await.unwrap();
+        let b = Node::with_alpns(SecretKey::generate(), GUEST_ALPNS.iter().map(|alpn| alpn.to_vec()).collect()).await.unwrap();
+        let to = by_loopback(&b);
+
+        let listening = b.clone();
+        let heard = tokio::spawn(async move { tokio::time::timeout(PATIENCE, listening.accept()).await.unwrap().unwrap().unwrap() });
+
+        let _conn =
+            tokio::time::timeout(PATIENCE, a.endpoint().connect(to, GUEST_ALPNS[0])).await.expect("дозвон не уложился в срок").unwrap();
+        let got = tokio::time::timeout(PATIENCE, heard).await.expect("приём не уложился в срок").unwrap();
+        assert_eq!(got.alpn(), GUEST_ALPNS[0], "узел принял по гостевому ALPN, не по своему");
+        a.close().await;
+        b.close().await;
     }
 
     /// Совет, который для замеренного случая был прямо вреден: 23.11 на home-gpu ключ не открылся при той же учётной записи, той же

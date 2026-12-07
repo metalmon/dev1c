@@ -495,6 +495,9 @@ pub async fn talk(
     // Сперва положить в хранилище то, за чем придут, и только потом сказать
     // «готов»: пришедший раньше ввоза получил бы сброс потока вместо файла.
     let (held, refused) = offer(store, &side.root, &acts, &mine).await;
+    // Пути, которые не удалось ввезти: они не доехали никуда, и подтверждение
+    // той стороны их не касается (`settled`).
+    let no_offer: Vec<String> = refused.iter().map(|(p, _)| p.clone()).collect();
     for (p, why) in refused {
         say(format!("«{p}» не поехал: {why}."));
         done.given = done.given.saturating_sub(1);
@@ -597,7 +600,7 @@ pub async fn talk(
     // Метки отданных блобов держались всю беседу — теперь их можно отпустить:
     // уборка хранилища вправе забрать то, за чем уже пришли.
     drop(held);
-    let after = settled(&mine, &landed, &acts, &snap, took_all);
+    let after = settled(&mine, &landed, &acts, &snap, took_all, &no_offer);
     if let Err(e) = super::snapshot::save(kit, &side.card, &side.peer, &after) {
         say(format!("Обмен прошёл, но запомнить его не удалось: {e}. Следующий обмен сверит папки заново."));
     }
@@ -659,13 +662,33 @@ pub async fn offer(
 /// Подтверждение числом, а не путями, — потому что числа и так едут (`FolderDone`), а список путей был бы вторым, большим кадром об
 /// уже сказанном. Выбрасывать отданное совсем (первая попытка этой правки) нельзя: тогда перенос удаления ломается — файл, который
 /// я только что отдал, у меня «новый», и его удаление на той стороне возвращалось бы ко мне вечно. Это поймал сквозной тест.
-fn settled(mine: &Listing, landed: &[&super::Entry], acts: &[Act], snap: &super::snapshot::Snapshot, took_all: bool) -> Listing {
+/// **Ничего не сделали — прежнее согласие остаётся в силе.** Пропуск (`Skip`) и не доехавший приём не ОТМЕНЯЮТ того, о чём стороны
+/// сошлись раньше: вычеркнув такой путь из снимка, мы сказали бы следующему обмену «про этот файл мы не договаривались», и он повёз
+/// бы обратно файл, удалённый той стороной, пока у нас стоял запрет записи (находка автоматической проверки безопасности 7.12).
+///
+/// `refused` — то, что не удалось ввезти в хранилище (файл поменяли под нами, файл не прочитался): такой `Send` не доехал никуда, и
+/// подтверждение той стороны его не касается.
+fn settled(
+    mine: &Listing,
+    landed: &[&super::Entry],
+    acts: &[Act],
+    snap: &super::snapshot::Snapshot,
+    took_all: bool,
+    refused: &[String],
+) -> Listing {
     let by_path: std::collections::HashMap<&str, &super::Entry> = mine.files.iter().map(|e| (e.path.as_str(), e)).collect();
+    let was = |p: &String| snap.hash(p).map(|h| super::Entry { path: p.clone(), size: 0, hash: h.to_string() });
+    let arrived = |p: &String| landed.iter().any(|l| &l.path == p);
     let mut files: Vec<super::Entry> = acts
         .iter()
         .filter_map(|a| match a {
             Act::Keep(p) => by_path.get(p.as_str()).map(|e| (*e).clone()),
-            Act::Send(p) if took_all => by_path.get(p.as_str()).map(|e| (*e).clone()),
+            Act::Send(p) if took_all && !refused.contains(p) => by_path.get(p.as_str()).map(|e| (*e).clone()),
+            // Взяли — запишется ниже из `landed`; не взяли (поток оборвался,
+            // имя не легло) — прежнее согласие в силе.
+            Act::Receive(p) | Act::Conflict(p) if !arrived(p) => was(p),
+            // Не повезли вовсе — и не отменили этим ничего.
+            Act::Skip(p, _) => was(p),
             _ => None,
         })
         .collect();
@@ -942,29 +965,55 @@ mod tests {
         let mut mine =
             Listing { files: vec![e("общий.txt", &a), e("отдал.txt", &a), e("не-повёз.txt", &a)], ..Default::default() };
         mine.unread = vec![("занят.docx".to_string(), "открыт в программе".to_string())];
-        let was = snap_of(&[e("общий.txt", &a), e("занят.docx", &b)]);
+        // «пропущенный.txt» был согласован раньше и сейчас пропущен — прежнее
+        // согласие о нём обязано остаться (находка проверки безопасности).
+        let was = snap_of(&[e("общий.txt", &a), e("занят.docx", &b), e("пропущенный.txt", &b)]);
 
         let landed = e("их.txt", &b);
         let acts = vec![
             Act::Keep("общий.txt".into()),
             Act::Send("отдал.txt".into()),
             Act::Skip("не-повёз.txt".into(), Why::TheyOnlyRead),
+            Act::Skip("пропущенный.txt".into(), Why::WeOnlyRead),
             Act::Receive("их.txt".into()),
+            // Этот не доехал: в `landed` его нет, и прежнего согласия о нём
+            // тоже нет — значит в снимке его быть не должно.
+            Act::Receive("не-доехал.txt".into()),
         ];
         // `true` — та сторона забрала всё, что мы предложили: тогда отданное
         // в снимок идёт. Ниже тот же случай с `false`.
-        let after = settled(&mine, &[&landed], &acts, &was, true);
+        let after = settled(&mine, &[&landed], &acts, &was, true, &[]);
         let paths: Vec<&str> = after.files.iter().map(|x| x.path.as_str()).collect();
-        assert_eq!(paths, vec!["занят.docx", "их.txt", "общий.txt", "отдал.txt"], "согласованное и только оно: {paths:?}");
+        assert_eq!(
+            paths,
+            vec!["занят.docx", "их.txt", "общий.txt", "отдал.txt", "пропущенный.txt"],
+            "согласованное и только оно: {paths:?}"
+        );
         assert!(paths.contains(&"отдал.txt"), "отданное подтверждено её числом — значит согласовано");
-        assert!(!paths.contains(&"не-повёз.txt"), "а то, что никуда не поехало, не согласовано никак");
+        assert!(!paths.contains(&"не-повёз.txt"), "а то, о чём согласия и не было, не появляется");
+        assert!(!paths.contains(&"не-доехал.txt"), "не доехавшее не согласовано");
+        assert_eq!(
+            after.files.iter().find(|x| x.path == "пропущенный.txt").unwrap().hash,
+            b,
+            "пропуск НЕ отменяет прежнего согласия: иначе удалённый у них файл поехал бы к ним обратно"
+        );
+
+        // Ввоз отказал — такой `Send` не доехал никуда, и подтверждение той
+        // стороны его не касается.
+        let hurt = settled(&mine, &[&landed], &acts, &was, true, &["отдал.txt".to_string()]);
+        let paths: Vec<&str> = hurt.files.iter().map(|x| x.path.as_str()).collect();
+        assert!(!paths.contains(&"отдал.txt"), "отказ ввоза сильнее чужого числа: {paths:?}");
 
         // **Не забрала всё — отданное в снимок не идёт вовсе.** Иначе снимок
         // соврал бы о файле, которого у той стороны нет, и следующий обмен
         // прочёл бы это как «удалили у них» (живой прогон 7.12).
-        let unsure = settled(&mine, &[&landed], &acts, &was, false);
+        let unsure = settled(&mine, &[&landed], &acts, &was, false, &[]);
         let paths: Vec<&str> = unsure.files.iter().map(|x| x.path.as_str()).collect();
-        assert_eq!(paths, vec!["занят.docx", "их.txt", "общий.txt"], "без подтверждения — только совпавшее и доехавшее: {paths:?}");
+        assert_eq!(
+            paths,
+            vec!["занят.docx", "их.txt", "общий.txt", "пропущенный.txt"],
+            "без подтверждения — совпавшее, доехавшее и прежнее согласие: {paths:?}"
+        );
         let locked = after.files.iter().find(|x| x.path == "занят.docx").unwrap();
         assert_eq!(locked.hash, b, "нечитаемое осталось ТЕМ ЖЕ, каким было в снимке");
     }

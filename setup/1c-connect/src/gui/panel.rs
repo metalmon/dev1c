@@ -410,6 +410,10 @@ pub fn save_hint(dirty: bool, busy: bool, op: Option<Which>) -> Option<String> {
         Some(Which::Export) => "выгрузка из 1С",
         Some(Which::Import) => "загрузка в 1С",
         Some(Which::Install) | Some(Which::Uninstall) => "работа с расширением",
+        // Обмен папкой этой карточки занятой не делает (он идёт в потоке узла,
+        // `gui::run_op`), и сюда попасть не может; слово всё равно своё — иначе
+        // при первой же правке соседа человек прочитал бы «проверка».
+        Some(Which::Sync) => "обмен папкой",
         None => "проверка",
     };
     Some(format!("Подождите: идёт {what}"))
@@ -947,10 +951,16 @@ pub fn tools_subject(cfg: &cfg::Cfg) -> String {
 ///
 /// Расширение — ОДНО действие из двух по состоянию: нет в базе — «Установить», есть — «Снять». Предлагать оба разом значит спрашивать
 /// человека о том, что программа и так знает.
-pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>) -> Vec<gui::Which> {
-    use gui::Which::{Export, Import, Install, Uninstall};
+pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str) -> Vec<gui::Which> {
+    use gui::Which::{Export, Import, Install, Sync, Uninstall};
     let installed = facts.iter().find(|c| c.what == crate::verify::EXTENSION).map(|c| c.outcome() != common::check::Outcome::Bad);
-    let mut out = vec![Export, Import];
+    // **Состав кнопок — по профилю, и это починка того, из-за чего задача начата.**
+    // Бизнес-пользователю предлагали «Выгрузить из 1С» и «Загрузить в 1С» — две
+    // операции разработчика, вторая из которых ПЕРЕЗАПИСЫВАЕТ конфигурацию его
+    // базы. Он пришёл сюда за своими документами, а не за конфигурацией
+    // (вопрос владельца 7.12: «в контексте бизнес-пользователя что может
+    // значить загрузка и выгрузка в 1С?»).
+    let mut out = if crate::folder::developer(toolset) { vec![Sync, Export, Import] } else { vec![Sync] };
     match installed {
         Some(true) => out.push(Uninstall),
         Some(false) => out.push(Install),
@@ -1494,6 +1504,8 @@ pub fn project_label(w: gui::Which) -> &'static str {
         gui::Which::Import => "Загрузить в 1С",
         gui::Which::Install => "Установить расширение",
         gui::Which::Uninstall => "Снять расширение",
+        // Слово из словаря закона — одно и то же на кнопке, в заголовке работы и в журнале.
+        gui::Which::Sync => "Синхронизировать папку",
     }
 }
 
@@ -4140,7 +4152,7 @@ impl Render for Panel {
                 // отрисовка её слова не трогает.
                 let subject = tools_subject(&ui.cfg);
                 let primary = gui::project_primary(&ui.facts);
-                let actions = tools_actions(&ui.facts, primary);
+                let actions = tools_actions(&ui.facts, primary, ui.cfg.toolset().unwrap_or("business"));
                 let facts = fact_rows(&project_facts(tab_facts(&ui.facts, &ui.kit_facts)));
                 let mut rows = project_rows(ui.project.as_ref());
                 // Пустая вкладка — всегда наша вина, а не состояние человека
@@ -5654,14 +5666,39 @@ mod tests {
     /// То, что стоит на главной кнопке, отсюда выбрасывается — один орган на одно действие.
     #[test]
     fn the_tools_tab_carries_its_actions() {
-        use crate::gui::Which::{Export, Import, Install, Uninstall};
+        use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
         let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
-        assert_eq!(tools_actions(&bad, None), vec![Export, Import, Install], "расширения в базе нет — предлагаем поставить");
-        assert_eq!(tools_actions(&bad, Some(Install)), vec![Export, Import], "то, что на главной кнопке, в списке не повторяется");
+        let dev = |facts: &[Check], primary| tools_actions(facts, primary, "developer");
+        assert_eq!(dev(&bad, None), vec![Sync, Export, Import, Install], "расширения в базе нет — предлагаем поставить");
+        assert_eq!(dev(&bad, Some(Install)), vec![Sync, Export, Import], "то, что на главной кнопке, в списке не повторяется");
         let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
-        assert_eq!(tools_actions(&good, Some(Export)), vec![Import, Uninstall], "расширение стоит — предлагаем снять, а не поставить");
+        assert_eq!(dev(&good, Some(Export)), vec![Sync, Import, Uninstall], "расширение стоит — предлагаем снять, а не поставить");
         // Про расширение ещё не знаем — ни одного из двух: угадывать значит предложить снять то, чего нет.
-        assert_eq!(tools_actions(&[], None), vec![Export, Import]);
+        assert_eq!(dev(&[], None), vec![Sync, Export, Import]);
+    }
+
+    /// **Бизнес-пользователю не предлагают перезаписать его базу.** Это и есть починка того, из-за чего вся работа начата: на вкладке
+    /// у него стояли «Выгрузить из 1С» и «Загрузить в 1С» — две операции разработчика, вторая из которых перезаписывает
+    /// конфигурацию. Ему нужны его документы, и кнопка у него одна.
+    #[test]
+    fn the_buttons_follow_the_profile() {
+        use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
+        let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
+        let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
+        for toolset in ["business", "", "что-то непонятное"] {
+            let out = tools_actions(&bad, None, toolset);
+            assert_eq!(out, vec![Sync, Install], "«{toolset}»: обмен папкой и расширение, и ничего про конфигурацию: {out:?}");
+            assert_eq!(tools_actions(&good, None, toolset), vec![Sync, Uninstall]);
+            assert!(!out.contains(&Export) && !out.contains(&Import), "выгрузки и загрузки у бизнес-пользователя нет вовсе");
+        }
+        assert!(tools_actions(&bad, None, "developer").contains(&Export), "а у разработчика они на месте");
+    }
+
+    /// Слово кнопки — то же, что в журнале и в заголовке работы: один предмет, одно слово (словарь закона).
+    #[test]
+    fn the_folder_exchange_is_called_one_thing_everywhere() {
+        assert_eq!(super::project_label(crate::gui::Which::Sync), "Синхронизировать папку");
+        assert!(crate::gui::Which::Sync.title().contains("синхронизирую папку"), "{}", crate::gui::Which::Sync.title());
     }
 
     #[test]

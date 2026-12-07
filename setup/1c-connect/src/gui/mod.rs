@@ -502,6 +502,9 @@ pub enum Which {
     Uninstall,
     Export,
     Import,
+    /// Обменять папку соединения с той стороной. Единственное действие вкладки, которое идёт ПО КАНАЛУ, а не над местной 1С, — и
+    /// отсюда всё его отличие от соседей (см. `run_op`).
+    Sync,
 }
 
 impl Which {
@@ -512,6 +515,7 @@ impl Which {
             Which::Uninstall => "— снимаю расширение —",
             Which::Export => "— выгружаю из 1С —",
             Which::Import => "— загружаю в 1С —",
+            Which::Sync => "— синхронизирую папку —",
         }
     }
 }
@@ -536,6 +540,10 @@ pub fn first_phase(which: Which) -> Phase {
         Which::Import => Phase::Pull,
         Which::Install => Phase::Install,
         Which::Uninstall => Phase::Uninstall,
+        // Обмен папкой сюда не доходит: он уходит командой в поток узла раньше
+        // всякой фазы (`run_op`). Ответ всё равно свой, а не чужая фаза:
+        // «проверяю» про обмен было бы неправдой.
+        Which::Sync => Phase::Check,
     }
 }
 
@@ -1014,6 +1022,34 @@ pub fn run_op(cx: &mut App, which: Which) {
         cx.refresh_windows();
         return;
     }
+    // **Обмен папкой идёт не здесь, и это не упрощение.** Все прочие действия
+    // вкладки работают с местной 1С: их ведёт свой поток, у них есть фазы, ход
+    // и отмена. Обмен папкой работает ПО КАНАЛУ, а канал живёт в потоке узла и
+    // больше нигде (`peer::Cmd`) — второй его держатель был бы вторым
+    // пробиванием NAT. Поэтому окно посылает команду и читает ход строками
+    // журнала, тем же путём, каким приходит всё про связь.
+    //
+    // Чего у него поэтому НЕТ: полосы хода и кнопки отмены. Спека оставила их
+    // исполнителю («Ход работы и его прерывание»), и это названный потолок:
+    // пока обмен говорит строками, он не врёт человеку ни полосой, которая не
+    // двигается, ни отменой, которая ничего не отменяет.
+    if which == Which::Sync {
+        let ui = cx.global_mut::<Ui>();
+        ui.tab = Tab::Log;
+        ui.unread = 0;
+        note_line(ui, head_line(which.title()));
+        let card = ui.cfg.current().id();
+        match ui.peer.as_ref() {
+            None => note_line(ui, Line { kind: Kind::Fail, text: crate::peer::NOT_READY.into() }),
+            Some(peer) => {
+                if let Err(e) = peer.sync(&card) {
+                    note_line(ui, Line { kind: Kind::Fail, text: e });
+                }
+            }
+        }
+        cx.refresh_windows();
+        return;
+    }
     let ui = cx.global_mut::<Ui>();
     ui.busy = Some(match which {
         Which::Export | Which::Import => Busy::Project,
@@ -1057,6 +1093,9 @@ pub fn run_op(cx: &mut App, which: Which) {
                         .map(|ext| ext.revert_apply(&ctx, CleanLevel::Stack))
                         .unwrap_or(Ok(()))
                         .map_err(|e| format!("{e:#}")),
+                    // Обмен папкой тут не бывает: `run_op` отправил его командой в
+                    // поток узла и вышел раньше этого потока.
+                    Which::Sync => Ok(()),
                     // Те же инструменты, что зовёт агент, под тем же замком проекта.
                     Which::Export => flow::export(&ctx, "выгрузка из 1c-connect", &cancel).map(|t| ctx.ok(t)),
                     Which::Import => flow::import(&ctx, &cancel).map(|t| ctx.ok(t)),

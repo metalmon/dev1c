@@ -96,6 +96,11 @@ enum Cmd {
         /// Роняется вместе с концом трубы — по нему слушатель узнаёт, что второй дескриптор этого соединения держать больше незачем.
         done: tokio::sync::oneshot::Sender<()>,
     },
+    /// **Обменять папку этого соединения с той стороной** — по слову человека (кнопка «Синхронизировать папку»).
+    ///
+    /// Команда, а не вызов из окна: канал живёт в этом потоке и больше нигде, и второй его держатель был бы вторым пробиванием NAT
+    /// (тот же довод, что у `Calls`). Окну в ответ едут строки журнала — обычной дорогой `say`, как у всякой долгой работы.
+    Sync { card: CardId },
     /// Снять поток зачисленной стороны ПРЯМО СЕЙЧАС, сказав ей словами.
     ///
     /// Иначе отзыв действовал бы только на следующем круге той стороны, а
@@ -183,6 +188,11 @@ impl Peer {
         self.cmd
             .send(Cmd::Dial { card: card.clone(), name: name.to_string(), code: code.to_string(), told })
             .map_err(|_| "Программа не вышла в сеть — подключиться нечем. Перезапустите её.".to_string())
+    }
+
+    /// Обменять папку соединения с той стороной. Отказ здесь один: потока узла нет — значит и обмениваться нечем.
+    pub fn sync(&self, card: &CardId) -> Result<(), String> {
+        self.cmd.send(Cmd::Sync { card: card.clone() }).map_err(|_| NO_NODE.to_string())
     }
 
     /// Снять живой поток отозванной стороны. Молча: запись об отзыве уже
@@ -353,6 +363,16 @@ async fn serve(
         match cmd {
             Cmd::Dial { card, name, code, told } => {
                 start_call(&node, &channels, &kit, &tx, &live, &serves, &mut calls, Dialling { id: card, name }, code, told)
+            }
+            Cmd::Sync { card } => {
+                let (kit, tx, channels, live) = (kit.clone(), tx.clone(), channels.clone(), live.clone());
+                tokio::spawn(async move {
+                    let name = card.to_string();
+                    match sync_folder(&kit, &tx, &channels, &live, &card).await {
+                        Ok(done) => say(&tx, common::Event::Ok(crate::folder::exchange::said(&done))),
+                        Err(why) => say(&tx, common::Event::Fail(format!("Папка не обменялась ({name}): {why}"))),
+                    }
+                });
             }
             Cmd::Calls { card, kind, stream, done } => {
                 let (kit, tx, channels) = (kit.clone(), tx.clone(), channels.clone());
@@ -941,6 +961,7 @@ async fn one_round(
                 id: live.remember(channel.peer(), Some(card.id.clone()), None, if write { Ceiling::Full } else { Ceiling::ReadOnly }),
                 _answering: Falls(tokio::spawn(answer_calls(
                     channel.clone(),
+                    channels.clone(),
                     tx.clone(),
                     live.clone(),
                     serves.clone(),
@@ -1005,6 +1026,7 @@ impl Drop for Watch<'_> {
 /// круг — задачу снимают, и незавершённый `answer` уходит с ней.
 async fn answer_calls(
     channel: channel::Channel,
+    channels: Channels,
     tx: UnboundedSender<Out>,
     live: Live,
     serves: crate::session::Serving,
@@ -1017,7 +1039,7 @@ async fn answer_calls(
     let mut streams = tokio::task::JoinSet::new();
     while let Ok(mut control) = channel.answer().await {
         while streams.try_join_next().is_some() {}
-        let (tx, live, serves, kit) = (tx.clone(), live.clone(), serves.clone(), kit.clone());
+        let (tx, live, serves, kit, channels) = (tx.clone(), live.clone(), serves.clone(), kit.clone(), channels.clone());
         streams.spawn(async move {
             let first = {
                 let (send, recv) = control.halves();
@@ -1033,6 +1055,17 @@ async fn answer_calls(
             match first {
                 crate::wire::Msg::McpOpen { base_id, kind } => {
                     serve_calls(&tx, &live, &serves, &kit, control, peer, &base_id, kind).await;
+                }
+                // **Законных начал у потока стало четыре,** и два новых — про
+                // обмен папкой: опись начинает беседу, просьба открывает
+                // перевозку одного файла (`wire::Msg`, там и довод, почему
+                // труба меняется, а механизм нет).
+                crate::wire::Msg::FolderListing { card, entries, last, developer } => {
+                    let opened = crate::folder::exchange::Opened::Answered { card, entries, last, developer };
+                    serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
+                }
+                crate::wire::Msg::FolderWant { card } => {
+                    serve_blob(&kit, &tx, &live, control, peer, &card).await;
                 }
                 other => {
                     let no = crate::wire::Refuse::new(crate::wire::code::UNKNOWN_MESSAGE, enroll::out_of_turn("mcp_open", &other));
@@ -1056,11 +1089,15 @@ async fn answer_calls(
 /// живёт в одном месте.
 async fn accepting(node: Node, channels: Channels, kit: Kit, tx: UnboundedSender<Out>, live: Live, serves: crate::session::Serving) {
     let noted = tx.clone();
+    // Своя копия для разговоров: `accept_all` держит набор по ссылке, а
+    // разговору он нужен ВНУТРЬ (обмен папкой открывает по нему потоки за
+    // файлами), и одно значение в двух руках заёмщик не отдаст.
+    let theirs = channels.clone();
     channel::accept_all(
         &node,
         &channels,
         move |why| say(&noted, common::Event::Warn(why)),
-        move |control, peer| answering(kit.clone(), tx.clone(), live.clone(), serves.clone(), control, peer),
+        move |control, peer| answering(kit.clone(), tx.clone(), live.clone(), serves.clone(), theirs.clone(), control, peer),
     )
     .await;
 }
@@ -1182,6 +1219,135 @@ async fn serve_calls(
     drop(task);
     drop(hold);
     say(tx, common::Event::Say(format!("«{}»: вызовы закончились", admitted.card.name)));
+}
+
+/// **Обмен папкой со стороны нажавшего кнопку.** Собрать всё, что обмену нужно знать про эту сторону, открыть поток и вести беседу.
+///
+/// **Допуск здесь СВОЙ, и он уже, чем у вызовов.** Поток вызовов требует четырёх вещей (`Admission`), и третья из них — включённый
+/// доступ к 1С. Обмену папкой он не нужен и требовать его было бы неправдой: папка — не база, и бухгалтеру, чтобы получить
+/// документы, незачем впускать агентов в свою 1С. Спека оставила этот вопрос исполнителю («Работает ли обмен при выключенном
+/// обслуживании»), и ответ такой: обмену довольно ЖИВОГО управляющего потока этой карточки к этому ключу (`Live::admits`) — то есть
+/// того же самого разрешения, которым живут вызовы, минус сеанс 1С. Оттуда же приезжает потолок ТОЙ машины, из того же кадра
+/// `hello`, что и допуск.
+///
+/// Папка берётся из карточки и читается ЗДЕСЬ И СЕЙЧАС, а не снимком: человек правит поле в окне, и обмен обязан идти по тому, что
+/// в файле сейчас.
+async fn sync_folder(
+    kit: &Kit,
+    tx: &UnboundedSender<Out>,
+    channels: &Channels,
+    live: &Live,
+    card: &CardId,
+) -> Result<crate::folder::exchange::Done, String> {
+    let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
+    let conn = cfg.connections.iter().find(|c| c.id() == *card).ok_or(crate::folder::exchange::NO_CARD)?;
+    let root = crate::folder::exchange::folder_of(conn)?;
+    let partners = Partners::open(kit.state()).map_err(|e| e.to_string())?;
+    let book = Book::open(kit.state()).map_err(|e| e.to_string())?;
+    let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| w.to_string())?;
+    let channel = channels.of(route.key).ok_or(crate::folder::exchange::NOT_HELD)?;
+    let theirs = live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
+    let store = crate::folder::store::for_card(kit, card).await.map_err(|e| format!("{e:#}"))?;
+    let side = crate::folder::exchange::Side {
+        root,
+        card: card.clone(),
+        on_wire: route.base,
+        peer: route.key.to_string(),
+        developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
+        flow: crate::folder::exchange::flow(cfg.may_write(conn), theirs),
+    };
+    let mut control = channel.call().await?;
+    let out = crate::folder::exchange::talk(&side, kit, &store, &channel, &mut control, crate::folder::exchange::Opened::Asked, |line| {
+        say(tx, common::Event::Say(line))
+    })
+    .await;
+    control.end(None).await;
+    out
+}
+
+/// **Обмен папкой со стороны, которой прислали опись.** Зеркало `sync_folder`: те же правила, тот же допуск, другой признак
+/// `Opened`.
+async fn serve_folder(
+    kit: &Kit,
+    tx: &UnboundedSender<Out>,
+    channels: &Channels,
+    live: &Live,
+    mut control: crate::channel::Control,
+    peer: EndpointId,
+    opened: crate::folder::exchange::Opened,
+) {
+    let settled = async {
+        // Карточка приехала тем же кадром, что и опись, и лежит в нём же: разнести
+        // их по разным параметрам значит разрешить сборку, где карточка от одного
+        // кадра, а опись от другого.
+        let base_id = opened.card().cloned().ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
+        let base_id = &base_id;
+        let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
+        let conn =
+            cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
+        let card = conn.id();
+        let theirs = live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        let channel = channels.of(peer).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        let root = crate::folder::exchange::folder_of(conn)?;
+        let store = crate::folder::store::for_card(kit, &card).await.map_err(|e| format!("{e:#}"))?;
+        let side = crate::folder::exchange::Side {
+            root,
+            card: card.clone(),
+            on_wire: base_id.clone(),
+            peer: peer.to_string(),
+            developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
+            flow: crate::folder::exchange::flow(cfg.may_write(conn), theirs),
+        };
+        crate::folder::exchange::talk(&side, kit, &store, &channel, &mut control, opened, |line| say(tx, common::Event::Say(line))).await
+    }
+    .await;
+    match settled {
+        Ok(done) => say(tx, common::Event::Ok(crate::folder::exchange::said(&done))),
+        Err(why) => {
+            // Отказ уезжает ТОЙ стороне: она нажимала кнопку и ждёт ответа, а
+            // молчание она прочитала бы как обрыв.
+            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, why.clone());
+            let _ = crate::wire::Frame::write(control.says(), &crate::wire::Msg::FolderNo(no)).await;
+            say(tx, common::Event::Fail(format!("Папка не обменялась: {why}")));
+        }
+    }
+    control.end(None).await;
+}
+
+/// **Отдать один файл по просьбе той стороны.** Допуск — тот же живой поток названной карточки; хранилище — ЕЁ хранилище, и чужого
+/// в нём нет по построению (`folder::store::for_card`).
+async fn serve_blob(
+    kit: &Kit,
+    tx: &UnboundedSender<Out>,
+    live: &Live,
+    control: crate::channel::Control,
+    peer: EndpointId,
+    base_id: &crate::wire::CardRef,
+) {
+    let card = match crate::cfg::Cfg::load_unchecked(kit)
+        .map(|cfg| cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()))
+    {
+        Ok(Some(card)) => card,
+        _ => {
+            control.end(Some(crate::wire::Refuse::new(crate::wire::code::NO_BASE, NO_SUCH_BASE))).await;
+            return;
+        }
+    };
+    if live.admits(peer, &card).is_none() {
+        control.end(Some(crate::wire::Refuse::new(crate::wire::code::NOT_ALLOWED, NOT_HELD))).await;
+        return;
+    }
+    let store = match crate::folder::store::for_card(kit, &card).await {
+        Ok(s) => s,
+        Err(e) => {
+            say(tx, common::Event::Warn(format!("Файл не отдан: {e:#}")));
+            control.end(None).await;
+            return;
+        }
+    };
+    if let Err(why) = crate::folder::exchange::give_one(&store, control).await {
+        say(tx, common::Event::Warn(format!("Файл не отдан: {why}")));
+    }
 }
 
 /// Допуск потока вызовов: один вопрос, один ответ, четыре отказа.
@@ -1334,11 +1500,13 @@ const MCP_OFF_HERE: &str = "Доступ к 1С на том компьютере
 /// причины, и это единственное, что в `bye` ещё не доехало: прощание при
 /// закрытии окна (`channel::WINDOW_CLOSED`) уходит залпом с «Выхода»
 /// (`Cmd::ByeAll`).
+#[allow(clippy::too_many_arguments)]
 async fn answering(
     kit: Kit,
     tx: UnboundedSender<Out>,
     live: Live,
     serves: crate::session::Serving,
+    channels: Channels,
     mut control: crate::channel::Control,
     peer: EndpointId,
 ) {
@@ -1382,6 +1550,21 @@ async fn answering(
     if let crate::wire::Msg::McpOpen { base_id, kind } = first {
         serve_calls(&tx, &live, &serves, &kit, control, peer, &base_id, kind).await;
         return;
+    }
+    // Обмен папкой — такие же законные начала потока, как `McpOpen`: опись
+    // начинает беседу, просьба открывает перевозку одного файла.
+    match first {
+        crate::wire::Msg::FolderListing { ref card, ref entries, last, developer } => {
+            let opened = crate::folder::exchange::Opened::Answered { card: card.clone(), entries: entries.clone(), last, developer };
+            serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
+            return;
+        }
+        crate::wire::Msg::FolderWant { ref card } => {
+            let card = card.clone();
+            serve_blob(&kit, &tx, &live, control, peer, &card).await;
+            return;
+        }
+        _ => {}
     }
     let out = {
         let (send, recv) = control.halves();

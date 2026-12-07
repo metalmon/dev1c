@@ -86,6 +86,59 @@ pub fn tally(acts: &[Act], flow: Flow) -> Done {
     d
 }
 
+/// Карточки с таким ключом в настройках больше нет — обмениваться нечем и не с кем.
+pub const NO_CARD: &str = "Этого соединения в настройках больше нет — обмениваться нечем.";
+
+/// Живого подключения нет. Слова те же, что у потока вызовов (`peer::NOT_HELD`): случай для человека один и тот же — связь не
+/// держится, — и читать он обязан одно и то же, какой бы рукой ни попросил.
+pub const NOT_HELD: &str = "Подключение к этому соединению не держится.\nПодключитесь заново: без живой связи папки не обменять.";
+
+/// Папка этого соединения — или отказ СЛОВАМИ, называющий, что заполнить.
+///
+/// **Запертой кнопки не бывает** (закон окна 7): кнопка «Синхронизировать папку» нажимается всегда, а вот ответить она обязана тем,
+/// что человеку делать. Поле зовётся по профилю (`folder::label`), и отказ зовёт его так же — третьего имени у папки нет.
+pub fn folder_of(conn: &crate::cfg::Connection) -> Result<PathBuf, String> {
+    let label = super::label(super::developer(conn.toolset().unwrap_or("business")));
+    let path = conn.project.trim();
+    if path.is_empty() {
+        return Err(format!("В карточке не заполнена {label} — обмениваться нечем.\nУкажите папку в карточке соединения."));
+    }
+    let root = PathBuf::from(path);
+    if !root.is_dir() {
+        return Err(format!("{} «{path}» не найдена на этом компьютере.\nПроверьте путь в карточке соединения.", first_big(label)));
+    }
+    Ok(root)
+}
+
+/// Слово с большой буквы — когда оно стоит первым в строке. Своё, а не `label_big`: то про ПОДПИСЬ ПОЛЯ, а это про начало
+/// предложения, и склеивать их значило бы сделать подпись поля заложницей пунктуации.
+fn first_big(s: &str) -> String {
+    let mut ch = s.chars();
+    match ch.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + ch.as_str(),
+        None => String::new(),
+    }
+}
+
+/// **Итог обмена словами человека и числами человека.** Одна строка в журнал, и в ней только то, что он сам считает: сколько
+/// забрано, сколько отдано, сколько разошлось, сколько не поехало.
+///
+/// Односторонность называется прямо: иначе человек увидел бы ноль отданных и решил, что программа сломалась.
+pub fn said(d: &Done) -> String {
+    let mut out = format!("Папка обменялась: забрано {}, отдано {}", d.taken, d.given);
+    if d.conflicts > 0 {
+        out.push_str(&format!(", разошлось {} (ваши файлы — в папке «{ASIDE}»)", d.conflicts));
+    }
+    if d.skipped > 0 {
+        out.push_str(&format!(", не поехало {}", d.skipped));
+    }
+    out.push('.');
+    if d.one_way {
+        out.push_str("\nОбмен шёл в одну сторону: на одном из компьютеров разрешено только чтение.");
+    }
+    out
+}
+
 /// **Место внутри папки — или отказ.** Единственная дорога от пути из ЧУЖОЙ описи к пути на диске: ею ходят и приём файла, и
 /// укладка проигравшего, и удаление.
 ///
@@ -103,6 +156,15 @@ fn inside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
     let (real_root, real_parent) = (root.canonicalize()?, parent.canonicalize()?);
     if !real_parent.starts_with(&real_root) {
         anyhow::bail!("путь «{rel}» ведёт за пределы папки обмена — скорее всего, внутри папки есть ссылка наружу");
+    }
+    // Последнее звено — отдельно, и это вторая находка той же проверки
+    // безопасности: каталог может быть свой, а САМ ФАЙЛ быть ссылкой. Тогда
+    // запись пошла бы через неё в чужую цель. Спрашиваем тип у самой записи
+    // (`symlink_metadata` по ссылке не идёт); нет файла — нет и ссылки.
+    if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("«{rel}» на этом компьютере — ссылка, а не файл; обмен через ссылки не пишет");
+        }
     }
     Ok(dest)
 }
@@ -202,14 +264,26 @@ pub struct Side {
 pub enum Opened {
     /// Я нажал кнопку: поток открыл я, говорю первым.
     Asked,
-    /// Нажали там: первая часть описи уже прочитана тем, кто разбирал первый кадр потока.
-    Answered { entries: Vec<super::Entry>, last: bool, developer: bool },
+    /// Нажали там: первый кадр потока уже прочитан тем, кто его разбирал, — и это ВЕСЬ он, включая карточку, о папке которой речь.
+    ///
+    /// Карточка лежит здесь, а не отдельным параметром, по той же причине, по которой тут лежит и часть описи: это содержимое
+    /// ОДНОГО прочитанного кадра. Разнести его по разным параметрам значит разрешить сборку, в которой карточка от одного кадра, а
+    /// опись от другого.
+    Answered { card: crate::wire::CardRef, entries: Vec<super::Entry>, last: bool, developer: bool },
 }
 
 impl Opened {
     /// Я ли нажал кнопку — им решается встречная правка (`plan::decide`).
     fn i_asked(&self) -> bool {
         matches!(self, Opened::Asked)
+    }
+
+    /// Карточка, о папке которой речь, — если её назвал пришедший кадр. У нажавшего кнопку карточка своя, из настроек.
+    pub fn card(&self) -> Option<&crate::wire::CardRef> {
+        match self {
+            Opened::Asked => None,
+            Opened::Answered { card, .. } => Some(card),
+        }
     }
 }
 
@@ -254,7 +328,7 @@ pub async fn talk(
             send_listing(control, &side.on_wire, &mine, side.developer).await?;
             (theirs, their_dev) = read_listing(control, None).await?;
         }
-        Opened::Answered { entries, last, developer } => {
+        Opened::Answered { entries, last, developer, .. } => {
             (theirs, their_dev) = read_listing(control, Some((entries, last, developer))).await?;
             send_listing(control, &side.on_wire, &mine, side.developer).await?;
         }
@@ -608,6 +682,14 @@ mod tests {
         let no = inside(&root, "наружу/чужое.txt").expect_err("через ссылку писать нельзя");
         assert!(no.to_string().contains("за пределы папки"), "отказ обязан сказать, что случилось: {no}");
 
+        // И последнее звено тоже: каталог свой, а сам файл — ссылка.
+        let as_file = root.join("счёт.pdf");
+        if crate::folder::tests::try_link(&as_file, &outside) && as_file.exists() {
+            let no = inside(&root, "счёт.pdf").expect_err("файл-ссылка — тоже ссылка");
+            assert!(no.to_string().contains("ссылка"), "отказ обязан назвать ссылку: {no}");
+            std::fs::remove_dir(&as_file).ok();
+        }
+
         std::fs::remove_dir(&link).ok();
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&outside).ok();
@@ -699,9 +781,15 @@ mod tests {
                         let (side, kit, store, ch) = (side_b.clone(), kb2.clone(), sb.clone(), channel.clone());
                         let said = said.take().expect("опись приезжает один раз");
                         talking.spawn(async move {
-                            let out = talk(&side, &kit, &store, &ch, &mut control, Opened::Answered { entries, last, developer }, |s| {
-                                eprintln!("[та сторона] {s}")
-                            })
+                            let out = talk(
+                                &side,
+                                &kit,
+                                &store,
+                                &ch,
+                                &mut control,
+                                Opened::Answered { card: "a1".into(), entries, last, developer },
+                                |s| eprintln!("[та сторона] {s}"),
+                            )
                             .await;
                             let _ = said.send(out);
                         });
@@ -781,6 +869,53 @@ mod tests {
             .find_map(|s| if s.is_ipv4() { Some(s.port()) } else { None })
             .expect("узел обязан был занять порт IPv4");
         iroh::EndpointAddr::new(node.id()).with_ip_addr(std::net::SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), port))
+    }
+
+    /// **Папки нет — отказ словами, и в них сказано, что заполнить** (случай 3 списка ревью, шаг 3 задачи 7 плана).
+    ///
+    /// Запертой кнопки не бывает (закон окна 7): нажать «Синхронизировать папку» можно всегда, а ответ обязан назвать поле — и
+    /// назвать его тем же словом, каким оно подписано в карточке.
+    #[test]
+    fn a_missing_folder_is_refused_with_words_that_name_the_field() {
+        let mut conn = crate::cfg::Connection::default();
+
+        conn.project = String::new();
+        let no = folder_of(&conn).expect_err("пустое поле — отказ");
+        assert!(no.contains("папка документов"), "поле названо тем же словом, что в карточке: {no}");
+        assert!(no.contains("карточке"), "и сказано, где его заполнить: {no}");
+
+        conn.project = "E:\\такого-каталога-нет-и-не-будет".to_string();
+        let no = folder_of(&conn).expect_err("каталога нет — отказ");
+        assert!(no.contains("не найдена") && no.contains("такого-каталога-нет"), "названы и беда, и путь: {no}");
+
+        // У разработчика то же поле зовётся иначе, и отказ зовёт его так же.
+        conn.profile = "developer".to_string();
+        conn.project = String::new();
+        let no = folder_of(&conn).expect_err("пустое поле — отказ");
+        assert!(no.contains("папка исходников"), "разработчику — его слово: {no}");
+
+        // А настоящий каталог принимается без разговоров.
+        let real = tmp();
+        conn.project = real.display().to_string();
+        assert_eq!(folder_of(&conn).unwrap(), real);
+        std::fs::remove_dir_all(&real).ok();
+    }
+
+    /// **Итог — числами человека, и подпапка проигравших названа** (шаг 3 задачи 8 плана).
+    #[test]
+    fn the_tally_speaks_in_numbers_a_person_counts() {
+        let d = Done { taken: 3, given: 2, conflicts: 1, skipped: 4, one_way: false };
+        let line = said(&d);
+        for part in ["забрано 3", "отдано 2", "разошлось 1", ASIDE, "не поехало 4"] {
+            assert!(line.contains(part), "в итоге обязано быть «{part}»: {line}");
+        }
+        assert!(!line.contains("одну сторону"), "двусторонний обмен об односторонности не говорит: {line}");
+
+        let quiet = said(&Done::default());
+        assert_eq!(quiet, "Папка обменялась: забрано 0, отдано 0.", "нечего было везти — и строка короткая");
+
+        let one = said(&Done { one_way: true, ..Done::default() });
+        assert!(one.contains("в одну сторону") && one.contains("только чтение"), "односторонность называется прямо: {one}");
     }
 
     /// **Разные профили: спрашиваем словами и помним ответ.** Первый обмен не везёт, а объясняет, что сейчас поедет.

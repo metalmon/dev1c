@@ -9,7 +9,6 @@
 use super::plan::{Act, Why};
 use super::Listing;
 use crate::cfg::CardId;
-use crate::wire::Ceiling;
 use common::kit::Kit;
 use std::path::{Path, PathBuf};
 
@@ -22,15 +21,26 @@ use std::path::{Path, PathBuf};
 pub const ASIDE: &str = "Разошлось";
 
 /// Итог обмена — числами, которые человек прочитает в журнале.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Done {
     pub taken: u32,
     pub given: u32,
     pub conflicts: u32,
     pub skipped: u32,
-    /// Обмен шёл в одну сторону: одна из машин разрешает только чтение. Из этого признака окно складывает слова — молчаливого «не
-    /// доехало» не бывает.
-    pub one_way: bool,
+    /// Было ли РАЗРЕШЕНО отдавать и забирать — из этих двух складываются слова итога (`said`), и молчаливого «не доехало» не бывает.
+    ///
+    /// **Два признака, а не один «в одну сторону»: живой прогон 7.12 показал, что один врёт.** Когда закрыты ОБА направления, «обмен
+    /// шёл в одну сторону» — неправда: он не шёл ни в одну, и человеку надо сказать именно это. А когда закрыто одно, человек вправе
+    /// узнать КАКОЕ — чинить-то ему на одном из двух компьютеров.
+    pub give: bool,
+    pub take: bool,
+}
+
+impl Default for Done {
+    /// Умолчание — «оба направления открыты»: пустой итог не наговаривает на разрешения, которых никто не снимал.
+    fn default() -> Self {
+        Done { taken: 0, given: 0, conflicts: 0, skipped: 0, give: true, take: true }
+    }
 }
 
 /// Кому этот обмен вправе класть файлы.
@@ -40,7 +50,9 @@ pub struct Done {
 ///
 /// * `take` — та сторона кладёт файлы НА ЭТУ машину. Разрешает это ЭТА машина своим потолком и словом своей карточки
 ///   (`Cfg::may_write`): «только чтение» значит, что та сторона может смотреть, но не класть — ни в базу, ни в папку.
-/// * `give` — мы кладём файлы НА ТУ машину. Разрешает это ТА машина, и её слово приезжает на проводе (`Ceiling` в `hello`).
+/// * `give` — мы кладём файлы НА ТУ машину. Разрешает это ТА машина, и её слово приезжает в её же описи
+///   (`wire::Msg::FolderListing`, поле `may_take`). Потолок из `hello` сюда НЕ годится: в учёте разговоров он лежит сложенным с
+///   нашими мерами (так его просит мост), и машина «только чтение» из-за него не могла отдать свой файл — живой прогон 7.12.
 ///
 /// Хозяин у каждого направления ровно один: спрашивать своё разрешение на то, что делается на чужом диске, — это запрещать человеку
 /// у себя то, что он разрешил у себя же.
@@ -48,11 +60,6 @@ pub struct Done {
 pub struct Flow {
     pub give: bool,
     pub take: bool,
-}
-
-/// Сложить два разрешения. `mine` — `Cfg::may_write(карточка)`, `theirs` — потолок той машины с провода.
-pub fn flow(mine: bool, theirs: Ceiling) -> Flow {
-    Flow { give: theirs.allows(), take: mine }
 }
 
 /// Отсеять то, на что нет разрешения, — НАЗВАВ причину.
@@ -71,7 +78,7 @@ pub fn gated(acts: Vec<Act>, flow: Flow) -> Vec<Act> {
 
 /// Числа итога по решению. Считается ПО ТОМУ ЖЕ списку, который исполняется, — иначе журнал говорил бы о другом обмене.
 pub fn tally(acts: &[Act], flow: Flow) -> Done {
-    let mut d = Done { one_way: !flow.give || !flow.take, ..Done::default() };
+    let mut d = Done { give: flow.give, take: flow.take, ..Done::default() };
     for a in acts {
         match a {
             Act::Receive(_) => d.taken += 1,
@@ -142,8 +149,13 @@ pub fn said(d: &Done) -> String {
         out.push_str(&format!(", не поехало {}", d.skipped));
     }
     out.push('.');
-    if d.one_way {
-        out.push_str("\nОбмен шёл в одну сторону: на одном из компьютеров разрешено только чтение.");
+    match (d.give, d.take) {
+        (true, true) => {}
+        // Закрыты оба — обмен не шёл НИ В ОДНУ сторону, и «в одну» тут было бы
+        // неправдой (живой прогон 7.12 этой неправдой и кончился).
+        (false, false) => out.push_str("\nОбмен не шёл ни в одну сторону: запись запрещена на обоих компьютерах."),
+        (false, true) => out.push_str("\nОбмен шёл в одну сторону: на том компьютере разрешено только чтение, туда ничего не поехало."),
+        (true, false) => out.push_str("\nОбмен шёл в одну сторону: на этом компьютере разрешено только чтение, сюда ничего не поехало."),
     }
     out
 }
@@ -362,8 +374,10 @@ pub struct Side {
     pub peer: String,
     /// Профиль этой папки: `folder::developer(toolset)`.
     pub developer: bool,
-    /// Кому этот обмен вправе класть файлы (`flow`).
-    pub flow: Flow,
+    /// **Готовы ли МЫ принимать файлы** — наше `Cfg::may_write(карточка)`, то есть потолок этой машины, сложенный со словом этой
+    /// карточки. Это ровно наша половина разрешения; чужую половину («можно ли нам класть туда») говорит сама та сторона в своей
+    /// описи (`wire::Msg::FolderListing`, поле `may_take`), и складывать их не надо: у каждого направления один хозяин.
+    pub take: bool,
 }
 
 /// Как открылся этот разговор — и одним значением, а не двумя параметрами.
@@ -378,7 +392,7 @@ pub enum Opened {
     /// Карточка лежит здесь, а не отдельным параметром, по той же причине, по которой тут лежит и часть описи: это содержимое
     /// ОДНОГО прочитанного кадра. Разнести его по разным параметрам значит разрешить сборку, в которой карточка от одного кадра, а
     /// опись от другого.
-    Answered { card: crate::wire::CardRef, entries: Vec<super::Entry>, last: bool, developer: bool },
+    Answered { card: crate::wire::CardRef, entries: Vec<super::Entry>, last: bool, developer: bool, may_take: bool },
 }
 
 impl Opened {
@@ -438,16 +452,23 @@ pub async fn talk(
     // потока), и приезжает она сюда параметром.
     let theirs;
     let their_dev;
+    let their_take;
     match opened {
         Opened::Asked => {
-            send_listing(control, &side.on_wire, &mine, side.developer).await?;
-            (theirs, their_dev) = read_listing(control, None).await?;
+            send_listing(control, &side.on_wire, &mine, side).await?;
+            (theirs, their_dev, their_take) = read_listing(control, None).await?;
         }
-        Opened::Answered { entries, last, developer, .. } => {
-            (theirs, their_dev) = read_listing(control, Some((entries, last, developer))).await?;
-            send_listing(control, &side.on_wire, &mine, side.developer).await?;
+        Opened::Answered { entries, last, developer, may_take, .. } => {
+            (theirs, their_dev, their_take) = read_listing(control, Some((entries, last, developer, may_take))).await?;
+            send_listing(control, &side.on_wire, &mine, side).await?;
         }
     }
+    // **Разрешение складывается ЗДЕСЬ, из двух слов двух хозяев.** Наше — можно
+    // ли ИМ класть к нам; их — можно ли НАМ класть туда. Ни одно из них не
+    // выводится из другого и ни одно не складывается с чужим: живой прогон
+    // 7.12 показал цену ошибки — машина «только чтение» не могла отдать свой
+    // файл, потому что потолок брался из учёта разговоров, где он уже сложен.
+    let flow = Flow { give: their_take, take: side.take };
 
     // Разные профили — не везём и объясняем словами. Той стороне едет тот же
     // вопрос целиком: в нём нет ничего про наш диск, только два слова профиля.
@@ -459,14 +480,14 @@ pub async fn talk(
     }
 
     let snap = super::snapshot::load(kit, &side.card, &side.peer);
-    let acts = gated(super::plan::decide(&mine, &theirs, &snap, i_asked), side.flow);
+    let acts = gated(super::plan::decide(&mine, &theirs, &snap, i_asked), flow);
     if let Some(no) = too_much_deleting(&acts, &theirs, &snap) {
         let refuse = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, NOT_READY_THERE);
         let (send, _) = control.halves();
         let _ = crate::wire::Frame::write(send, &crate::wire::Msg::FolderNo(refuse)).await;
         return Err(no);
     }
-    let mut done = tally(&acts, side.flow);
+    let mut done = tally(&acts, flow);
     // Непрочитанное — тоже «не поехало»: в итоге оно обязано быть числом, а не
     // только строками выше.
     done.skipped += mine.unread.len() as u32;
@@ -632,19 +653,20 @@ fn settled(mine: &Listing, landed: &[&super::Entry], gone: &[&str], snap: &super
 }
 
 /// Отправить опись частями. Предел части — `wire::FOLDER_CHUNK`, и он про предел кадра (там же замер).
-async fn send_listing(
-    control: &mut crate::channel::Control,
-    card: &crate::wire::CardRef,
-    l: &Listing,
-    developer: bool,
-) -> Result<(), String> {
+async fn send_listing(control: &mut crate::channel::Control, card: &crate::wire::CardRef, l: &Listing, side: &Side) -> Result<(), String> {
     let (send, _) = control.halves();
     let mut left = l.files.as_slice();
     loop {
         let n = left.len().min(crate::wire::FOLDER_CHUNK);
         let (now, rest) = left.split_at(n);
         let last = rest.is_empty();
-        let msg = crate::wire::Msg::FolderListing { card: card.clone(), entries: now.to_vec(), last, developer };
+        let msg = crate::wire::Msg::FolderListing {
+            card: card.clone(),
+            entries: now.to_vec(),
+            last,
+            developer: side.developer,
+            may_take: side.take,
+        };
         crate::wire::Frame::write(send, &msg).await.map_err(|e| e.to_string())?;
         if last {
             return Ok(());
@@ -656,20 +678,24 @@ async fn send_listing(
 /// Прочитать опись той стороны целиком. `first` — часть, прочитанная до нас тем, кто разбирал первый кадр потока.
 async fn read_listing(
     control: &mut crate::channel::Control,
-    first: Option<(Vec<super::Entry>, bool, bool)>,
-) -> Result<(Listing, bool), String> {
+    first: Option<(Vec<super::Entry>, bool, bool, bool)>,
+) -> Result<(Listing, bool, bool), String> {
     let mut files = Vec::new();
     let mut developer = false;
+    // Пока их опись не прочитана, считаем, что класть туда НЕЛЬЗЯ: незнание —
+    // не разрешение (то же правило, что у снимка и у признака обслуживания).
+    let mut may_take = false;
     let mut done = false;
-    if let Some((entries, last, dev)) = first {
+    if let Some((entries, last, dev, take)) = first {
         files.extend(entries);
         developer = dev;
+        may_take = take;
         done = last;
     }
     while !done {
         let (send, recv) = control.halves();
         match crate::enroll::first_frame(send, recv).await? {
-            crate::wire::Msg::FolderListing { entries, last, developer: dev, .. } => {
+            crate::wire::Msg::FolderListing { entries, last, developer: dev, may_take: take, .. } => {
                 if files.len() + entries.len() > crate::wire::FOLDER_LIMIT {
                     return Err(format!(
                         "В папке на том компьютере больше {} файлов — столько обмен за раз не берёт.\nРазделите папку или обменяйте её \
@@ -679,6 +705,7 @@ async fn read_listing(
                 }
                 files.extend(entries);
                 developer = dev;
+                may_take = take;
                 done = last;
             }
             crate::wire::Msg::FolderNo(no) => return Err(no.text.to_string()),
@@ -688,7 +715,7 @@ async fn read_listing(
     files.sort_by(|a, b| a.path.cmp(&b.path));
     // Нечитаемое у ТОЙ стороны называет её журнал, а не наш: про свой диск
     // каждая сторона говорит сама.
-    Ok((Listing { files, links: vec![], unread: vec![] }, developer))
+    Ok((Listing { files, links: vec![], unread: vec![] }, developer, may_take))
 }
 
 /// Притянуть один файл: свой поток, наш кадр просьбы, дальше перевозка блоба.
@@ -754,8 +781,7 @@ mod tests {
     /// называет причину и попадает в число «не повезли».
     #[test]
     fn a_read_only_side_makes_the_exchange_one_way() {
-        let f = flow(true, Ceiling::ReadOnly);
-        assert_eq!(f, Flow { give: false, take: true });
+        let f = Flow { give: false, take: true };
 
         let acts = vec![
             Act::Send("моё.txt".into()),
@@ -774,15 +800,14 @@ mod tests {
             ]
         );
         let d = tally(&out, f);
-        assert!(d.one_way, "односторонность обязана доехать до окна признаком, а не догадкой");
+        assert_eq!((d.give, d.take), (false, true), "односторонность доезжает до окна двумя признаками, а не догадкой");
         assert_eq!((d.taken, d.given, d.skipped), (1, 0, 2));
     }
 
     /// И наоборот: только чтение на ЭТОЙ машине не пускает чужие файлы к нам, но отдавать своё не мешает.
     #[test]
     fn our_own_read_only_stops_what_comes_to_us() {
-        let f = flow(false, Ceiling::Full);
-        assert_eq!(f, Flow { give: true, take: false });
+        let f = Flow { give: true, take: false };
         let out = gated(vec![Act::Receive("их.txt".into()), Act::Send("моё.txt".into()), Act::Delete("ушло.txt".into())], f);
         assert_eq!(
             out,
@@ -793,12 +818,12 @@ mod tests {
     /// Обе стороны разрешают — обмен двусторонний, и признака односторонности нет.
     #[test]
     fn two_writing_sides_exchange_both_ways() {
-        let f = flow(true, Ceiling::Full);
-        assert_eq!(f, Flow { give: true, take: true });
+        let f = Flow { give: true, take: true };
         let acts = vec![Act::Send("моё.txt".into()), Act::Receive("их.txt".into())];
         let out = gated(acts.clone(), f);
         assert_eq!(out, acts, "ни одно действие не тронуто");
-        assert!(!tally(&out, f).one_way);
+        let d = tally(&out, f);
+        assert_eq!((d.give, d.take), (true, true), "оба направления открыты");
     }
 
     /// **Проигравший ложится рядом под своим настоящим именем и расширением.** Это требование владельца: бизнес-пользователь обязан
@@ -940,22 +965,10 @@ mod tests {
         let sb = reg_b.of(&kb, &card_b).await.unwrap();
         let (cha, chb) = (Channels::default(), Channels::default());
 
-        let side_a = Side {
-            root: ra.clone(),
-            card: card_a.clone(),
-            on_wire: "b1".into(),
-            peer: b.id().to_string(),
-            developer: false,
-            flow: Flow { give: true, take: true },
-        };
-        let side_b = Side {
-            root: rb.clone(),
-            card: card_b.clone(),
-            on_wire: "a1".into(),
-            peer: a.id().to_string(),
-            developer: false,
-            flow: Flow { give: true, take: true },
-        };
+        let side_a =
+            Side { root: ra.clone(), card: card_a.clone(), on_wire: "b1".into(), peer: b.id().to_string(), developer: false, take: true };
+        let side_b =
+            Side { root: rb.clone(), card: card_b.clone(), on_wire: "a1".into(), peer: a.id().to_string(), developer: false, take: true };
 
         // Принимающая сторона: держит канал и обслуживает потоки — ровно как
         // `peer::answer_calls` и `peer::answering` в работе.
@@ -983,7 +996,7 @@ mod tests {
                     }
                 };
                 match first {
-                    crate::wire::Msg::FolderListing { entries, last, developer, .. } => {
+                    crate::wire::Msg::FolderListing { entries, last, developer, may_take, .. } => {
                         let (side, kit, store, ch) = (side_b.clone(), kb2.clone(), sb.clone(), channel.clone());
                         let said = said.clone();
                         talking.spawn(async move {
@@ -993,7 +1006,7 @@ mod tests {
                                 &store,
                                 &ch,
                                 &mut control,
-                                Opened::Answered { card: "a1".into(), entries, last, developer },
+                                Opened::Answered { card: "a1".into(), entries, last, developer, may_take },
                                 |s| eprintln!("[та сторона] {s}"),
                             )
                             .await;
@@ -1153,7 +1166,7 @@ mod tests {
     /// **Итог — числами человека, и подпапка проигравших названа** (шаг 3 задачи 8 плана).
     #[test]
     fn the_tally_speaks_in_numbers_a_person_counts() {
-        let d = Done { taken: 3, given: 2, conflicts: 1, skipped: 4, one_way: false };
+        let d = Done { taken: 3, given: 2, conflicts: 1, skipped: 4, give: true, take: true };
         let line = said(&d);
         for part in ["забрано 3", "отдано 2", "разошлось 1", ASIDE, "не поехало 4"] {
             assert!(line.contains(part), "в итоге обязано быть «{part}»: {line}");
@@ -1163,8 +1176,15 @@ mod tests {
         let quiet = said(&Done::default());
         assert_eq!(quiet, "Папка обменялась: забрано 0, отдано 0.", "нечего было везти — и строка короткая");
 
-        let one = said(&Done { one_way: true, ..Done::default() });
-        assert!(one.contains("в одну сторону") && one.contains("только чтение"), "односторонность называется прямо: {one}");
+        // **Три положения разрешений — три разные строки, и ни одна не врёт**
+        // (живой прогон 7.12: при закрытых обоих направлениях одна строка
+        // говорила «шёл в одну сторону», а он не шёл ни в одну).
+        let theirs = said(&Done { give: false, ..Done::default() });
+        assert!(theirs.contains("в одну сторону") && theirs.contains("на том компьютере"), "закрыто у них — сказано про них: {theirs}");
+        let ours = said(&Done { take: false, ..Done::default() });
+        assert!(ours.contains("в одну сторону") && ours.contains("на этом компьютере"), "закрыто у нас — сказано про нас: {ours}");
+        let none = said(&Done { give: false, take: false, ..Done::default() });
+        assert!(none.contains("ни в одну сторону"), "закрыты оба — обмен не шёл вовсе, и это не «одна сторона»: {none}");
     }
 
     /// **Разные профили: не везём и объясняем словами.** Запоминать согласие пока нечем — ответить в окне негде, и мёртвой

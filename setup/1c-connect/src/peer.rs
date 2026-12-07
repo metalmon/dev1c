@@ -1094,8 +1094,8 @@ async fn answer_calls(
                 // обмен папкой: опись начинает беседу, просьба открывает
                 // перевозку одного файла (`wire::Msg`, там и довод, почему
                 // труба меняется, а механизм нет).
-                crate::wire::Msg::FolderListing { card, entries, last, developer } => {
-                    let opened = crate::folder::exchange::Opened::Answered { card, entries, last, developer };
+                crate::wire::Msg::FolderListing { card, entries, last, developer, may_take } => {
+                    let opened = crate::folder::exchange::Opened::Answered { card, entries, last, developer, may_take };
                     serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
                 }
                 crate::wire::Msg::FolderWant { card } => {
@@ -1280,7 +1280,12 @@ async fn sync_folder(
     let book = Book::open(kit.state()).map_err(|e| e.to_string())?;
     let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| w.to_string())?;
     let channel = channels.of(route.key).ok_or(crate::folder::exchange::NOT_HELD)?;
-    let theirs = live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
+    // Допуск: живой управляющий поток этой карточки к этому ключу. Потолок,
+    // который он отдаёт, обмену НЕ годится — он сложен с нашими мерами (живой
+    // прогон 7.12 этим и кончился: машина «только чтение» не смогла отдать
+    // свой файл), и чужую половину разрешения спрашивают у той стороны в её
+    // описи.
+    live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
     let store = crate::folder::exchange::shared().stores.of(kit, card).await.map_err(|e| format!("{e:#}"))?;
     let side = crate::folder::exchange::Side {
         root,
@@ -1288,7 +1293,7 @@ async fn sync_folder(
         on_wire: route.base,
         peer: route.key.to_string(),
         developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
-        flow: crate::folder::exchange::flow(cfg.may_write(conn), theirs),
+        take: cfg.may_write(conn),
     };
     let mut control = channel.call().await?;
     let out = crate::folder::exchange::talk(&side, kit, &store, &channel, &mut control, crate::folder::exchange::Opened::Asked, |line| {
@@ -1330,7 +1335,9 @@ async fn serve_folder(
         let conn =
             cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let card = conn.id();
-        let theirs = live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        // Допуск, и только он: потолок из учёта разговоров обмену не годится
+        // (см. `sync_folder`).
+        live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
         // Один обмен по карточке за раз — и со стороны, которую попросили,
         // тоже: два обмена по одной папке читали бы и писали бы одни файлы.
         let _taken = crate::folder::exchange::shared().busy.take(&card).ok_or_else(|| crate::folder::exchange::ALREADY.to_string())?;
@@ -1343,7 +1350,7 @@ async fn serve_folder(
             on_wire: base_id.clone(),
             peer: peer.to_string(),
             developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
-            flow: crate::folder::exchange::flow(cfg.may_write(conn), theirs),
+            take: cfg.may_write(conn),
         };
         crate::folder::exchange::talk(&side, kit, &store, &channel, &mut control, opened, |line| say(tx, common::Event::Say(line))).await
     }
@@ -1612,8 +1619,9 @@ async fn answering(
     // Обмен папкой — такие же законные начала потока, как `McpOpen`: опись
     // начинает беседу, просьба открывает перевозку одного файла.
     match first {
-        crate::wire::Msg::FolderListing { ref card, ref entries, last, developer } => {
-            let opened = crate::folder::exchange::Opened::Answered { card: card.clone(), entries: entries.clone(), last, developer };
+        crate::wire::Msg::FolderListing { ref card, ref entries, last, developer, may_take } => {
+            let opened =
+                crate::folder::exchange::Opened::Answered { card: card.clone(), entries: entries.clone(), last, developer, may_take };
             serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
             return;
         }

@@ -150,7 +150,7 @@ mod tests {
     fn the_snapshot_belongs_to_one_card_and_one_side() {
         let k = kit();
         let card: CardId = "b1".into();
-        let l = Listing { files: vec![entry("счёт.pdf", &"a".repeat(64))], links: vec![] };
+        let l = Listing { files: vec![entry("счёт.pdf", &"a".repeat(64))], links: vec![], unread: vec![] };
         save(&k, &card, "п1", &l).unwrap();
 
         assert!(!load(&k, &card, "п1").is_empty(), "своя сторона своё прошлое помнит");
@@ -166,7 +166,9 @@ mod tests {
         let card: CardId = "b1".into();
         let (old, new) = ("a".repeat(64), "b".repeat(64));
         let l = Listing {
-            files: vec![entry("вложения/договор.docx", &old), entry("счёт.pdf", &old)], links: vec!["наружу".to_string()]
+            files: vec![entry("вложения/договор.docx", &old), entry("счёт.pdf", &old)],
+            links: vec!["наружу".to_string()],
+            ..Default::default()
         };
         save(&k, &card, "п1", &l).unwrap();
 
@@ -193,7 +195,7 @@ mod tests {
         let card: CardId = "b1".into();
         let hash = "a".repeat(64);
         for name in ["две\nстроки.txt", "возврат.txt\r", "таб\tв имени.txt"] {
-            let l = Listing { files: vec![entry(name, &hash)], links: vec![] };
+            let l = Listing { files: vec![entry(name, &hash)], links: vec![], unread: vec![] };
             save(&k, &card, "п1", &l).unwrap();
             let s = load(&k, &card, "п1");
             assert!(s.is_empty(), "«{name}»: ни записи, ни её обрубка — призрака в снимке нет, а есть {s:?}");

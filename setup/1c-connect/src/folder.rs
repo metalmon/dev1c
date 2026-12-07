@@ -50,10 +50,15 @@ pub struct Entry {
 ///
 /// `links` — ссылки и соединения каталогов, которые в обмен НЕ пошли. Пустым это поле бывает почти всегда, но молчать о нём нельзя:
 /// человек положил ярлык в папку намеренно и вправе узнать, что он не поехал.
+///
+/// `unread` — то, что не прочиталось: файл занят Word, нет прав на подкаталог, файл исчез между обходом и чтением. **Один такой
+/// файл не вправе отменить весь обмен** (находка ревью всей работы): прежде `listing` на нём отказывала целиком, и обмена не было
+/// вовсе — а занятый Word файл это обычный вторник, не беда. Теперь такой файл пропускается и НАЗЫВАЕТСЯ, как ссылка.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     pub files: Vec<Entry>,
     pub links: Vec<String>,
+    pub unread: Vec<(String, String)>,
 }
 
 /// Что в обмен не входит.
@@ -96,15 +101,22 @@ pub fn listing(root: &Path) -> anyhow::Result<Listing> {
     let mut files = Vec::new();
     let mut links = Vec::new();
     collect(root, root, &mut files, &mut links)?;
-    let mut out = Vec::with_capacity(files.len());
+    let (mut out, mut unread) = (Vec::with_capacity(files.len()), Vec::new());
     for p in files {
         let r = rel(root, &p);
-        let size = p.metadata()?.len();
-        out.push(Entry { path: r, size, hash: fingerprint(&p)? });
+        // Размер и отпечаток спрашиваются у ФАЙЛА, и файл вправе не ответить:
+        // его держит Word, на подкаталог нет прав, его удалили секунду назад.
+        // Такой файл пропускаем и называем — отменять из-за него весь обмен
+        // значило бы не обменяться никогда (находка ревью всей работы).
+        match p.metadata().map_err(|e| e.to_string()).and_then(|m| fingerprint(&p).map(|h| (m.len(), h)).map_err(|e| e.to_string())) {
+            Ok((size, hash)) => out.push(Entry { path: r, size, hash }),
+            Err(why) => unread.push((r, why)),
+        }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     links.sort();
-    Ok(Listing { files: out, links })
+    unread.sort();
+    Ok(Listing { files: out, links, unread })
 }
 
 /// Порог «это разработчик» — ОДИН на программу. Всё, что не `developer`, — бизнес-пользователь, и третьего ответа мы не выдумываем

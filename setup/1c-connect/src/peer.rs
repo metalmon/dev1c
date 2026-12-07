@@ -330,6 +330,10 @@ async fn serve(
     *reach.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
     let channels = Channels::default();
     let live = Live::default();
+    // **Хранилища блобов — по одному на карточку и ровно по одному на процесс**
+    // (`folder::store::Stores`, там и довод: redb берёт на файл исключительный
+    // замок, и второе открытие той же базы — отказ). Живут они здесь, в потоке
+    // узла, потому что здесь живёт и всё, что их спрашивает.
     tokio::spawn(accepting(node.clone(), channels.clone(), kit.clone(), tx.clone(), live.clone(), serves.clone()));
     let mut calls: HashMap<CardId, tokio::task::JoinHandle<()>> = HashMap::new();
     // Карточки, у которых партнёр уже записан, звонят САМИ, без щелчка:
@@ -367,6 +371,12 @@ async fn serve(
             Cmd::Sync { card } => {
                 let (kit, tx, channels, live) = (kit.clone(), tx.clone(), channels.clone(), live.clone());
                 tokio::spawn(async move {
+                    // Занято — значит обмен по этой папке уже идёт, и второй
+                    // такой же читал бы и писал бы те же файлы рядом с первым.
+                    let Some(_taken) = crate::folder::exchange::shared().busy.take(&card) else {
+                        say(&tx, common::Event::Warn(crate::folder::exchange::ALREADY.to_string()));
+                        return;
+                    };
                     let name = card.to_string();
                     match sync_folder(&kit, &tx, &channels, &live, &card).await {
                         Ok(done) => say(&tx, common::Event::Ok(crate::folder::exchange::said(&done))),
@@ -1247,7 +1257,7 @@ async fn sync_folder(
     let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| w.to_string())?;
     let channel = channels.of(route.key).ok_or(crate::folder::exchange::NOT_HELD)?;
     let theirs = live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
-    let store = crate::folder::store::for_card(kit, card).await.map_err(|e| format!("{e:#}"))?;
+    let store = crate::folder::exchange::shared().stores.of(kit, card).await.map_err(|e| format!("{e:#}"))?;
     let side = crate::folder::exchange::Side {
         root,
         card: card.clone(),
@@ -1290,9 +1300,12 @@ async fn serve_folder(
             cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let card = conn.id();
         let theirs = live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        // Один обмен по карточке за раз — и со стороны, которую попросили,
+        // тоже: два обмена по одной папке читали бы и писали бы одни файлы.
+        let _taken = crate::folder::exchange::shared().busy.take(&card).ok_or_else(|| crate::folder::exchange::ALREADY.to_string())?;
         let channel = channels.of(peer).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
         let root = crate::folder::exchange::folder_of(conn)?;
-        let store = crate::folder::store::for_card(kit, &card).await.map_err(|e| format!("{e:#}"))?;
+        let store = crate::folder::exchange::shared().stores.of(kit, &card).await.map_err(|e| format!("{e:#}"))?;
         let side = crate::folder::exchange::Side {
             root,
             card: card.clone(),
@@ -1344,7 +1357,7 @@ async fn serve_blob(
         control.end(Some(crate::wire::Refuse::new(crate::wire::code::NOT_ALLOWED, NOT_HELD))).await;
         return;
     }
-    let store = match crate::folder::store::for_card(kit, &card).await {
+    let store = match crate::folder::exchange::shared().stores.of(kit, &card).await {
         Ok(s) => s,
         Err(e) => {
             say(tx, common::Event::Warn(format!("Файл не отдан: {e:#}")));

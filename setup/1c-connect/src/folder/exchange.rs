@@ -10,7 +10,7 @@ use super::plan::{Act, Why};
 use super::Listing;
 use crate::cfg::CardId;
 use crate::wire::Ceiling;
-use common::kit::{write_text, Kit};
+use common::kit::Kit;
 use std::path::{Path, PathBuf};
 
 /// Подпапка, куда ложится проигравший во встречной правке.
@@ -148,6 +148,29 @@ pub fn said(d: &Done) -> String {
     out
 }
 
+/// Сколько файлов обмен удаляет за раз без лишних слов. Больше — останавливается и спрашивает человека.
+///
+/// **Почему порог вообще нужен.** Находка ревью всей работы, и она про потерю работы человека. Правило удаления честное: файл был в
+/// снимке, у меня не менялся, у них его нет — значит удалили там. Но «у них его нет» бывает не только от удаления: человек на той
+/// машине ПЕРЕНАЗНАЧИЛ папку в карточке или подставил пустую — и первый же обмен снёс бы у меня все шестьдесят тысяч файлов,
+/// которых он не удалял. Отличить одно от другого нечем: обе картины на проводе выглядят одинаково.
+///
+/// Пятьдесят — число, которое человек может восстановить руками, если обмен всё-таки прав. Выше него обмен не выбирает за человека,
+/// а останавливается целиком: ни одного удаления и ни одного перевоза, пока он не посмотрит сам.
+const DELETE_CAP: usize = 50;
+
+/// Не слишком ли много обмен собрался удалить. `Some(слова)` — остановиться и сказать человеку.
+pub fn too_much_deleting(acts: &[Act]) -> Option<String> {
+    let n = acts.iter().filter(|a| matches!(a, Act::Delete(_))).count();
+    if n <= DELETE_CAP {
+        return None;
+    }
+    Some(format!(
+        "Обмен остановлен: он собирался удалить у вас {n} файлов.
+Столько за раз обмен не удаляет. Так бывает, когда на том          компьютере в карточке поменяли папку — проверьте её и попробуйте снова."
+    ))
+}
+
 /// **Место внутри папки — или отказ.** Единственная дорога от пути из ЧУЖОЙ описи к пути на диске: ею ходят и приём файла, и
 /// укладка проигравшего, и удаление.
 ///
@@ -192,14 +215,19 @@ pub fn aside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
     if to.exists() {
         let (stem, ext) = split_name(rel);
         let dir = to.parent().map(Path::to_path_buf).unwrap_or_else(|| root.join(ASIDE));
+        let mut free = None;
         for n in 2..1000 {
             let name = if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") };
             let next = dir.join(name);
             if !next.exists() {
-                to = next;
+                free = Some(next);
                 break;
             }
         }
+        // Свободного имени не нашлось — ОТКАЗ, а не перезапись. Первая редакция
+        // оставляла `to` занятым путём, и тысячный проигравший молча затирал первого
+        // — то есть единственную копию правки человека (находка ревю).
+        to = free.ok_or_else(|| anyhow::anyhow!("в папке «{ASIDE}» уже лежит тысяча файлов с именем «{rel}» — разберите её"))?;
     }
     std::fs::rename(&from, &to)?;
     Ok(to)
@@ -221,32 +249,78 @@ fn split_name(rel: &str) -> (String, String) {
 /// бизнес-пользователя — его документы; обменять их друг с другом можно, и иногда именно это и нужно, но по умолчанию это
 /// недоразумение, а не замысел.
 ///
-/// Спрашивается ОДИН раз на пару: ответ помнит `remember`, читает `agreed`.
+/// **Спека обещала «спросить и запомнить ответ»; запомнить пока нечего, и это названный долг, а не недосмотр.** Ответить
+/// человеку в окне НЕЧЕМ: диалога у обмена нет (он идёт в потоке узла и говорит строками журнала), а пара «запомнить
+/// согласие / прочитать согласие» без органа ответа — мёртвый код, который однажды прочтут как работающий (находка ревю:
+/// `remember` не звал никто). Поэтому её здесь нет вовсе, а обмен останавливается и называет ДВА настоящих выхода, оба в руках
+/// человека. Чтобы «спросить» состоялось, обмену нужен вопрос в окне, а это решение владельца.
 pub fn question(mine_developer: bool, theirs_developer: bool) -> Option<String> {
     if mine_developer == theirs_developer {
         return None;
     }
     let (mine, theirs) = (super::label(mine_developer), super::label(theirs_developer));
     Some(format!(
-        "На этом компьютере у соединения {mine}, а на том — {theirs}.\nОбменять их можно, но содержимое у них разное: обмен сложит \
-         файлы обеих папок вместе.\nЕсли это и нужно — разрешите обмен для этого соединения; если нет — поправьте папку в карточке."
+        "На этом компьютере у соединения {mine}, а на том — {theirs}: содержимое у них разное, и обмен сложил бы обе          папки вместе.
+Поэтому обмен остановлен.
+Если папки и правда надо обменять — поставьте в карточках одинаковый          профиль; если нет — поправьте папку в карточке."
     ))
 }
 
-/// Файл согласия на обмен разными профилями: на карточку И на сторону, как снимок (там же довод).
-fn agreement(kit: &Kit, card: &CardId, peer: &str) -> PathBuf {
-    kit.state_path(&format!("folder-ok-{}.txt", super::snapshot::pair_print(card, peer)))
+/// **Обмен по карточке — один за раз.**
+///
+/// Находка ревью всей работы. Второе нажатие кнопки посылало вторую команду, и по одной папке шли два обмена сразу: они читают и
+/// пишут одни и те же файлы, кладут один и тот же снимок и уводят в подпапку проигравших один и тот же файл дважды. Запертой кнопки
+/// закон окна не допускает, поэтому запирается не кнопка, а ПРЕДМЕТ — и ответ человеку словами: «по этому соединению обмен уже
+/// идёт».
+///
+/// Отпускается само: `Taken` роняет запись своим `Drop`, то есть и на пути, которого в коде не видно, — отказе, панике, снятии
+/// задачи.
+#[derive(Clone, Default)]
+pub struct Busy(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+
+/// Занятая карточка. Пока жива — обмен по ней идёт.
+pub struct Taken {
+    who: Busy,
+    card: String,
 }
 
-/// Человек уже разрешил обмен разными профилями для этой пары?
-pub fn agreed(kit: &Kit, card: &CardId, peer: &str) -> bool {
-    std::fs::read_to_string(agreement(kit, card, peer)).map(|s| s.trim() == "on").unwrap_or(false)
+impl Busy {
+    /// Занять карточку под обмен. `None` — по ней уже идёт обмен.
+    pub fn take(&self, card: &CardId) -> Option<Taken> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(card.as_str().to_string()).then(|| Taken { who: self.clone(), card: card.as_str().to_string() })
+    }
 }
 
-/// Запомнить ответ человека. Отказ не проглатывается: не записанное согласие значит, что вопрос придёт снова, и знать об этом должен
-/// зовущий, а не тишина.
-pub fn remember(kit: &Kit, card: &CardId, peer: &str) -> anyhow::Result<()> {
-    write_text(&agreement(kit, card, peer), "on\n")
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.who.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.card);
+    }
+}
+
+/// Слова человеку, когда он нажал второй раз.
+pub const ALREADY: &str = "По этому соединению обмен папкой уже идёт — дождитесь, пока он кончится.";
+
+/// **Что обмен папкой держит НА ПРОЦЕСС** — одним значением, которое ездит вместе.
+///
+/// Обе половины тут не случайно рядом: «одно хранилище на карточку» и «один обмен по карточке» это один и тот же вопрос с двух
+/// сторон — что в этом процессе бывает по карточке в единственном числе. Одно значение вместо двух ещё и не растит без нужды списки
+/// параметров в потоке узла, у которого они и без того длинные.
+#[derive(Clone, Default)]
+pub struct Shared {
+    pub stores: super::store::Stores,
+    pub busy: Busy,
+}
+
+/// Общее обмена этого процесса.
+///
+/// **Почему одно на процесс, а не параметр.** Это не удобство, а само требование: база хранилища (redb) берёт на файл ИСКЛЮЧИТЕЛЬНЫЙ
+/// замок, то есть «одно открытие на процесс» — свойство процесса, а не чья-то договорённость. Второе свойство того же вида —
+/// «обмен по карточке один за раз». Протаскивать их через четыре функции звонка (`start_call` → `calling` → круг → `one_round`),
+/// которым они не нужны вовсе, значило бы растить списки параметров ради того, что всё равно едино на процесс.
+pub fn shared() -> &'static Shared {
+    static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    SHARED.get_or_init(Shared::default)
 }
 
 /// Что обмен знает про ЭТУ сторону. Собирает это зовущий (окно или приём входящего потока), а сама беседа ниже про настройки уже не
@@ -343,23 +417,29 @@ pub async fn talk(
         }
     }
 
-    // Разные профили: спрашиваем ОДИН раз на пару и не везём, пока не ответили.
-    if !agreed(kit, &side.card, &side.peer) {
-        if let Some(q) = question(side.developer, their_dev) {
-            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, q.clone());
-            let (send, _) = control.halves();
-            let _ = crate::wire::Frame::write(send, &crate::wire::Msg::FolderNo(no)).await;
-            return Err(q);
-        }
+    // Разные профили — не везём и объясняем словами. Той стороне едет тот же
+    // вопрос целиком: в нём нет ничего про наш диск, только два слова профиля.
+    if let Some(q) = question(side.developer, their_dev) {
+        let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, q.clone());
+        let (send, _) = control.halves();
+        let _ = crate::wire::Frame::write(send, &crate::wire::Msg::FolderNo(no)).await;
+        return Err(q);
     }
 
     let snap = super::snapshot::load(kit, &side.card, &side.peer);
     let acts = gated(super::plan::decide(&mine, &theirs, &snap, i_asked), side.flow);
+    if let Some(no) = too_much_deleting(&acts) {
+        let refuse = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, NOT_READY_THERE);
+        let (send, _) = control.halves();
+        let _ = crate::wire::Frame::write(send, &crate::wire::Msg::FolderNo(refuse)).await;
+        return Err(no);
+    }
     let mut done = tally(&acts, side.flow);
 
     // Сперва положить в хранилище то, за чем придут, и только потом сказать
     // «готов»: пришедший раньше ввоза получил бы сброс потока вместо файла.
-    for (p, why) in offer(store, &side.root, &acts, &mine).await {
+    let (held, refused) = offer(store, &side.root, &acts, &mine).await;
+    for (p, why) in refused {
         say(format!("«{p}» не поехал: {why}."));
         done.given = done.given.saturating_sub(1);
         done.skipped += 1;
@@ -429,7 +509,19 @@ pub async fn talk(
     {
         let (send, recv) = control.halves();
         match crate::enroll::first_frame(send, recv).await {
-            Ok(crate::wire::Msg::FolderDone { taken, given, .. }) => say(format!("На том компьютере забрали {given} и отдали {taken}.")),
+            Ok(crate::wire::Msg::FolderDone { taken, given, .. }) => {
+                // Числа приехали ОТ ЛИЦА ТОЙ СТОРОНЫ: её `taken` — что она
+                // забрала, её `given` — что отдала. Первая редакция печатала их
+                // наизнанку (находка ревью всей работы).
+                say(format!("На том компьютере забрали {taken} и отдали {given}."));
+                // **«Отдано» — ФАКТ той стороны, а не наше обещание.** Своё
+                // число мы знаем только как «собирались отдать»: их потолок мы
+                // складываем из слова, объявленного при подключении, а слово
+                // ИХ КАРТОЧКИ в него не входит (решение спеки). Значит «отдано
+                // 5» могло бы стоять в журнале при нуле принятых у них. Берём
+                // их число: оно одно описывает то, что в самом деле случилось.
+                done.given = taken;
+            }
             Ok(crate::wire::Msg::FolderNo(no)) => return Err(no.text.to_string()),
             Ok(other) => return Err(format!("та сторона ответила не тем кадром: {}", crate::enroll::named(&other))),
             Err(e) => return Err(e),
@@ -439,6 +531,9 @@ pub async fn talk(
     // Снимок — состояние ПОСЛЕ обмена, собранное из решения, а не вторым
     // проходом по папке: пересчитать отпечатки заново значит пройти по
     // гигабайтам второй раз за один обмен.
+    // Метки отданных блобов держались всю беседу — теперь их можно отпустить:
+    // уборка хранилища вправе забрать то, за чем уже пришли.
+    drop(held);
     let after = settled(&mine, &landed, &gone);
     if let Err(e) = super::snapshot::save(kit, &side.card, &side.peer, &after) {
         say(format!("Обмен прошёл, но запомнить его не удалось: {e}. Следующий обмен сверит папки заново."));
@@ -446,7 +541,8 @@ pub async fn talk(
     Ok(done)
 }
 
-/// **Ввезти в хранилище то, за чем та сторона придёт.** Возвращает пути, которые ввезти не удалось, со словами причины.
+/// **Ввезти в хранилище то, за чем та сторона придёт.** Отдаёт метки (их держит беседа, пока идёт) и пути, которые ввезти
+/// не удалось, со словами причины.
 ///
 /// **Без этого шага обмен не работает вовсе, и это стоило красного прогона.** Опись считает отпечаток сама (`folder::fingerprint`), и
 /// отпечаток этот верный — но байты отдаёт хранилище, а в хранилище файла ещё нет. Первая редакция обмена этот шаг пропустила: обе
@@ -455,21 +551,28 @@ pub async fn talk(
 ///
 /// **Здесь же и страж «файл изменился, пока шёл обмен»** (случай 5 списка ревью). Ввоз считает отпечаток заново — не лишним проходом,
 /// а тем самым, без которого хранилищу нечего отдавать, — и если он не сошёлся с описью, файл поменяли под нами. Такой файл не
-/// отдаётся и НАЗЫВАЕТСЯ: он поедет следующим обменом. Второй мерой того же (сверкой размера) этот случай не ловится — одна мера на
-/// один вопрос.
-pub async fn offer(store: &super::store::Store, root: &Path, acts: &[Act], mine: &Listing) -> Vec<(String, String)> {
+/// отдаётся и НАЗЫВАЕТСЯ: он поедет следующим обменом. Второй меры того же (сверки размера) у этого вопроса нет нарочно — одна мера
+/// на один вопрос.
+pub async fn offer(
+    store: &super::store::Store,
+    root: &Path,
+    acts: &[Act],
+    mine: &Listing,
+) -> (Vec<iroh_blobs::api::TempTag>, Vec<(String, String)>) {
     let by_path: std::collections::HashMap<&str, &super::Entry> = mine.files.iter().map(|e| (e.path.as_str(), e)).collect();
-    let mut no = Vec::new();
+    let (mut held, mut no) = (Vec::new(), Vec::new());
     for act in acts {
         let Act::Send(p) = act else { continue };
         let Some(e) = by_path.get(p.as_str()).copied() else { continue };
         match store.add(&root.join(p)).await {
-            Ok(h) if h.to_string() == e.hash => {}
+            // Метка живёт, пока идёт обмен: без неё уборка хранилища вымела бы
+            // блоб раньше, чем та сторона за ним придёт.
+            Ok(tag) if tag.hash().to_string() == e.hash => held.push(tag),
             Ok(_) => no.push((p.clone(), "его изменили, пока шёл обмен, — он поедет в следующий раз".to_string())),
             Err(why) => no.push((p.clone(), format!("его не удалось прочитать: {why}"))),
         }
     }
-    no
+    (held, no)
 }
 
 /// Состояние папки после обмена — из описи и того, что в самом деле легло и ушло. Снимок обязан описывать ТО, ЧТО НА ДИСКЕ: записать
@@ -479,7 +582,7 @@ fn settled(mine: &Listing, landed: &[&super::Entry], gone: &[&str]) -> Listing {
         mine.files.iter().filter(|e| !gone.contains(&e.path.as_str()) && !landed.iter().any(|l| l.path == e.path)).cloned().collect();
     files.extend(landed.iter().map(|e| (*e).clone()));
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Listing { files, links: mine.links.clone() }
+    Listing { files, links: mine.links.clone(), unread: mine.unread.clone() }
 }
 
 /// Отправить опись частями. Предел части — `wire::FOLDER_CHUNK`, и он про предел кадра (там же замер).
@@ -537,7 +640,9 @@ async fn read_listing(
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok((Listing { files, links: vec![] }, developer))
+    // Нечитаемое у ТОЙ стороны называет её журнал, а не наш: про свой диск
+    // каждая сторона говорит сама.
+    Ok((Listing { files, links: vec![], unread: vec![] }, developer))
 }
 
 /// Притянуть один файл: свой поток, наш кадр просьбы, дальше перевозка блоба.
@@ -574,8 +679,9 @@ async fn take_one(
 /// читатель увидит «связь потеряна» вместо файла. Замерено 7.12 на отдельном опыте. В работе это выполнено само: обмен идёт, пока
 /// жив управляющий поток соединения, и его держатель старше любого файлового.
 ///
-/// Допуск спрашивает ВЫЗЫВАЮЩИЙ (он знает книгу и карточку), а здесь уже только отдача. Перед отдачей файл сверяется с описью
-/// (`store::still`): ввезён он был ссылкой, и человек мог сохранить поверх, пока шёл обмен.
+/// Допуск спрашивает ВЫЗЫВАЮЩИЙ (он знает книгу и карточку), а здесь уже только отдача. Что файл не подменили, пока шёл обмен,
+/// сторожит не это место, а `offer`: он ввозит отдаваемое и сверяет отпечаток с описью — там же, где проход по файлу всё равно
+/// делается. (Прежняя редакция этой строки ссылалась на `store::still`, которого в продукте нет: находка ревью всей работы.)
 pub async fn give_one(store: &super::store::Store, control: crate::channel::Control) -> Result<(), String> {
     let (send, recv, hold) = crate::channel::into_pipe(control);
     let out = store.give(0, recv, send).await;
@@ -714,6 +820,18 @@ mod tests {
         assert_eq!(split_name("а/б/счёт.2026.pdf"), ("счёт.2026".to_string(), "pdf".to_string()));
     }
 
+    /// **Один обмен по карточке за раз** (находка ревью всей работы). Второе нажатие не заводит второй обмен по той же папке.
+    #[test]
+    fn one_exchange_per_card_at_a_time() {
+        let busy = Busy::default();
+        let card: CardId = "b1".into();
+        let first = busy.take(&card).expect("первый обмен занимает карточку");
+        assert!(busy.take(&card).is_none(), "второй по той же карточке не начинается");
+        assert!(busy.take(&"b2".into()).is_some(), "а по другой карточке — пожалуйста");
+        drop(first);
+        assert!(busy.take(&card).is_some(), "кончился — отпустил, и отпустил сам");
+    }
+
     /// **Обмен целиком, двумя настоящими узлами в одном процессе.**
     ///
     /// Это не макет провода: два узла iroh, настоящий канал через петлю, настоящая перевозка блобов по потоку этого канала, настоящие
@@ -740,15 +858,22 @@ mod tests {
 
         let a = Node::start(ka.state()).await.unwrap();
         let b = Node::start(kb.state()).await.unwrap();
-        // Хранилище общее для беседы и для отдачи файлов — отсюда `Arc`: за нашими
-        // файлами приходят в соседнем потоке, пока беседа идёт в этом.
-        let sa = std::sync::Arc::new(super::super::store::open(&ka).await.unwrap());
-        let sb = std::sync::Arc::new(super::super::store::open(&kb).await.unwrap());
+        // **Хранилище берётся ИЗ РЕЕСТРА, и каждой половиной отдельно** — так же,
+        // как в работе (`peer::sync_folder` и `peer::serve_blob` зовут
+        // `exchange::shared().stores`). Первая редакция этого теста делила одно
+        // открытие на беседу и на отдачу, и поэтому НЕ ВИДЕЛА смертельной находки
+        // ревью: в работе второе открытие той же базы redb — отказ «уже открыто»,
+        // то есть ни один файл не уехал бы. Теперь тест просит хранилище дважды, как
+        // и работа.
+        let (reg_a, reg_b) = (super::super::store::Stores::default(), super::super::store::Stores::default());
+        let (card_a, card_b): (CardId, CardId) = ("a1".into(), "b1".into());
+        let sa = reg_a.of(&ka, &card_a).await.unwrap();
+        let sb = reg_b.of(&kb, &card_b).await.unwrap();
         let (cha, chb) = (Channels::default(), Channels::default());
 
         let side_a = Side {
             root: ra.clone(),
-            card: "a1".into(),
+            card: card_a.clone(),
             on_wire: "b1".into(),
             peer: b.id().to_string(),
             developer: false,
@@ -756,7 +881,7 @@ mod tests {
         };
         let side_b = Side {
             root: rb.clone(),
-            card: "b1".into(),
+            card: card_b.clone(),
             on_wire: "a1".into(),
             peer: a.id().to_string(),
             developer: false,
@@ -773,11 +898,12 @@ mod tests {
         let chb2 = chb.clone();
         let kb2 = kb.clone();
         let side_b = std::sync::Arc::new(side_b);
-        let (said, result) = tokio::sync::oneshot::channel();
+        // Приёмник НА МНОГО КРУГОВ: обменов в тесте два — второй проверяет, что
+        // обмен ничего не двигает дважды и что удаление переносится.
+        let (said, mut result) = tokio::sync::mpsc::unbounded_channel();
         let served = tokio::spawn(async move {
             let conn = accepting.accept().await.unwrap().unwrap();
             let channel = chb2.keep(conn);
-            let mut said = Some(said);
             let mut talking = tokio::task::JoinSet::new();
             while let Ok(mut control) = channel.answer().await {
                 let first = {
@@ -790,7 +916,7 @@ mod tests {
                 match first {
                     crate::wire::Msg::FolderListing { entries, last, developer, .. } => {
                         let (side, kit, store, ch) = (side_b.clone(), kb2.clone(), sb.clone(), channel.clone());
-                        let said = said.take().expect("опись приезжает один раз");
+                        let said = said.clone();
                         talking.spawn(async move {
                             let out = talk(
                                 &side,
@@ -806,7 +932,10 @@ mod tests {
                         });
                     }
                     crate::wire::Msg::FolderWant { .. } => {
-                        give_one(&sb, control).await.expect("отдача файла обязана пройти");
+                        // Второе обращение к реестру за тем же хранилищем — ровно
+                        // то, что в работе делает `peer::serve_blob`.
+                        let store = reg_b.of(&kb2, &card_b).await.expect("хранилище карточки открывается и второй раз");
+                        give_one(&store, control).await.expect("отдача файла обязана пройти");
                     }
                     other => panic!("не тот кадр: {other:?}"),
                 }
@@ -819,7 +948,7 @@ mod tests {
         // сама, значит и за нашими файлами придут к нам.
         let serving_a = {
             let channel = channel.clone();
-            let sa = sa.clone();
+            let (reg_a2, ka2, card_a2) = (reg_a.clone(), ka.clone(), card_a.clone());
             tokio::spawn(async move {
                 while let Ok(control) = channel.answer().await {
                     let mut control = control;
@@ -831,7 +960,8 @@ mod tests {
                         }
                     };
                     if let crate::wire::Msg::FolderWant { .. } = first {
-                        let _ = give_one(&sa, control).await;
+                        let store = reg_a2.of(&ka2, &card_a2).await.expect("хранилище карточки открывается и второй раз");
+                        let _ = give_one(&store, control).await;
                     }
                 }
             })
@@ -841,15 +971,17 @@ mod tests {
         let done = talk(&side_a, &ka, &sa, &channel, &mut control, Opened::Asked, |s| eprintln!("[эта сторона] {s}"))
             .await
             .expect("обмен обязан пройти");
-        serving_a.abort();
+        control.end(None).await;
 
         assert_eq!((done.taken, done.given, done.conflicts), (1, 2, 0), "забрал один, отдал два, своего не уступил: {done:?}");
         assert_eq!(std::fs::read_to_string(ra.join("их.txt")).unwrap(), "у них\n", "их файл доехал ко мне");
         assert_eq!(std::fs::read_to_string(ra.join("спорный.txt")).unwrap(), "правил я\n", "нажимал я — мой файл остался моим");
 
-        let theirs = tokio::time::timeout(std::time::Duration::from_secs(20), result).await.expect("та сторона не уложилась в срок");
-        let theirs = theirs.expect("ответившая сторона обязана была вести беседу").expect("и довести её");
-        served.abort();
+        let theirs = tokio::time::timeout(std::time::Duration::from_secs(20), result.recv())
+            .await
+            .expect("та сторона не уложилась в срок")
+            .expect("ответившая сторона обязана была вести беседу")
+            .expect("и довести её");
         assert_eq!((theirs.taken, theirs.given, theirs.conflicts), (2, 1, 1), "та сторона забрала два и уступила спорный: {theirs:?}");
 
         assert_eq!(std::fs::read_to_string(rb.join("моё.txt")).unwrap(), "у меня\n", "мой файл доехал к ним");
@@ -865,6 +997,42 @@ mod tests {
         let snap = super::super::snapshot::load(&ka, &side_a.card, &side_a.peer);
         assert!(snap.hash("их.txt").is_some(), "доехавший файл записан в снимок");
         assert!(snap.hash("моё.txt").is_some(), "и свой тоже");
+
+        // ---- ВТОРОЙ КРУГ, и он про две самые опасные вещи ----
+        //
+        // Первая: обмен, у которого всё сошлось, не двигает НИЧЕГО. Иначе
+        // человек увидел бы, как файлы ездят туда-сюда без причины, а чужая
+        // правка затиралась бы на каждом нажатии.
+        //
+        // Вторая: удаление переносится. Я удаляю файл у себя, и у той стороны
+        // он тоже уходит — потому что ЕЁ решение (по тому же снимку) говорит
+        // «удалить у себя». Этого в тестах не было вовсе (находка ревью).
+        std::fs::remove_file(ra.join("их.txt")).unwrap();
+
+        let mut second = channel.call().await.unwrap();
+        let again = talk(&side_a, &ka, &sa, &channel, &mut second, Opened::Asked, |s| eprintln!("[эта сторона, круг 2] {s}"))
+            .await
+            .expect("второй обмен обязан пройти");
+        second.end(None).await;
+        assert_eq!((again.taken, again.given, again.conflicts), (0, 0, 0), "сошедшиеся папки ничего не везут: {again:?}");
+
+        let theirs2 = tokio::time::timeout(std::time::Duration::from_secs(20), result.recv())
+            .await
+            .expect("та сторона не уложилась в срок на втором круге")
+            .expect("второй круг у той стороны тоже был")
+            .expect("и дошёл до конца");
+        assert_eq!((theirs2.taken, theirs2.given, theirs2.conflicts), (0, 0, 0), "и у неё тоже: {theirs2:?}");
+        assert!(!rb.join("их.txt").exists(), "удаление переносится: файл, удалённый у меня, ушёл и у них");
+        assert!(rb.join("моё.txt").exists(), "а остальное на месте");
+        assert_eq!(
+            std::fs::read_to_string(rb.join("спорный.txt")).unwrap(),
+            "правил я
+",
+            "и спорный никуда не поехал второй раз"
+        );
+
+        serving_a.abort();
+        served.abort();
         std::fs::remove_dir_all(ka.state()).ok();
         std::fs::remove_dir_all(kb.state()).ok();
     }
@@ -930,25 +1098,34 @@ mod tests {
         assert!(one.contains("в одну сторону") && one.contains("только чтение"), "односторонность называется прямо: {one}");
     }
 
-    /// **Разные профили: спрашиваем словами и помним ответ.** Первый обмен не везёт, а объясняет, что сейчас поедет.
+    /// **Разные профили: не везём и объясняем словами.** Запоминать согласие пока нечем — ответить в окне негде, и мёртвой
+    /// пары «запомнить/прочитать» тут нет нарочно (докстрока `question`).
     #[test]
-    fn different_profiles_ask_once_and_remember() {
+    fn different_profiles_are_refused_with_words() {
         assert!(question(true, true).is_none(), "одинаковым профилям вопрос не нужен");
         assert!(question(false, false).is_none());
         let q = question(false, true).expect("разным профилям — вопрос");
         assert!(q.contains("папка документов") && q.contains("папка исходников"), "вопрос обязан назвать обе папки: {q}");
         assert!(!q.contains("toolset") && !q.contains("developer"), "в вопросе человеку нет кухонных слов: {q}");
+        assert!(q.contains("остановлен") && q.contains("профиль"), "сказано и что случилось, и что делать: {q}");
+    }
 
-        let k = {
-            let d = tmp();
-            Kit::at(d)
-        };
-        let card: CardId = "b1".into();
-        assert!(!agreed(&k, &card, "п1"), "по умолчанию согласия нет");
-        remember(&k, &card, "п1").unwrap();
-        assert!(agreed(&k, &card, "п1"));
-        assert!(!agreed(&k, &card, "п2"), "согласие дано про одну сторону, а не про все");
-        assert!(!agreed(&k, &"b2".into(), "п1"), "и про одну карточку");
-        std::fs::remove_dir_all(k.state()).ok();
+    /// **Обмен не удаляет папку целиком по чужому молчанию** (находка ревю всей работы).
+    ///
+    /// «У них этого файла нет» бывает не только от удаления: человек на той машине мог переназначить папку в карточке
+    /// или подставить пустую. Отличить одно от другого нечем, поэтому выше порога обмен не выбирает за человека, а
+    /// останавливается целиком.
+    #[test]
+    fn a_wholesale_deletion_stops_the_exchange() {
+        let few: Vec<Act> = (0..DELETE_CAP).map(|n| Act::Delete(format!("файл-{n}.txt"))).collect();
+        assert!(too_much_deleting(&few).is_none(), "порог включительно: столько человек восстановит руками");
+
+        let many: Vec<Act> = (0..60_000).map(|n| Act::Delete(format!("файл-{n}.txt"))).collect();
+        let no = too_much_deleting(&many).expect("шестьдесят тысяч удалений — остановка");
+        assert!(no.contains("60000") && no.contains("папку"), "названо и сколько, и что проверить: {no}");
+
+        // Перевоз порога не касается: считаются ТОЛЬКО удаления.
+        let moving: Vec<Act> = (0..60_000).map(|n| Act::Receive(format!("файл-{n}.txt"))).collect();
+        assert!(too_much_deleting(&moving).is_none(), "первый обмен ста тысяч файлов — законный случай спеки");
     }
 }

@@ -60,6 +60,52 @@ const OPEN_SESSION: &str = "сеансы 1С на машине";
 /// Имя — предметом (`crate::SUBJECT`), а не внутренним словом «записи MCP»: человеку оно не говорит ничего (находка 12 осмотра 10.11). Имя константы оставлено как есть — она внутри кода.
 const EDITOR_MCP: &str = "доступ к 1С у агента";
 
+/// **Факт про ТУ машину, где стоит база** — его не спрашивают у карточки, у которой базы нет.
+///
+/// Замечание владельца 7.12 на живом окне, по снимку вкладки «Инструменты» карточки «База и агенты → На том компьютере»: «Если база
+/// там, то что за предупреждения в Инструментах?». А там горело пять красных строк: каталога базы нет, пользователь базы не задан,
+/// публикация не отвечает, расширение отказало 406, папка не подготовлена. Все пять — про чужую машину, и сделать с ними человеку
+/// тут нечего: база не его.
+///
+/// **Это недоделанная половина починки 10.11.** Тогда ровно та же беда нашлась у ЗАМКА: условия базы спрашивались у любой карточки,
+/// в том числе у зовущей чужую базу, и обслуживание у разработчика не включалось никогда. Замку меру дали (`need::missing`
+/// спрашивает про базу только у того, у кого она есть, `gate::cold_gate` — через `base_is_here`), а набору фактов нет: он считал
+/// своё, и выходили две меры на один вопрос — замок пускает, а факты кричат. Теперь ось у обоих одна.
+///
+/// Список — не вкус: сюда входит ровно то, что проверяется НА МАШИНЕ С БАЗОЙ (платформа и экран для Конфигуратора, раннер,
+/// каталог базы и её пользователь, веб-сервер и публикация, расширение в базе, её дескриптор, открытые сеансы) и то, что имеет
+/// смысл только при выгрузке и загрузке (папка проекта с историей, строки анализатора). Остальное — про ЭТУ машину (комплект,
+/// порты, записи агентов, носитель, файл параметров) и спрашивается всегда.
+///
+/// Сам факт «база» из набора не уходит: он остаётся и говорит, ГДЕ она (`base_elsewhere_fact`) — иначе человек, открыв
+/// «Инструменты», не нашёл бы про базу ни слова и решил бы, что окно её потеряло.
+fn about_the_base(what: &str) -> bool {
+    matches!(
+        what,
+        PLATFORM
+            | DISPLAY
+            | ANALYZER
+            | VRUNNER
+            | PROJECT
+            | DB_USER
+            | SYSTEM_WEB
+            | WEB
+            | PUBLICATION
+            | EXTENSION
+            | DESCRIPTOR
+            | OPEN_SESSION
+    )
+}
+
+/// Набор имён для карточки, у которой базы нет: тот же порядок, без фактов чужой машины (`about_the_base`).
+pub fn order_for(base_here: bool) -> Vec<&'static str> {
+    let mut v = order();
+    if !base_here {
+        v.retain(|name| !about_the_base(name));
+    }
+    v
+}
+
 /// Порядок фактов для режима: общие, затем то, что мешает загрузке/приёму
 /// (`Конфигуратор`/`в базе открыт сеанс`), носитель, и последний —
 /// готовность канала к агенту (`туннель`/`порты рабочего места`).
@@ -392,6 +438,14 @@ pub fn base_fact(path: &str, exists: bool) -> Check {
     } else {
         Check::fail(BASE, format!("каталога {path} нет"), "base_path в 1c-connect.toml")
     }
+}
+
+/// База не на этой машине — и это НЕ провал, а положение дел: сведение, как и сетевая база выше.
+///
+/// Сам факт из набора не убран нарочно (довод — в `about_the_base`): человек, открывший «Инструменты», ищет глазами «Базу», и
+/// молчание он прочитал бы как потерю. Строка отвечает ровно на его вопрос — где она и кто её проверяет.
+pub fn base_elsewhere_fact() -> Check {
+    Check::note(BASE, "на том компьютере — её готовность проверяют там")
 }
 
 /// Совет при неполном комплекте — один на оба факта о комплекте (`TOOLS` и `KIT`): прежде каждый нёс своё «скопируйте заново» своими словами, и человек читал один совет дважды (находка 20 осмотра 10.11).
@@ -1169,6 +1223,14 @@ pub fn cheap(ctx: &Ctx, ports: PortUse, sessions: usize) -> Vec<Check> {
         // Свой путь неизвестен — ни один `Found` не посчитать; единственный случай, который до `editor_mcp_fact` доходит в бою.
         None => editor_mcp_fact(),
     });
+    // Базы здесь нет — чужая машина из набора уходит целиком, а «база» говорит, где она (довод — в `about_the_base`). Отсев стоит
+    // ОДИН и в конце: решать по ветке у каждого факта значило бы завести тринадцать мест, где это решение можно забыть.
+    if !h.base_is_here() {
+        v.retain(|c| !about_the_base(&c.what));
+        if let Some(b) = v.iter_mut().find(|c| c.what == BASE) {
+            *b = base_elsewhere_fact();
+        }
+    }
     v
 }
 
@@ -1243,8 +1305,15 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
     let web_port = ctx.cfg.http_port();
     let own = h.publication == "auto";
 
+    // Базы здесь нет — ни одной дорогой пробы. Это не экономия: проба чужой публикации идёт на СВОЙ `127.0.0.1`, где её никто не
+    // слушает, и ждёт срока набора, чтобы вернуть строку, которую `cheap` всё равно отсеет. Пустые сведения ниже до набора не
+    // доходят (ветвь `h.base_is_here()` у `facts.extend`).
+    let here = h.base_is_here();
     let ((publication, extension, descriptor), web_check, mut facts) = parallel_expensive(
         || {
+            if !here {
+                return (Check::note(PUBLICATION, ""), Check::note(EXTENSION, ""), Check::note(DESCRIPTOR, ""));
+            }
             if let Some((reason, hint)) = &busy {
                 let pair = (reason.as_str(), *hint);
                 return (
@@ -1295,6 +1364,9 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
             )
         },
         || {
+            if !here {
+                return Check::note(WEB, "");
+            }
             // Не весь остаток — свой кусок, не больше `WEB_CONNECT` (см. её
             // докстроку): отфильтрованный порт висит молча до конца срока, и
             // отдавать ему весь срок целиком незачем даже в своей группе.
@@ -1305,8 +1377,13 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
         || cheap(ctx, ports, sessions),
     );
 
-    facts.extend([publication, extension, descriptor, web_check]);
-    arrange(facts)
+    // Дорогие пробы чужой базы в набор не идут: `cheap` их уже отсеял по той же оси, и положить их сюда значило бы вернуть
+    // отсеянное через заднюю дверь. Сами пробы при этом не делаются вовсе (см. ветвь в начале `parallel_expensive` выше): идти
+    // по сети за публикацией, которой на этой машине нет, — секунды ожидания ради строки, которую никто не покажет.
+    if h.base_is_here() {
+        facts.extend([publication, extension, descriptor, web_check]);
+    }
+    arrange(facts, h.base_is_here())
 }
 
 /// Раскладка набора по фиксированным местам (`order`) — отдельной функцией,
@@ -1320,8 +1397,8 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
 /// смолчал про второй) — если после раскладки по всем именам `order` в наборе
 /// остался лишний факт, это и есть дубликат, и он паникует с именем, как
 /// паникует и пропавший.
-fn arrange(mut facts: Vec<Check>) -> Vec<Check> {
-    let arranged: Vec<Check> = order()
+fn arrange(mut facts: Vec<Check>, base_here: bool) -> Vec<Check> {
+    let arranged: Vec<Check> = order_for(base_here)
         .into_iter()
         .map(|name| {
             let pos = facts.iter().position(|c| c.what == name).unwrap_or_else(|| panic!("нет факта «{name}» в наборе"));
@@ -1649,10 +1726,30 @@ mod tests {
             // же порядок — иначе совпадение могло бы быть случайным.
             let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
             shuffled.reverse();
-            let arranged = arrange(shuffled);
+            let arranged = arrange(shuffled, true);
             let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
             assert_eq!(got, names, "mode {mode}");
         }
+    }
+
+    /// **Набор карточки без базы — без чужой машины.** Замечание владельца 7.12 на живом окне: «Если база там, то что за
+    /// предупреждения в Инструментах?».
+    ///
+    /// Проверяется и то, что факт «база» из набора НЕ исчез: человек ищет его глазами, и молчание он прочитал бы как потерю.
+    #[test]
+    fn a_card_without_a_base_is_not_judged_by_the_other_machine() {
+        let names = order_for(false);
+        for gone in [PLATFORM, VRUNNER, PROJECT, DB_USER, WEB, PUBLICATION, EXTENSION, DESCRIPTOR, OPEN_SESSION] {
+            assert!(!names.contains(&gone), "«{gone}» — про ту машину, где база, и этой карточке не вопрос");
+        }
+        for stays in [PARAMS, KIT, TOOLS, MEDIA, MCP_PORTS, EDITOR_MCP, BASE] {
+            assert!(names.contains(&stays), "«{stays}» — про эту машину, и спрашивается всегда");
+        }
+        assert_eq!(base_elsewhere_fact().outcome(), common::check::Outcome::Good, "«база на том компьютере» — сведение, не провал");
+        // Порядок оставшихся — тот же, что и был: набор не пересобирается, из него вынимают.
+        let full = order();
+        let kept: Vec<&str> = full.into_iter().filter(|n| names.contains(n)).collect();
+        assert_eq!(kept, names, "порядок оставшихся фактов не меняется");
     }
 
     /// Дубликат имени раньше молча терялся: `find` брал первый совпавший
@@ -1663,7 +1760,7 @@ mod tests {
     fn arrange_panics_on_a_duplicated_fact_name() {
         let mut facts: Vec<Check> = order().iter().map(|n| Check::pass(n, "test")).collect();
         facts.push(Check::pass(PUBLICATION, "дубликат"));
-        arrange(facts);
+        arrange(facts, true);
     }
 
     /// Minor 9 (повторное ревью): имена новых фактов не были прибиты ни

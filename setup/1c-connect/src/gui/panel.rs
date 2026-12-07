@@ -951,7 +951,7 @@ pub fn tools_subject(cfg: &cfg::Cfg) -> String {
 ///
 /// Расширение — ОДНО действие из двух по состоянию: нет в базе — «Установить», есть — «Снять». Предлагать оба разом значит спрашивать
 /// человека о том, что программа и так знает.
-pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str) -> Vec<gui::Which> {
+pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str, base_here: bool) -> Vec<gui::Which> {
     use gui::Which::{Export, Import, Install, Sync, Uninstall};
     let installed = facts.iter().find(|c| c.what == crate::verify::EXTENSION).map(|c| c.outcome() != common::check::Outcome::Bad);
     // **Состав кнопок — по профилю, и это починка того, из-за чего задача начата.**
@@ -960,7 +960,13 @@ pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str
     // базы. Он пришёл сюда за своими документами, а не за конфигурацией
     // (вопрос владельца 7.12: «в контексте бизнес-пользователя что может
     // значить загрузка и выгрузка в 1С?»).
-    let mut out = if crate::folder::developer(toolset) { vec![Sync, Export, Import] } else { vec![Sync] };
+    // **И по тому, где база** (замечание владельца 7.12 на живом окне, второй половиной того же разбора): «Выгрузить из 1С» и
+    // «Загрузить в 1С» работают с базой, и у карточки, у которой базы нет, им не с чем работать — спека сочетаний ставит обеим
+    // прочерк для сочетаний 3 и 5. Остаётся обмен папкой: единственное, что эта сторона и правда делает сама.
+    //
+    // «Установить расширение» и «Снять расширение» отпадают сами: они выбираются по факту расширения, а факта чужой базы в наборе
+    // больше нет (`verify::about_the_base`) — `installed` приходит `None`, и ни одна из двух не предлагается.
+    let mut out = if crate::folder::developer(toolset) && base_here { vec![Sync, Export, Import] } else { vec![Sync] };
     match installed {
         Some(true) => out.push(Uninstall),
         Some(false) => out.push(Install),
@@ -3873,7 +3879,7 @@ impl Render for Panel {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("1c-connect"))
             .child(div().flex_1().window_control_area(WindowControlArea::Drag))
             .child(
-                parts::button_icon("hide", CLOSE_SVG, "Скрыть (Esc). Программа остаётся в трее")
+                parts::button_close("hide", CLOSE_SVG, "Скрыть (Esc). Программа остаётся в трее")
                     .on_click(|_, window, cx| hide_window(window, cx)),
             );
 
@@ -4165,7 +4171,7 @@ impl Render for Panel {
                 // отрисовка её слова не трогает.
                 let subject = tools_subject(&ui.cfg);
                 let primary = gui::project_primary(&ui.facts);
-                let actions = tools_actions(&ui.facts, primary, ui.cfg.toolset().unwrap_or("business"));
+                let actions = tools_actions(&ui.facts, primary, ui.cfg.toolset().unwrap_or("business"), ui.cfg.current().base_is_here());
                 let facts = fact_rows(&project_facts(tab_facts(&ui.facts, &ui.kit_facts)));
                 let mut rows = project_rows(ui.project.as_ref());
                 // Пустая вкладка — всегда наша вина, а не состояние человека
@@ -5699,7 +5705,7 @@ mod tests {
     fn the_tools_tab_carries_its_actions() {
         use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
         let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
-        let dev = |facts: &[Check], primary| tools_actions(facts, primary, "developer");
+        let dev = |facts: &[Check], primary| tools_actions(facts, primary, "developer", true);
         assert_eq!(dev(&bad, None), vec![Sync, Export, Import, Install], "расширения в базе нет — предлагаем поставить");
         assert_eq!(dev(&bad, Some(Install)), vec![Sync, Export, Import], "то, что на главной кнопке, в списке не повторяется");
         let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
@@ -5717,12 +5723,30 @@ mod tests {
         let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
         let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
         for toolset in ["business", "", "что-то непонятное"] {
-            let out = tools_actions(&bad, None, toolset);
+            let out = tools_actions(&bad, None, toolset, true);
             assert_eq!(out, vec![Sync, Install], "«{toolset}»: обмен папкой и расширение, и ничего про конфигурацию: {out:?}");
-            assert_eq!(tools_actions(&good, None, toolset), vec![Sync, Uninstall]);
+            assert_eq!(tools_actions(&good, None, toolset, true), vec![Sync, Uninstall]);
             assert!(!out.contains(&Export) && !out.contains(&Import), "выгрузки и загрузки у бизнес-пользователя нет вовсе");
         }
-        assert!(tools_actions(&bad, None, "developer").contains(&Export), "а у разработчика они на месте");
+        assert!(tools_actions(&bad, None, "developer", true).contains(&Export), "а у разработчика они на месте");
+    }
+
+    /// **Базы здесь нет — и делать с ней отсюда нечего.** Замечание владельца 7.12 на живом окне: «Если база там, то что за
+    /// предупреждения в Инструментах?» — у карточки «На том компьютере» вкладка предлагала выгрузку и загрузку чужой базы и
+    /// установку расширения в неё.
+    ///
+    /// Остаётся обмен папкой: единственное, что эта сторона делает сама. Расширение отпадает само — факта чужой базы в наборе
+    /// больше нет (`verify::about_the_base`), и `installed` приходит `None`.
+    #[test]
+    fn a_card_without_a_base_offers_only_the_folder() {
+        use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
+        for toolset in ["developer", "business"] {
+            let out = tools_actions(&[], None, toolset, false);
+            assert_eq!(out, vec![Sync], "«{toolset}»: базы здесь нет — остаётся обмен папкой: {out:?}");
+            for gone in [Export, Import, Install, Uninstall] {
+                assert!(!out.contains(&gone), "«{toolset}»: {gone:?} работает с базой, которой здесь нет");
+            }
+        }
     }
 
     /// Слово кнопки — то же, что в журнале и в заголовке работы: один предмет, одно слово (словарь закона).

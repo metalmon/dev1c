@@ -6188,6 +6188,7 @@ dependencies = [
  "image",
  "iroh",
  "iroh-blobs",
+ "iroh-tickets",
  "libc",
  "raw-window-handle",
  "reqwest 0.12.28",

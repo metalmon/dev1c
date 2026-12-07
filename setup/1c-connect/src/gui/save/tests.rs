@@ -2860,7 +2860,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     let card = a_card_key();
     ui.waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::NoAnswer);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::NoAnswer);
     assert_eq!(ui.waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
     assert!(!ui.waiting.lock()[0].answered(), "и ответом не считается");
     assert!(ui.declined.is_empty(), "и отказом не притворяется");
@@ -2872,7 +2872,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     assert!(said.contains("Ромашка"), "названа карточка: {said}");
     assert!(said.contains("никуда не делась") && said.contains("ответить"), "сказано, что просьба жива: {said}");
 
-    answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::Deny);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Deny);
     // «Ответили» вместо «сняли со списка»: со списка заявку снимает уборка
     // (`enroll::Requests` — там довод, зачем отвеченная лежит до неё), а с
     // экрана она пропадает в ту же секунду — ждать её больше нечего.
@@ -2883,7 +2883,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     // Разрешение по новой заявке стирает прошлый исход: карточка больше не
     // «отклонено».
     ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
     assert!(ui.waiting.lock()[0].answered(), "разрешение — тоже ответ");
     assert!(ui.declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
 }
@@ -2897,13 +2897,13 @@ fn the_answer_travels_back_to_the_conversation() {
     let mut ui = Ui::for_test();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, &a_card_key(), "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 
     // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
     // ждал бы подключения, которого не будет.
     ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, &a_card_key(), "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
     assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "{:?}", ui.log.last());
 }
 
@@ -2966,7 +2966,7 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
     assert_eq!(ui.waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
 
-    answer_request(&mut ui, a.card().unwrap(), a.card_name().unwrap(), shown, Decision::Allow);
+    answer_request(&mut ui, a.card_name(), shown, Decision::Allow);
     assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
     // Б ничего не получила: канал жив, но пуст — `try_recv` отвечает `Empty`,
     // а не `Ok` с пустым значением (`tokio::sync::oneshot`, в отличие от
@@ -2995,7 +2995,7 @@ fn an_answer_to_a_gone_request_touches_no_one_else() {
     let b = crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[77u8; 32]).public(), ..a_request() };
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
 
-    answer_request(&mut ui, b.card().unwrap(), b.card_name().unwrap(), gone, Decision::Deny);
+    answer_request(&mut ui, b.card_name(), gone, Decision::Deny);
     // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
     assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
     assert_eq!(ui.waiting.lock().len(), 1, "чужая заявка со списка не снимается");
@@ -3034,7 +3034,7 @@ fn the_book_is_reread_after_the_person_allows() {
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, &card, "Ромашка", peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), peer, Decision::Allow);
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение обязано уехать — иначе перечтения и не будет");
 
     let parties = ui.book.as_ref().unwrap().of(&card);
@@ -3075,7 +3075,7 @@ fn allowing_drops_the_code_it_spent() {
     let (tx, _rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
 
-    answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
     assert!(ui.codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
 }
 
@@ -3099,7 +3099,7 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
     // словами «там уже не ждут ответа».
     ui.waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, &card, "Ромашка", a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
 
     assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "фикстура: ответ и правда не доехал — {:?}", ui.log.last());
     assert_eq!(ui.codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");

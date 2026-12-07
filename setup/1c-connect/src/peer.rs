@@ -73,6 +73,20 @@ pub struct Reach {
 pub struct Peer {
     cmd: tokio::sync::mpsc::UnboundedSender<Cmd>,
     reach: Arc<Mutex<Option<Reach>>>,
+    /// Гостевая дверь, пока поток узла её поднял. `None` — узел ещё
+    /// поднимается или ключ двери не открылся (тогда об этом уже сказано
+    /// словами).
+    ///
+    /// Общим держателем, а не командой, — ровно по тому же доводу, что у
+    /// `reach` рядом: окно спрашивает у двери адрес и живых гостей НА КАЖДУЮ
+    /// отрисовку карточки, а эти два вопроса синхронные (`Door::address`,
+    /// `Door::live`) и дешёвые. Гонять их командой в поток узла и обратно
+    /// значило бы ждать ответа на главном потоке GPUI.
+    ///
+    /// Всё, что дверь делает АСИНХРОННО (открыть приём, переспросить себя
+    /// после отзыва), по-прежнему идёт командой: рантайма на главном потоке
+    /// окна нет.
+    door: Arc<Mutex<Option<crate::guest::Door>>>,
 }
 
 /// Что окно умеет попросить у потока узла.
@@ -128,6 +142,27 @@ enum Cmd {
     /// поток окна на выходе, и ждать он умеет только по-настоящему, со
     /// сроком.
     ByeAll { done: std::sync::mpsc::Sender<()> },
+    /// **Пустить агента**: открыть приём незнакомых на срок двери
+    /// (`guest::RECEPTION`) и поднять её, если она не стоит.
+    ///
+    /// Командой, а не прямым зовом из окна: `Door::open_for` асинхронна
+    /// (подъём узла), а на главном потоке GPUI рантайма нет. Ответа у неё
+    /// нет и не нужно: код агента окно читает у стоящей двери
+    /// (`Door::address`) той же отрисовкой, что рисует карточку, и второго
+    /// мнения о том, стоит ли дверь, тут не заводится.
+    LetAgentIn,
+    /// Снять разрешение у агента — и переспросить дверь.
+    ///
+    /// Запись в список гостей сделать могло бы и окно (`Guests` принимает
+    /// `&self` и читает диск под замком), но после неё дверь обязана
+    /// переспросить себя: разрешений не осталось, приём закрыт — стоять
+    /// больше незачем, а `settle` асинхронна. Чтобы «отозвать» не оказалось
+    /// двумя половинами в двух местах, и запись, и переспрос идут здесь.
+    ///
+    /// Живое соединение отозванного рубит сторож самой двери
+    /// (`guest::until_revoked`), а не эта команда: мера одна, и читает она
+    /// тот же список.
+    RevokeAgent(EndpointId),
 }
 
 /// Слова отказа, когда вызов агента вести некуда: потока узла нет или он кончился.
@@ -232,6 +267,29 @@ impl Peer {
         let _ = self.cmd.send(Cmd::Revoke { card: card.clone(), peer });
     }
 
+    /// Гостевая дверь этого экземпляра. `None` — поток узла её ещё не поднял
+    /// либо не смог (тогда причина уже сказана словами в журнал).
+    ///
+    /// Спрашивают здесь только СИНХРОННОЕ: адрес двери (он же код агента) и
+    /// кто из гостей на проводе. Всё остальное — командой.
+    pub fn door(&self) -> Option<crate::guest::Door> {
+        self.door.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Пустить агента: открыть приём незнакомых на срок двери. Молча — о том,
+    /// что приём открыт, человеку говорит тот, кто нажал (`panel::
+    /// run_link_act`), а поток узла мог и кончиться: тогда и пускать некуда.
+    pub fn let_agent_in(&self) {
+        let _ = self.cmd.send(Cmd::LetAgentIn);
+    }
+
+    /// Снять разрешение у агента. Молча тем же правилом, что у `revoked`
+    /// рядом: слова говорит окно, а живого соединения у отозванного могло и
+    /// не быть вовсе.
+    pub fn revoke_agent(&self, key: EndpointId) {
+        let _ = self.cmd.send(Cmd::RevokeAgent(key));
+    }
+
     /// Попрощаться со всеми живыми разговорами и ДОЖДАТЬСЯ, пока прощания
     /// уедут. `false` — срок вышел, а кто-то ещё не договорил.
     ///
@@ -303,7 +361,8 @@ impl Peer {
 pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Serving, secret: iroh::SecretKey) -> Peer {
     let (cmd, rx) = tokio::sync::mpsc::unbounded_channel();
     let reach = Arc::new(Mutex::new(None));
-    let (kit_in, reach_in, tx_in) = (kit.clone(), reach.clone(), tx.clone());
+    let door = Arc::new(Mutex::new(None));
+    let (kit_in, reach_in, door_in, tx_in) = (kit.clone(), reach.clone(), door.clone(), tx.clone());
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
@@ -312,9 +371,9 @@ pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Servin
                 return;
             }
         };
-        rt.block_on(serve(secret, kit_in, tx_in, reach_in, serves, rx));
+        rt.block_on(serve(secret, kit_in, tx_in, reach_in, door_in, serves, rx));
     });
-    Peer { cmd, reach }
+    Peer { cmd, reach, door }
 }
 
 /// Вся жизнь потока узла: поднять, объявить себя, принимать входящие,
@@ -324,6 +383,7 @@ async fn serve(
     kit: Kit,
     tx: UnboundedSender<Out>,
     reach: Arc<Mutex<Option<Reach>>>,
+    door_out: Arc<Mutex<Option<crate::guest::Door>>>,
     serves: crate::session::Serving,
     mut cmds: tokio::sync::mpsc::UnboundedReceiver<Cmd>,
 ) {
@@ -356,18 +416,22 @@ async fn serve(
     // когда не осталось ни того, ни другого (`guest::Door::settle` — единственное место, где этот вопрос решается). Здесь остаётся
     // ровно зов. Приём при запуске закрыт, поэтому на свежей машине без разрешённых гостей узла двери не будет вовсе.
     //
-    // Ручка двери наружу пока не отдаётся: органы окна и подкоманды командной строки заводят задачи 5 и 6 этой же работы, и
-    // отдавать её раньше значило бы объявить `Peer::door()`, которого никто не спрашивает.
-    let _door = match Guests::open(kit.state()) {
-        Ok(guests) => match crate::guest::Door::raise(&kit, Arc::new(guests), serves.clone(), tx.clone()).await {
-            Ok(door) => Some(door),
-            // Отказ двери не кончает поток узла: партнёрская половина от неё не зависит, и терять её из-за ключа гостя нельзя.
-            // Но и молчать нельзя — иначе снаружи просто нет ничего, и человеку негде узнать почему.
-            Err(e) => {
-                say(&tx, common::Event::Fail(e));
-                None
+    // Ручка двери уезжает в общий держатель (`Peer::door`): окно спрашивает у неё адрес и живых гостей на каждую отрисовку
+    // карточки, и оба вопроса синхронные. Список гостей остаётся и здесь — отзыв пишет его отсюда, из рантайма, где дверь умеет
+    // переспросить себя.
+    let guest_list = match Guests::open(kit.state()) {
+        Ok(guests) => {
+            let guests = Arc::new(guests);
+            match crate::guest::Door::raise(&kit, guests.clone(), serves.clone(), tx.clone()).await {
+                Ok(door) => {
+                    *door_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(door);
+                }
+                // Отказ двери не кончает поток узла: партнёрская половина от неё не зависит, и терять её из-за ключа гостя нельзя.
+                // Но и молчать нельзя — иначе снаружи просто нет ничего, и человеку негде узнать почему.
+                Err(e) => say(&tx, common::Event::Fail(e)),
             }
-        },
+            Some(guests)
+        }
         Err(e) => {
             say(&tx, common::Event::Fail(e));
             None
@@ -460,8 +524,42 @@ async fn serve(
                 futures::future::join_all(all.into_iter().map(|reins| reins.bye(Refuse::new(code::CLOSED, channel::WINDOW_CLOSED)))).await;
                 let _ = done.send(());
             }
+            // Срок приёма — один на продукт (`guest::RECEPTION`), и назначает его дверь, а не этот зов: здесь только «открыть».
+            // Двери нет (ключ не открылся) — пускать некуда, и об этом уже сказано словами при подъёме.
+            Cmd::LetAgentIn => {
+                // Замок отпускается ДО `await`, и это не стиль: его же берёт `Peer::door` с главного потока окна, и подъём узла
+                // внутри `open_for` держал бы там отрисовку карточки на всё время открытия сокета.
+                let door = standing_door(&door_out);
+                if let Some(door) = door {
+                    door.open_for(crate::guest::RECEPTION).await;
+                }
+            }
+            // Запись и переспрос двери — ОДНИМ зовом: без переспроса дверь стояла бы снаружи после отзыва последнего гостя, то есть
+            // обещание замысла «пока не пустили — снаружи нет ничего» держалось бы до следующего случайного повода.
+            Cmd::RevokeAgent(key) => {
+                if let Some(guests) = guest_list.as_ref() {
+                    // Отказ записи говорится словами: человек нажал «Отозвать разрешение», и молчание он прочитал бы как
+                    // снятый доступ (тот же довод, что у отзыва партнёра — `panel::revoke_party`).
+                    if let Err(e) = guests.revoke(key) {
+                        say(&tx, common::Event::Fail(e));
+                    }
+                }
+                let door = standing_door(&door_out);
+                if let Some(door) = door {
+                    door.settle().await;
+                }
+            }
         }
     }
+}
+
+/// Взять ручку на гостевую дверь и СРАЗУ отпустить замок.
+///
+/// Отдельной функцией затем, что `if let Some(d) = замок.lock().…clone()` держит замок до конца всего `if let` — то есть через
+/// `await` внутри. Замок этот берёт и `Peer::door` с главного потока окна, и подъём узла внутри `open_for` держал бы там
+/// отрисовку карточки на всё время открытия сокета.
+fn standing_door(door: &Arc<Mutex<Option<crate::guest::Door>>>) -> Option<crate::guest::Door> {
+    door.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Слова отзыва той стороне. Причина и совет, как велит раздел «Ошибки»
@@ -2470,7 +2568,11 @@ mod tests {
         let (cmd, rx) = tokio::sync::mpsc::unbounded_channel();
         // Поток узла кончился: получателя приказов больше нет.
         drop(rx);
-        let peer = super::Peer { cmd, reach: std::sync::Arc::new(std::sync::Mutex::new(None)) };
+        let peer = super::Peer {
+            cmd,
+            reach: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            door: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        };
         let wait = std::time::Duration::from_secs(5);
         let started = std::time::Instant::now();
         assert!(peer.bye_all(wait), "прощаться не с кем — это успех, а не отказ");

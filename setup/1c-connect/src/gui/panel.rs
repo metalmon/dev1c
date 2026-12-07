@@ -527,6 +527,36 @@ pub fn live_code(ui: &Ui, card: &str, now: SystemTime) -> Option<String> {
     ui.codes.live(&key_of(ui, card)?, now)
 }
 
+/// Всё, что окно знает про агентов, — одним предметом. Собирается на отрисовке: два из четырёх вопросов спрашиваются у ЖИВОЙ двери
+/// (`guest::Door::address`, `guest::Door::live`), и оба синхронные и дешёвые; список разрешённых берётся снимком (`Ui::agents`),
+/// потому что он на диске.
+pub fn agents_now(ui: &Ui) -> Agents {
+    let door = ui.peer.as_ref().and_then(crate::peer::Peer::door);
+    Agents {
+        // Адрес двери уезжает человеку КАНОНИЧЕСКИМ тикетом iroh: читает его чужой агентский клиент, и формат назначает не
+        // продукт (замысел 7.12, «Их клиент не умеет нашего рукопожатия»). Своей сериализации чужого формата не пишем.
+        code: door
+            .as_ref()
+            .and_then(crate::guest::Door::address)
+            .map(|addr| iroh_tickets::endpoint::EndpointTicket::from(addr).to_string()),
+        code_last: ui.code_for_agent,
+        allowed: ui.agents.clone(),
+        live: door.as_ref().map(crate::guest::Door::live).unwrap_or_default(),
+        // Ждущий берётся из ТОГО ЖЕ списка заявок, которым ждут партнёры: заявка гостя — та, у которой карточки нет вовсе
+        // (`enroll::About::Guest`), и показывают её по той же мере «есть ли кому отвечать» (`Pending::reachable`), какой
+        // показывают партнёрскую. Своего ответа двери (`Door::waiting`) окно не спрашивает: он для самой двери, чтобы отказать
+        // второму незнакомцу, а на экране заявка одна и та же, и двух мер на один вопрос продукт не держит.
+        waiting: ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.peer),
+    }
+}
+
+/// Какой код стоит в поле ОТКРЫТОЙ карточки — вместе со своим видом. ОДНА дорога на всё окно: и блок карточки (`accepting_block`),
+/// и наполнение самого поля (`Panel::sync_issued`) спрашивают здесь, иначе подпись называла бы один вид, а в поле лежал бы другой.
+pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
+    let code = live_code(ui, &c.name, now);
+    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui))?.code
+}
+
 /// Главная кнопка «Связи»: ровно один предмет (решение владельца 3.11) —
 /// открытая карточка (`selected`), а нет открытой — текущее соединение
 /// (`resolve_selected`, тот же откат, что держит карточку при исчезнувшей
@@ -1171,6 +1201,106 @@ pub struct PartyRow {
 /// (спека 5 ревью задач 6 и 7).
 pub const REVOKE: &str = "Отозвать разрешение";
 
+/// Подпись действия «пустить агента» — глагол для списка подвала.
+///
+/// **Числа в ней нет** (решение владельца 7.12 и закон окна 4: подпись называет ПРЕДМЕТ, а не состояние). Срок приёма — пятнадцать
+/// минут — живёт там, где он и есть состояние: строкой журнала на самом нажатии. Подпись «Пустить агента на 15 минут» обещала бы,
+/// что числом тут управляют, а оно одно на продукт (`guest::RECEPTION`).
+///
+/// **Имени чужого продукта в ней нет** (анти-цель замысла: у клиента идёт ребрендинг, и выпущенные комплекты не должны устареть
+/// вместе с ним). Слово одно и своё — «агент», как в словаре закона окна.
+pub const LET_AGENT_IN: &str = "Пустить агента";
+
+/// Код в карточке — предмет ОДИН, а видов у него два (словарь закона окна: «код», и там же сказано, что видов два).
+///
+/// Держать строку вместе с её видом, а не рядом с отдельной подписью, — не придирка: подпись и значение иначе разойдутся, и поле
+/// отдаст человеку код МАШИНЫ для вставки в агентский клиент. У карточки «принимаю подключения» × «база здесь» законны оба
+/// повода (замысел 7.12, «Код агента»), и безымянного поля ей хватить не может.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum Code {
+    /// Код для второй машины: одноразовый, с секретом внутри и своим сроком (`ticket::Ticket`).
+    Machine(String),
+    /// Код для агента: адрес гостевой двери, и секретом служит сам адрес (`guest::Door::address`).
+    Agent(String),
+}
+
+impl Code {
+    /// Подпись поля — она же и называет вид.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Code::Machine(_) => "Код для второй машины",
+            Code::Agent(_) => "Код для агента",
+        }
+    }
+
+    /// Сама строка — та, которую человек копирует и передаёт.
+    pub fn text(&self) -> &str {
+        match self {
+            Code::Machine(s) | Code::Agent(s) => s,
+        }
+    }
+
+    /// Выдают ли этот код ЗДЕСЬ и можно ли выдать новый. У кода агента перевыпуска нет вовсе: он не одноразовый, адрес двери один,
+    /// и «Выдать новый код» означало бы смену ключа двери — то есть поломку всех уже выданных кодов без спроса.
+    pub fn reissuable(&self) -> bool {
+        matches!(self, Code::Machine(_))
+    }
+}
+
+/// Строка агента в списке разрешений — своего места гость не заводит (решение владельца 7.12: «ты хочешь изобрести велосипед?»).
+///
+/// Имени у него нет и взять его негде: самоназвания протокол гостя не несёт вовсе, а поле ввода в диалоге разрешения было бы новым
+/// органом ради украшения (замысел, «Место — там же, где все разрешения»). Поэтому слева от отпечатка стоит слово «Агент» — то же
+/// слово, которым его зовёт весь продукт.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum AgentRow {
+    /// Стучится незнакомый и ждёт решения. Орган у строки ОДИН — то же
+    /// «Разрешить», что у заявки партнёра, и оба ответа человек даёт в его
+    /// вопросе (`gui::save::ask_permission`: «Разрешить» и «Отклонить»).
+    /// Второй кнопки рядом не бывает (закон окна: в карточке кнопок в ряд по
+    /// две не бывает, а два ответа у вопроса — уже есть).
+    Waiting { key: iroh::EndpointId, text: String },
+    /// Пущен. Отзыв — та же «Отозвать разрешение», что у зачисленной стороны.
+    Allowed { key: iroh::EndpointId, text: String },
+}
+
+impl AgentRow {
+    /// Ключ строки — им адресуются и ответ на заявку, и отзыв.
+    pub fn key(&self) -> iroh::EndpointId {
+        match self {
+            AgentRow::Waiting { key, .. } | AgentRow::Allowed { key, .. } => *key,
+        }
+    }
+
+    /// Что человек читает в строке.
+    pub fn text(&self) -> &str {
+        match self {
+            AgentRow::Waiting { text, .. } | AgentRow::Allowed { text, .. } => text,
+        }
+    }
+}
+
+/// Что окно знает про агентов — одним предметом, собранным у двери и у списка гостей (`agents_now`).
+///
+/// Параметром, а не чтением из `Ui` внутри: `accepting_block` остаётся чистой, и состав строк проверяется прогоном, а не глазами
+/// на живом окне (тот же приём, что у `parties` рядом).
+#[derive(Debug, Default, Clone)]
+pub struct Agents {
+    /// Код агента строкой — адрес стоящей двери. `None` — двери нет, и кода у неё нет вовсе; это ответ, а не беда.
+    pub code: Option<String>,
+    /// Вид кода, названный человеком ПОСЛЕДНИМ: `true` — код агента (`Ui::code_for_agent`, там весь довод). Поле кода в группе
+    /// одно, и выбирать между двумя законными поводами иначе было бы нечем.
+    pub code_last: bool,
+    /// Кому разрешено (`guests::Guests::all`) — снимок из `Ui::agents`.
+    pub allowed: Vec<crate::guests::Guest>,
+    /// Кто на проводе прямо сейчас (`guest::Door::live`). Своего счёта «работает» продукт не заводит: это живость соединения.
+    pub live: Vec<iroh::EndpointId>,
+    /// Чей ключ ждёт решения человека — из того же списка заявок, которым ждут партнёры (`Ui::waiting`, случай `About::Guest`).
+    /// Второй дороги к ожиданию не заводим: у двери свой ответ на «кто ждёт» (`Door::waiting`) есть для НЕЁ самой, а на экране
+    /// заявка одна и та же.
+    pub waiting: Option<iroh::EndpointId>,
+}
+
 /// Блок зачисления в карточке, которая ЖДЁТ входящих (спека экрана, «У
 /// соединения, которое ждёт входящих»): код одной строкой, одно предложение
 /// о том, что с ним делать на той стороне, подпись списка и сами зачисленные
@@ -1192,8 +1322,8 @@ pub const REVOKE: &str = "Отозвать разрешение";
 /// и быть не может: такого счёта не существует.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Accepting {
-    /// Код подключения одной строкой, видимой глазом. `None` — кода ещё не
-    /// выдали в этом запуске программы.
+    /// Код одной строкой, видимой глазом, — вместе со своим ВИДОМ (`Code`).
+    /// `None` — кода ещё не выдали в этом запуске программы.
     ///
     /// **Почему именно «в этом запуске».** Секрет кода не хранится нигде
     /// (спека, «Тикет не хранится нигде после погашения»; книга держит лишь
@@ -1201,7 +1331,11 @@ pub struct Accepting {
     /// после перезапуска нечем. Это не недоделка: строку, которую нельзя
     /// восстановить, нельзя и украсть из файла. Человеку это ничего не
     /// стоит — «Выдать новый код» даёт новую.
-    pub code: Option<String>,
+    ///
+    /// Кода агента это свойство не касается: он не одноразовый и у нас не
+    /// хранится вовсе — это адрес двери, а свой ключ дверь читает с диска
+    /// при подъёме.
+    pub code: Option<Code>,
     /// Одно предложение о том, что с кодом делать (спека: «под ней одно
     /// предложение о том, что с ней делать на той стороне»).
     /// Причина, по которой кода у этой карточки не будет вовсе. `None` — сказать нечего, и строки нет: у группы кода пояснений не
@@ -1221,6 +1355,13 @@ pub struct Accepting {
     /// владельца 10.11: личность доказывает отпечаток, а предупреждение, висящее всегда, читаться перестаёт. Поля с таким смыслом здесь
     /// никогда и не было.)
     pub parties: Vec<PartyRow>,
+    /// Агенты — строками ТОГО ЖЕ списка: ждущий решения первым, за ним
+    /// пущенные. Пусто — агентов не касались вовсе, и строк нет.
+    ///
+    /// Ждущий идёт первым тем же правилом, каким ждущая карточка стоит первой
+    /// строкой в списке соединений (`link::list`): ответа ждут от человека, и
+    /// искать эту строку глазами он не должен.
+    pub agents: Vec<AgentRow>,
 }
 
 /// Слова о том, почему у карточки не будет кода, и сам разбор случаев переехали в бек задачей 6 (`codes`): отказ стоит у единственной
@@ -1240,18 +1381,29 @@ pub const BOOK_UNREAD_NOTE: &str = "Список разрешений не пр�
 pub use crate::peer::access_label;
 
 /// `parties` — `None`, если книга допуска не прочиталась (`Ui::book`): это НЕ «никого не зачислили», и говорится это разными словами.
+///
+/// `code` — живой код ДЛЯ ВТОРОЙ МАШИНЫ (`live_code`), `agents` — всё, что известно про агентов (`Agents`). Какой из двух кодов
+/// станет в поле, решается здесь и только здесь (`Ui::code_for_agent` — там довод, почему это признак, а не часы).
 pub fn accepting_block(
     cfg: &cfg::Cfg,
     c: &Connection,
     code: Option<&str>,
     parties: Option<&[crate::enrolled::Party]>,
+    agents: &Agents,
 ) -> Option<Accepting> {
-    // Блок — у карточки, которая ждёт входящих, и вопрос этот решается в
-    // одном месте (`link::waits_for_incoming`): роль и вид соединения. У
-    // карточки, где оба конца на этой машине, зачислять некого, и застрявшая
-    // в файле роль `accept` при `mode = "local"` не вправе нарисовать код
-    // для стороны, которой нет.
-    if !link::waits_for_incoming(c) {
+    // Блок — у карточки, которая ждёт входящих ИЛИ у которой база ЗДЕСЬ, и оба вопроса решаются в одном месте
+    // (`link::waits_for_incoming` и `cfg::Combo::base_is_here`): роль, вид соединения и место базы.
+    //
+    // **Вторая половина условия — правка задачи 5 работы 7.12.** Прежде блока не было у карточки «всё на одной машине»
+    // (`Combo::Alone` входящих не ждёт) и у карточки «подключаюсь сам, база здесь», а разрешения агенту живут именно здесь —
+    // «там же, где все разрешения» (решение владельца 7.12, оно же отвергло гостю собственное место на «Инструментах»). Без этой
+    // половины код агента, его заявку и отзыв показывать было бы негде, и весь круг знакомства оставался бы в командной строке.
+    //
+    // Карточке, у которой база на ТОМ компьютере (сочетания 3 и 5), агента не предлагают вовсе: к чужой базе гостя не пускают
+    // (решение владельца «только владелец базы пускает»), и дверь спрашивает это на каждом потоке (`guest::Door::admit`). У
+    // сочетания 3 блок всё равно есть — но по первой половине условия, ради кода для второй машины, и агентских строк в нём нет.
+    let base_here = cfg::Combo::of(c).base_is_here();
+    if !link::waits_for_incoming(c) && !base_here {
         return None;
     }
     // Названная кнопка обязана существовать у ЭТОЙ карточки. «Выдать код»
@@ -1272,10 +1424,14 @@ pub fn accepting_block(
     // Подпись есть ТОЛЬКО когда под ней есть строки. «Вы ещё никому не разрешили подключаться» — состояние словами на пустом месте: у
     // свежей карточки под кодом и так ничего нет, и сообщать об этом отдельной строкой незачем. Непрочитанная книга — другое дело: это
     // не пустота, а беда, и она говорится (`BOOK_UNREAD_NOTE`).
-    let enrolled = match parties {
-        None => BOOK_UNREAD_NOTE.to_string(),
-        Some([]) => String::new(),
-        Some(_) => "Кому разрешено подключаться".to_string(),
+    //
+    // Агентские строки считаются ДО подписи: подпись одна на весь список, и пустой её делает пустой список, а не пустая его
+    // половина (прежде карточка с разрешённым агентом и без зачисленных сторон стояла бы с безымянными строками).
+    let agent_rows = if base_here { agent_rows(agents) } else { Vec::new() };
+    let enrolled = match (parties, agent_rows.is_empty()) {
+        (None, _) => BOOK_UNREAD_NOTE.to_string(),
+        (Some([]), true) => String::new(),
+        _ => "Кому разрешено подключаться".to_string(),
     };
     let parties = parties
         .unwrap_or_default()
@@ -1296,7 +1452,46 @@ pub fn accepting_block(
             write: cfg.may_write(c) && p.peer_write,
         })
         .collect();
-    Some(Accepting { code: code.map(str::to_string), code_note, enrolled, parties })
+    // Какой из двух кодов в поле: тот, вид которого человек назвал последним действием (`Ui::code_for_agent`). Нет названного —
+    // берётся тот, что есть; двух строк разом в поле не бывает, поле одно (закон окна, «Группа „Код“»).
+    //
+    // Код агента показывается только там, где его и выдают: база ЗДЕСЬ. У сочетания 3 он не появится даже если дверь стоит ради
+    // карточки-соседки — пускать агента эта карточка не вправе, и показывать ему код было бы приглашением в чужую базу.
+    // Кода для второй машины нет там, где сказано, почему его не будет (`code_note`): иначе карточка писала бы словами «кода не
+    // будет» и тут же показывала бы его в поле. Запас кодов такой карточке строки и не положит (`codes::issue` отказывает тем же
+    // `no_code_note`), но мера на этот вопрос обязана быть одна, а не «обычно не бывает».
+    let machine = code.filter(|_| code_note.is_none()).map(|s| Code::Machine(s.to_string()));
+    let agent = base_here.then(|| agents.code.clone().map(Code::Agent)).flatten();
+    let code = if agents.code_last { agent.or(machine) } else { machine.or(agent) };
+    Some(Accepting { code, code_note, enrolled, parties, agents: agent_rows })
+}
+
+/// Строки агентов в списке разрешений: ждущий первым, за ним пущенные.
+///
+/// Ждущий стоит в списке, даже если его ключ УЖЕ разрешён (повторный стук того же устройства): строка ожидания отвечает на «что от
+/// меня хотят сейчас», а строка разрешения — на «кому я открыл машину», и это разные вопросы. Дублем это не станет на деле: дверь
+/// держит заявкой только НЕЗНАКОМЫЙ ключ (`guest::Door::admit` спрашивает список первым), то есть разрешённый до вопроса не
+/// доходит вовсе.
+fn agent_rows(agents: &Agents) -> Vec<AgentRow> {
+    let mut rows = Vec::new();
+    if let Some(key) = agents.waiting {
+        // «Агент» — слово словаря, и оно же единственное, чем гостя можно назвать: имени у него нет (докстрока `AgentRow`).
+        // Отпечаток — короткий, тем же видом и по тому же доводу, что у зачисленных сторон (`enroll::short_key`).
+        rows.push(AgentRow::Waiting {
+            key, text: format!("Агент {} просит разрешения", crate::enroll::short_key(&key.to_string()))
+        });
+    }
+    for g in &agents.allowed {
+        // «Работает сейчас» — это ЖИВОСТЬ соединения двери (`guest::Door::live` → `Channel::is_open`), а не отдельный счёт:
+        // второй он был бы мерой того же и разошёлся бы на первой брошенной задаче (замысел, «Живой реестр гостей не заводится»).
+        let working = agents.live.contains(&g.key);
+        let short = crate::enroll::short_key(&g.key.to_string());
+        rows.push(AgentRow::Allowed {
+            key: g.key,
+            text: if working { format!("Агент {short} — работает сейчас") } else { format!("Агент {short}") },
+        });
+    }
+    rows
 }
 
 /// Зеркало `accepting_block` для ЗОВУЩЕЙ карточки: куда вставить код и что
@@ -1617,6 +1812,14 @@ pub fn link_menu(ui: &Ui, selected: &str, primary: Option<LinkAct>) -> Vec<(&'st
     if !current {
         out.push(("Сделать текущим", LinkAct::MakeCurrent));
     }
+    // **«Пустить агента» — у карточки, у которой база ЗДЕСЬ, и ни у какой другой** (решение владельца 7.12: «только владелец базы
+    // пускает»). Ось одна и спрашивается в одном месте (`cfg::Combo::base_is_here`), то есть сочетания 1, 2 и 4 пункт получают, а
+    // 3 и 5 не получают его вовсе — ни пунктом, ни запертым пунктом: к чужой базе гостя не пускают, и предлагать тут нечего.
+    //
+    // Ждёт карточка вторую машину или нет, к этому отношения не имеет: одно про партнёра, другое про агента.
+    if cfg::Combo::of(c).base_is_here() {
+        out.push((LET_AGENT_IN, LinkAct::LetAgentIn));
+    }
     out.push(("Переименовать", LinkAct::Rename));
     // Необратимое — последним: спека («Удалить соединение» ниже всех
     // обратимых пунктов), и пустой список сюда не доходит вовсе — ранний
@@ -1677,6 +1880,14 @@ pub enum LinkAct {
     /// потому что заявка либо есть и тогда она главное действие предмета,
     /// либо её нет и пункт не о чем.
     Allow,
+    /// **Пустить агента**: открыть приём незнакомых агентских клиентов на срок двери и показать код агента в поле карточки.
+    ///
+    /// Живёт в СПИСКЕ подвала, а не на главной кнопке и не в группе кода (закон окна: «кнопки действия в этой группе не бывает —
+    /// действие живёт в подвале»; главная кнопка держит одно главное действие карточки, и у принимающей это «Выдать код»).
+    ///
+    /// Есть только у карточки, У КОТОРОЙ БАЗА ЗДЕСЬ (решение владельца 7.12: «только владелец базы пускает»). У остальных его нет
+    /// ВОВСЕ — не запертым пунктом: предлагать нечего (закон окна 1 и 7).
+    LetAgentIn,
     /// Удалить карточку из настроек — решение владельца 4.11, дословно:
     /// «давать, папку не трогать». Последний пункт меню у обеих ветвей
     /// `link_menu` (задача 3 плана «Карточка публикации и удаление»):
@@ -1696,14 +1907,19 @@ pub enum LinkAct {
 /// — а убирает такие только тик `prune_enrollment`), и человек, нажав кнопку
 /// ради живой второй, сверяет голосом отпечаток мёртвой первой, разрешает — и
 /// получает «отправить не удалось». Живая при этом ждёт ответа дальше.
-/// Ключ карточки возвращается ВМЕСТЕ с заявкой: искали по нему, и у найденной
-/// он есть по построению. Второй раз спрашивать его у самой заявки значило бы
-/// разбирать `Option` там, где ответ уже известен (карточки не бывает только у
-/// заявки гостя, а она по карточке и не ищется — `enroll::About::Guest`).
-fn request_to_answer(ui: &Ui, card: &str) -> Option<(crate::enroll::Request, crate::cfg::CardId)> {
+/// Ключ карточки наружу больше не едет: отвечает на заявку `gui::save::
+/// answer_request` ОТПЕЧАТКОМ (находка ревью задачи 4), и адресовать ответ
+/// карточкой он не умеет и не должен — у заявки гостя карточки нет вовсе
+/// (`enroll::About::Guest`).
+fn request_to_answer(ui: &Ui, card: &str) -> Option<crate::enroll::Request> {
     let key = key_of(ui, card)?;
-    let found = ui.waiting.lock().iter().find(|p| p.request.card() == Some(&key) && p.reachable()).map(|p| p.request.clone());
-    found.map(|r| (r, key))
+    ui.waiting.lock().iter().find(|p| p.request.card() == Some(&key) && p.reachable()).map(|p| p.request.clone())
+}
+
+/// Та же дорога к заявке АГЕНТА: у неё нет карточки, и ищется она по этому же признаку (`Request::card() == None`) — тем же
+/// списком и той же мерой «есть ли кому отвечать», что заявка партнёра.
+fn guest_request(ui: &Ui, key: iroh::EndpointId) -> Option<crate::enroll::Request> {
+    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.request.peer == key && p.reachable()).map(|p| p.request.clone())
 }
 
 /// Выдать код подключения карточке — тем же местом, каким его выдаёт набранный `1c-connect code` (`codes::issue`, там всё решение и все
@@ -1782,6 +1998,52 @@ fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
             Line { kind: Kind::Ok, text: crate::enrolled::revoked_words(card, key) }
         }
         Err(e) => Line { kind: Kind::Fail, text: e },
+    };
+    gui::note_line(ui, line);
+}
+
+/// Ответить на заявку агента — ТОТ ЖЕ вопрос и та же дорога, что у заявки партнёра.
+///
+/// Органа своего у этого ответа нет: диалог один (`gui::ask_permission`, он же и знает слова про гостя —
+/// `gui::save::permission_question`), ответ уезжает одной функцией (`gui::answer_request`), и адресуется он отпечатком, а не
+/// карточкой — у гостя её нет вовсе. Вторая кнопка «Разрешить» в подвале при этом не заводится: пункт без предмета не мог бы
+/// сказать, КОГО разрешают, — тот же довод, которым «Отозвать разрешение» уехало из меню в строку карточки.
+fn answer_agent(window: &mut Window, cx: &mut App, key: iroh::EndpointId) {
+    let Some(r) = guest_request(cx.global::<Ui>(), key) else {
+        // Заявки уже нет — ответили в другом окне, набранной командой или вышел срок. Молчать нельзя: человек нажал кнопку.
+        gui::note_line(
+            cx.global_mut::<Ui>(),
+            Line {
+                kind: Kind::Say, text: "Просьбу агента разрешать уже не нужно: на неё ответили или она устарела".into()
+            },
+        );
+        cx.refresh_windows();
+        return;
+    };
+    gui::ask_permission(window, cx, &r, move |d, _window, cx| {
+        // Имени карточки нет и быть не может (`enroll::About::Guest`) — поиск заявки идёт одним отпечатком.
+        gui::answer_request(cx.global_mut::<Ui>(), None, key, d);
+        cx.refresh_windows();
+    });
+}
+
+/// Снять разрешение у агента — та же «Отозвать разрешение», что у зачисленной стороны, и тем же адресом: ключом, который человек
+/// видит глазами в строке.
+///
+/// Запись и переспрос двери делает поток узла одним зовом (`Peer::revoke_agent` — там довод, почему вместе): окну остаётся слово.
+/// Живое соединение отозванного рубит сторож самой двери, и второй меры «а он ещё работает?» здесь нет.
+fn revoke_agent(ui: &mut Ui, key: iroh::EndpointId) {
+    let line = match ui.peer.as_ref() {
+        Some(peer) => {
+            peer.revoke_agent(key);
+            // Снимок правим сразу, не дожидаясь такта: человек нажал и обязан увидеть, что строки больше нет. Писатель списка
+            // при этом по-прежнему один — поток узла; это только показ, и ближайший такт его подтвердит (`reread_guests`).
+            ui.agents.retain(|g| g.key != key);
+            Line {
+                kind: Kind::Ok, text: format!("Агент {} больше не подключится", crate::enroll::short_key(&key.to_string()))
+            }
+        }
+        None => Line { kind: Kind::Warn, text: crate::peer::NOT_READY.to_string() },
     };
     gui::note_line(ui, line);
 }
@@ -1880,7 +2142,11 @@ fn deed_of(act: LinkAct) -> Option<crate::need::Deed> {
         LinkAct::Toggle => Some(Deed::Serve),
         LinkAct::ShowCode | LinkAct::NewCode => Some(Deed::IssueCode),
         LinkAct::Dial => Some(Deed::Connect),
-        LinkAct::Save | LinkAct::MakeCurrent | LinkAct::Rename | LinkAct::Allow | LinkAct::Delete => None,
+        // «Пустить агента» полей базы не спрашивает нарочно — тем же доводом, что выдача кода у `main_button` не заглядывает в
+        // замок: приём открывает дверь, а не обслуживание, и гость, которого впустили в пустую карточку, получит отказ словами на
+        // первом же потоке (`guest::Shut`). Запирать «Пустить агента» за незаполненный пароль базы значило бы не дать человеку
+        // даже начать договариваться с тем, кого он пускает.
+        LinkAct::Save | LinkAct::MakeCurrent | LinkAct::Rename | LinkAct::Allow | LinkAct::LetAgentIn | LinkAct::Delete => None,
     }
 }
 
@@ -2069,7 +2335,11 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             // якорь у блока кода на ближайшей отрисовке (`scroll_anchor`);
             // отказ выдачи её не взводит — везти не к чему.
             if r.is_ok() {
-                cx.global_mut::<Ui>().show_code = true;
+                let ui = cx.global_mut::<Ui>();
+                ui.show_code = true;
+                // Человек назвал ВИД кода: в поле станет код для второй машины, а не адрес двери, даже если агента пускали раньше
+                // (`Ui::code_for_agent`). Признак ставят ровно два действия, и это второе из них.
+                ui.code_for_agent = false;
                 // **Поле кода наполняет ОТРИСОВКА (`sync_issued`), а не эта ветка.** Здесь стоял `panel.update(...)`, и он ронял окно:
                 // кнопку «Выдать новый код» жмут В КАРТОЧКЕ, то есть из `cx.listener` самой панели, а значит панель уже занята — второй
                 // заход в неё падает. Та же мина, что ловили с просьбой «показать код» (коммит 17ddc19): обработчик панели не вправе
@@ -2092,7 +2362,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             cx.refresh_windows();
         }
         LinkAct::Allow => {
-            let Some((r, card)) = request_to_answer(cx.global::<Ui>(), subject) else {
+            let Some(r) = request_to_answer(cx.global::<Ui>(), subject) else {
                 // Заявки уже нет — успели ответить в другом окне или она
                 // ушла по сроку. Молчать нельзя: человек нажал кнопку.
                 gui::note_line(
@@ -2113,9 +2383,35 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             // очередь другая сторона.
             let (name, peer) = (subject.to_string(), r.peer);
             gui::ask_permission(window, cx, &r, move |d, _window, cx| {
-                gui::answer_request(cx.global_mut::<Ui>(), &card, &name, peer, d);
+                gui::answer_request(cx.global_mut::<Ui>(), Some(&name), peer, d);
                 cx.refresh_windows();
             });
+        }
+        // **Пустить агента**: приём открывает поток узла (`Peer::let_agent_in`), а окно говорит словами и переводит поле кода на
+        // вид «код агента». Самого кода здесь не ждём: он появится в карточке той отрисовкой, на которой дверь встанет
+        // (`agents_now` читает `Door::address`), и второго мнения о том, стоит ли дверь, окно не заводит.
+        LinkAct::LetAgentIn => {
+            let ui = cx.global_mut::<Ui>();
+            // **Признак вида ставится ДО отказа и остаётся даже если двери не будет.** Человек назвал вид, и поле обязано
+            // говорить о том, который он просил, — иначе он вставит в агентский клиент код машины (решение владельца 7.12).
+            ui.code_for_agent = true;
+            let line = match ui.peer.as_ref() {
+                Some(peer) => {
+                    peer.let_agent_in();
+                    // **Срок — здесь, а не в подписи кнопки** (решение владельца 7.12 и закон окна 4). Число одно на продукт и
+                    // берётся у того, кто им и распоряжается (`guest::RECEPTION`), а не пишется словами второй раз.
+                    Line {
+                        kind: Kind::Ok,
+                        text: format!(
+                            "Приём агента открыт на {} минут — передайте код для агента тому, кого пускаете",
+                            crate::guest::RECEPTION.as_secs() / 60
+                        ),
+                    }
+                }
+                None => Line { kind: Kind::Warn, text: crate::peer::NOT_READY.to_string() },
+            };
+            gui::note_line(cx.global_mut::<Ui>(), line);
+            cx.refresh_windows();
         }
         // Запись карточки держит сама панель (`Panel::save_card`): ей нужны
         // поля, вопрос про смену базы и `original`.
@@ -3083,8 +3379,10 @@ impl Panel {
         }
         let issued = {
             let ui = cx.global::<Ui>();
-            let card = resolve_selected(&ui.cfg, &self.selected).name.clone();
-            live_code(ui, &card, SystemTime::now()).unwrap_or_default()
+            let c = resolve_selected(&ui.cfg, &self.selected);
+            // Источник — тот же, что у подписи поля (`card_code`): иначе подпись называла бы один вид кода, а в поле лежал бы
+            // другой, и человек вставил бы в агентский клиент код машины.
+            card_code(ui, c, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default()
         };
         if self.fields.issued.read(cx).value() != issued.as_str() {
             self.fields.issued.update(cx, |s, cx| s.set_value(issued, window, cx));
@@ -3102,7 +3400,7 @@ impl Panel {
         }
         // Выданный код — в поле вместе с прочими (решение владельца 10.11): живой код этого запуска у ОТКРЫВАЕМОЙ карточки, а нет живого
         // — пусто, чтобы в поле не остался код соседней карточки.
-        let issued = live_code(cx.global::<Ui>(), &host.name, SystemTime::now()).unwrap_or_default();
+        let issued = card_code(cx.global::<Ui>(), host, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default();
         if self.fields.issued.read(cx).value() != issued.as_str() {
             self.fields.issued.update(cx, |s, cx| s.set_value(issued, window, cx));
         }
@@ -3430,7 +3728,7 @@ impl Panel {
             // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
             // `accepting_block` говорит про такой случай своими словами.
             let parties = ui.book.as_ref().map(|b| b.of(&c.id()));
-            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref())
+            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui))
         };
         let dialling = {
             let ui = cx.global::<Ui>();
@@ -3570,8 +3868,13 @@ impl Panel {
                 // решает `accepting_block`, здесь только виджеты.
                 Group::Accepting(block) => {
                     col = col.child(div().h(px(1.)).bg(caption.opacity(0.25)));
-                    let had_code = block.code.is_some();
-                    if had_code {
+                    // Подпись поля называет ВИД кода и берётся у самого кода (`Code::label`): подписи и значения, разъехавшиеся
+                    // по разным полям, отдали бы человеку код машины для вставки в агентский клиент (решение владельца 7.12).
+                    let code_label = block.code.as_ref().map(Code::label);
+                    // Перевыпуск есть только у кода для второй машины: адрес двери не одноразовый, и «Выдать новый» означало бы
+                    // смену ключа двери, то есть поломку всех уже выданных кодов без спроса (`Code::reissuable`).
+                    let reissuable = block.code.as_ref().is_some_and(Code::reissuable);
+                    if let Some(label) = code_label {
                         // **Код — ОДНОЙ строкой в поле, а не простынёй на экране** (решение владельца 10.11: «пиши его в одну строку, так, чтобы
                         // человек мог сам его скопировать из поля»). Прежде он рисовался текстом с переносом — четыреста тридцать два знака в
                         // шестнадцать строк, съедавшие карточку целиком, и выделить их мышью было нельзя: читать код незачем, его передают.
@@ -3600,12 +3903,7 @@ impl Panel {
                         // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
                         // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
                         // ровно до снимка.
-                        col = col.child(parts::field_icon(
-                            caption,
-                            "Код подключения",
-                            Self::input(&self.fields.issued, accent, window, cx),
-                            copy,
-                        ));
+                        col = col.child(parts::field_icon(caption, label, Self::input(&self.fields.issued, accent, window, cx), copy));
                     }
                     if let Some(why) = block.code_note {
                         col = col.child(div().text_size(px(12.)).text_color(caption).child(why));
@@ -3616,7 +3914,7 @@ impl Panel {
                     // И только там, где код УЖЕ ЕСТЬ: это перевыпуск. Пока кода нет, выдаёт его главная кнопка подвала («Выдать код»), и
                     // вторая кнопка рядом, названная «Выдать новый код», предлагала бы то же дело вторым органом и чужим словом — найдено
                     // своим же обходом окна 10.11.
-                    if had_code {
+                    if reissuable {
                         let card = card_name.clone();
                         // Кнопка во всю ширину — одна из двух законных форм кнопки в карточке (закон окна, «Кнопки в карточке: ровно две
                         // формы»; вторая — значок справа от поля, им здесь сделано копирование). Короткая кнопка посреди строки была третьей
@@ -3629,6 +3927,9 @@ impl Panel {
                     if !block.enrolled.is_empty() {
                         col = col.child(div().text_size(px(12.)).text_color(caption).child(block.enrolled));
                     }
+                    // Сколько строк зачисленных сторон пойдёт выше агентских — от этого зависит только черта перед первой
+                    // агентской: первой строке под подписью черта не нужна, а стыку между половинами списка — нужна.
+                    let parties_above = block.parties.len();
                     for (n, p) in block.parties.into_iter().enumerate() {
                         let card = card_name.clone();
                         let key = p.key;
@@ -3663,6 +3964,38 @@ impl Panel {
                                     revoke_party(cx.global_mut::<Ui>(), &card, key);
                                     cx.refresh_windows();
                                 }))),
+                        );
+                    }
+                    // **Агенты — строками ТОГО ЖЕ списка, своего места у них нет** (решение владельца 7.12). Строение строки то
+                    // же, что у зачисленной стороны: слова сверху, кнопка под ними во всю ширину — и по тому же доводу (третьей
+                    // формы кнопки в карточке не бывает).
+                    //
+                    // Органов у строки один, а не два: ждущему — «Разрешить», и ОБА ответа человек даёт в его вопросе
+                    // (`gui::ask_permission`: «Разрешить» и «Отклонить»); пущенному — «Отозвать разрешение», та же, что у
+                    // партнёра. Кнопок в ряд по две закон окна не знает.
+                    for (n, row) in block.agents.into_iter().enumerate() {
+                        let key = row.key();
+                        let button = match &row {
+                            AgentRow::Waiting { .. } => {
+                                parts::button_wide(("agent", n), gui::ALLOW).on_click(cx.listener(move |_, _, window, cx| {
+                                    answer_agent(window, cx, key);
+                                }))
+                            }
+                            AgentRow::Allowed { .. } => {
+                                parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
+                                    revoke_agent(cx.global_mut::<Ui>(), key);
+                                    cx.refresh_windows();
+                                }))
+                            }
+                        };
+                        if n > 0 || parties_above > 0 {
+                            col = col.child(div().h(px(1.)).bg(caption.opacity(0.25)));
+                        }
+                        col = col.child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(row.text().to_string()))
+                                .child(button),
                         );
                     }
                 }
@@ -4742,9 +5075,10 @@ mod tests {
         found_text, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question, pick_face, profile_label,
         project_facts, project_menu, project_rows, publication_switch_label, reason, request_to_answer, resolve_selected, row_marks,
         save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject,
-        undecryptable_line, window_radius, Body, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES,
-        GATE_WORD, NOT_ACCEPTING_NOTE, OFF_WORD, ONBOARDING_ASK, ROLE_UNKNOWN_NOTE,
+        undecryptable_line, window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE,
+        DELETE_CONFIRM_YES, GATE_WORD, LET_AGENT_IN, NOT_ACCEPTING_NOTE, OFF_WORD, ONBOARDING_ASK, ROLE_UNKNOWN_NOTE,
     };
+    use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
     use crate::editors;
     use crate::gui::link;
@@ -6255,6 +6589,9 @@ mod tests {
             vec![
                 // «Сделать текущим» у нетекущей карточки — главное, зачем это меню открывают (решение владельца 10.11).
                 ("Сделать текущим", LinkAct::MakeCurrent),
+                // «Пустить агента» у нетекущей карточки ОСТАЁТСЯ (задача 5 работы 7.12) — по тому же доводу, по которому
+                // остаётся код: приём открывает дверь этой машины, а не чужую связь, и спрашивает он одну ось — где база.
+                (LET_AGENT_IN, LinkAct::LetAgentIn),
                 ("Переименовать", LinkAct::Rename),
                 ("Удалить соединение", LinkAct::Delete),
             ],
@@ -6274,7 +6611,7 @@ mod tests {
     #[test]
     fn link_items_carry_their_own_actions_not_project_operations() {
         let acts: Vec<LinkAct> = link_menu(&ui_link_accept_waiting(), "", None).iter().map(|(_, a)| *a).collect();
-        assert_eq!(acts, vec![LinkAct::Rename, LinkAct::Delete]);
+        assert_eq!(acts, vec![LinkAct::LetAgentIn, LinkAct::Rename, LinkAct::Delete]);
         // Заглушек в меню больше нет вовсе: `act_not_yet`, которая
         // объясняла, почему «Показать код» и «Отозвать разрешение» ничего не
         // делают, снята вместе с ними — код настоящий (`issue_code`), а
@@ -6301,9 +6638,9 @@ mod tests {
     fn the_link_menu_lists_exactly_these_items_for_one_subject() {
         assert_eq!(
             link_menu(&ui_link_accept_waiting(), "", None),
-            // Принимающая текущая карточка: связь ей не предлагают (звонить некому), код ушёл из меню целиком, остались правка имени и
-            // удаление — необратимое последним.
-            vec![("Переименовать", LinkAct::Rename), ("Удалить соединение", LinkAct::Delete)],
+            // Принимающая текущая карточка с базой ЗДЕСЬ: связь ей не предлагают (звонить некому), код ушёл из меню целиком,
+            // остались «Пустить агента» (её база — её и пускать), правка имени и удаление — необратимое последним.
+            vec![(LET_AGENT_IN, LinkAct::LetAgentIn), ("Переименовать", LinkAct::Rename), ("Удалить соединение", LinkAct::Delete)],
         );
     }
 
@@ -6315,10 +6652,13 @@ mod tests {
     /// лишний пункт).
     #[test]
     fn the_menu_of_a_card_ends_with_delete_and_the_whole_list_is_pinned() {
-        assert_eq!(menu_labels(&ui_current_card()), vec!["Переименовать", "Удалить соединение"]);
-        // Нетекущая принимающая карточка несёт свой код и ничего про связь
-        // (спека 4 ревью задач 6 и 7).
-        assert_eq!(menu_labels_of(&ui_other_card(), "Василёк"), vec!["Сделать текущим", "Переименовать", "Удалить соединение"],);
+        assert_eq!(menu_labels(&ui_current_card()), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
+        // Нетекущая принимающая карточка несёт свой код, своё «Пустить агента» и ничего про связь
+        // (спека 4 ревью задач 6 и 7; про агента — задача 5 работы 7.12).
+        assert_eq!(
+            menu_labels_of(&ui_other_card(), "Василёк"),
+            vec!["Сделать текущим", LET_AGENT_IN, "Переименовать", "Удалить соединение"],
+        );
     }
 
     /// Вопрос перед удалением называет карточку по имени и обещает словами
@@ -6847,8 +7187,9 @@ mod tests {
         // сильнее разрешения другой).
         let cfg = crate::cfg::Cfg { write: crate::cfg::WriteCeiling::ReadWrite, ..Default::default() };
         let card = Connection { write: "read_write".into(), ..accepting_card() };
-        let b = accepting_block(&cfg, &card, Some("КОД-СТРОКА"), Some(&parties)).expect("принимающая карточка обязана нести блок");
-        assert_eq!(b.code.as_deref(), Some("КОД-СТРОКА"));
+        let b = accepting_block(&cfg, &card, Some("КОД-СТРОКА"), Some(&parties), &Agents::default())
+            .expect("принимающая карточка обязана нести блок");
+        assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "и поле называет ВИД кода: он для второй машины");
         // Пояснения у кода нет: код лежит в поле, и говорить про него словами незачем (закон окна).
         assert_eq!(b.code_note, None);
         assert_eq!(b.enrolled, "Кому разрешено подключаться", "подпись списка, а не счёт: предела числу зачисленных нет");
@@ -6914,7 +7255,7 @@ mod tests {
                 peer_write,
                 base: None,
             }];
-            accepting_block(cfg, c, None, Some(&party)).expect("блок есть").parties[0].access
+            accepting_block(cfg, c, None, Some(&party), &Agents::default()).expect("блок есть").parties[0].access
         };
 
         let open = crate::cfg::Cfg { write: crate::cfg::WriteCeiling::ReadWrite, ..Default::default() };
@@ -6946,10 +7287,10 @@ mod tests {
     #[test]
     fn an_unread_book_is_not_an_empty_one() {
         let cfg = crate::cfg::Cfg::default();
-        let unread = accepting_block(&cfg, &accepting_card(), None, None).expect("блок есть");
+        let unread = accepting_block(&cfg, &accepting_card(), None, None, &Agents::default()).expect("блок есть");
         assert_eq!(unread.enrolled, BOOK_UNREAD_NOTE);
         assert!(unread.parties.is_empty(), "показывать нечего — но и говорить «никого» нельзя");
-        let empty = accepting_block(&cfg, &accepting_card(), None, Some(&[])).expect("блок есть");
+        let empty = accepting_block(&cfg, &accepting_card(), None, Some(&[]), &Agents::default()).expect("блок есть");
         // Пусто — и подписи нет вовсе: «вы ещё никому не разрешили» было состоянием словами на пустом месте.
         assert_eq!(empty.enrolled, "");
         assert_ne!(unread.enrolled, empty.enrolled, "два разных случая — два разных ответа человеку");
@@ -6969,8 +7310,8 @@ mod tests {
     #[test]
     fn a_card_whose_base_is_elsewhere_issues_a_code_too() {
         let there = Connection { base_here: false, ..accepting_card() };
-        let b = accepting_block(&crate::cfg::Cfg::default(), &there, Some("КОД-СТРОКА"), Some(&[])).expect("блок есть");
-        assert_eq!(b.code.as_deref(), Some("КОД-СТРОКА"), "выданный код карточка предлагает передать");
+        let b = accepting_block(&crate::cfg::Cfg::default(), &there, Some("КОД-СТРОКА"), Some(&[]), &Agents::default()).expect("блок есть");
+        assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "выданный код карточка предлагает передать");
         assert_eq!(b.code_note, None, "и объяснять, почему кода не будет, больше нечего");
 
         let mut ui = ui_for("accept", "tunnel", false);
@@ -7008,9 +7349,13 @@ mod tests {
         assert_eq!(button.label, "", "кода не будет: неизвестно даже, что эта карточка делает");
         assert_eq!(button.act, None);
         assert_eq!(button.why, None);
-        // И блока кода у такой карточки нет вовсе — ни кода, ни объяснения
-        // про базу: про роль сказано там, где человек нажимает.
-        assert!(accepting_block(&ui.cfg, ui.cfg.current(), Some("КОД"), Some(&[])).is_none());
+        // И кода для второй машины карточка не несёт — зато ПРИЧИНУ несёт, и причина эта про роль (`ROLE_UNKNOWN_NOTE`): база у
+        // неё здесь (застрявшее слово роли читается как «подключаюсь сам», `Combo::of`), значит блок разрешений у неё есть — там
+        // живут агенты, — а кода в блоке нет и сказано почему. До задачи 5 работы 7.12 блока не было вовсе, и `ROLE_UNKNOWN_NOTE`
+        // в карточке не показывался ни в одном состоянии.
+        let b = accepting_block(&ui.cfg, ui.cfg.current(), Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        assert_eq!(b.code, None, "кода для второй машины такой карточке не дают: неизвестно даже, что она делает");
+        assert_eq!(b.code_note, Some(ROLE_UNKNOWN_NOTE), "и причина названа там, где человек ищет код");
         ui.cfg.current_mut().role = "accept".into();
         assert_eq!(main_button(&ui, &name, Dirty::No).label, "Выдать код", "узнанная роль возвращает кнопку");
     }
@@ -7056,23 +7401,209 @@ mod tests {
     /// что у `base_fields_note`), и не врёт, будто код есть.
     #[test]
     fn a_card_without_a_code_yet_says_how_to_get_one() {
-        let b = accepting_block(&crate::cfg::Cfg::default(), &accepting_card(), None, Some(&[])).expect("блок есть и без кода");
+        let b = accepting_block(&crate::cfg::Cfg::default(), &accepting_card(), None, Some(&[]), &Agents::default())
+            .expect("блок есть и без кода");
         assert_eq!(b.code, None);
         assert_eq!(b.code_note, None, "кода ещё нет — и слов об этом тоже: кнопка подвала называет себя сама");
         assert_eq!(b.enrolled, "");
         assert!(b.parties.is_empty());
     }
 
-    /// У зовущей карточки своего кода не бывает — он приходит с той стороны;
-    /// у локальной нет и той стороны. Застрявшая в файле роль `accept` при
-    /// `mode = "local"` блок не рисует: та же защита, что у `shown_fields`.
+    /// Кода ДЛЯ ВТОРОЙ МАШИНЫ у зовущей карточки не бывает — он приходит с той стороны; у локальной нет и той стороны. Застрявшая
+    /// в файле роль `accept` при `mode = "local"` его не рисует: та же защита, что у `shown_fields`.
+    ///
+    /// **А блок разрешений у них есть, и это правка задачи 5 работы 7.12.** Он не про один код: в нём живут агенты, а их пускает
+    /// любая карточка, у которой база ЗДЕСЬ (решение владельца 7.12). Проверяется поэтому не «блока нет», а «кода в блоке нет»:
+    /// первое было бы прежним утверждением, которое как раз и прятало от человека весь круг знакомства с агентом.
     #[test]
-    fn only_a_card_that_waits_for_incoming_has_a_code_block() {
+    fn only_a_card_that_waits_for_incoming_has_a_code_for_the_other_machine() {
         let cfg = crate::cfg::Cfg::default();
-        let dial = Connection { mode: "tunnel".into(), role: "dial".into(), ..Default::default() };
-        assert!(accepting_block(&cfg, &dial, Some("КОД"), Some(&[])).is_none());
-        let stuck_local = Connection { mode: "local".into(), role: "accept".into(), ..Default::default() };
-        assert!(accepting_block(&cfg, &stuck_local, Some("КОД"), Some(&[])).is_none(), "на одной машине зачислять некого");
+        for (what, c) in [
+            ("зовущая, база здесь", Connection { mode: "tunnel".into(), role: "dial".into(), ..Default::default() }),
+            ("всё на одной машине", Connection { mode: "local".into(), role: "accept".into(), ..Default::default() }),
+        ] {
+            let b = accepting_block(&cfg, &c, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+            assert_eq!(b.code, None, "{what}: кода для второй машины ей не рисуют");
+            assert_eq!(b.code_note, Some(NOT_ACCEPTING_NOTE), "{what}: и сказано почему");
+        }
+        // А база на ТОМ компьютере у зовущей карточки — ни кода, ни агентов, ни блока: пускать к чужой базе нельзя никого
+        // (решение владельца «только владелец базы пускает»), и предлагать тут нечего.
+        let there = Connection { mode: "tunnel".into(), role: "dial".into(), base_here: false, ..Default::default() };
+        assert!(accepting_block(&cfg, &there, Some("КОД"), Some(&[]), &Agents::default()).is_none());
+    }
+
+    /// Задача 5 работы 7.12, шаг 0: **пустить агента можно только к СВОЕЙ базе** (решение владельца 7.12, дословно: «только
+    /// владелец базы пускает»).
+    ///
+    /// Хозяин той базы разрешал ЭТОЙ МАШИНЕ, а не произвольному устройству её владельца, и путать одно с другим нельзя. Поэтому у
+    /// сочетаний 3 и 5 действия нет ВОВСЕ — не запертым пунктом (закон окна 1 и 7: предлагать нечего — слот пуст).
+    ///
+    /// Ось спрашивается в одном месте (`cfg::Combo::base_is_here`), и тест гонит все пять сочетаний, а не два интересных: вторая
+    /// мера на этот вопрос — главный разряд дефектов этой ветки.
+    #[test]
+    fn letting_an_agent_in_is_offered_only_where_the_base_is_here() {
+        // сочетание, режим, роль, база здесь, предлагается ли действие
+        let table = [
+            (cfg::Combo::Alone, "local", "accept", true, true),
+            (cfg::Combo::AcceptBaseHere, "tunnel", "accept", true, true),
+            (cfg::Combo::AcceptBaseThere, "tunnel", "accept", false, false),
+            (cfg::Combo::DialBaseHere, "tunnel", "dial", true, true),
+            (cfg::Combo::DialBaseThere, "tunnel", "dial", false, false),
+        ];
+        for (combo, mode, role, base_here, offered) in table {
+            let mut ui = ui_for(role, mode, false);
+            ui.cfg.current_mut().base_here = base_here;
+            let name = ui.cfg.current().name.clone();
+            assert_eq!(cfg::Combo::of(ui.cfg.current()), combo, "прибор теста собрал не то сочетание: {mode}/{role}/{base_here}");
+            let menu = link_menu(&ui, &name, None);
+            assert_eq!(
+                menu.iter().any(|(label, act)| *act == LinkAct::LetAgentIn && *label == LET_AGENT_IN),
+                offered,
+                "{combo:?}: {menu:?}"
+            );
+            // Ни одного ДРУГОГО органа про агента там, где действия нет: ни запертого пункта, ни слов о том, почему нельзя.
+            if !offered {
+                assert!(!menu.iter().any(|(label, _)| label.contains("гент")), "{combo:?}: {menu:?}");
+            }
+            // И на главной кнопке его нет ни у кого: главное действие карточки одно, а это — прочее (закон окна о подвале).
+            assert_ne!(main_button(&ui, &name, Dirty::No).act, Some(LinkAct::LetAgentIn), "{combo:?}");
+        }
+    }
+
+    /// Задача 5 работы 7.12, шаг 4: **подпись действия без числа и без чужого бренда.**
+    ///
+    /// Число (пятнадцать минут приёма) — состояние, а подпись называет предмет (закон окна 4); имя чужого продукта устареет вместе
+    /// с их ребрендингом (анти-цель замысла), и выпущенные комплекты не должны устаревать вместе с ним.
+    #[test]
+    fn the_action_names_the_deed_without_a_number_and_without_a_brand() {
+        assert!(!LET_AGENT_IN.chars().any(char::is_numeric), "срок живёт в строке состояния, не в подписи: {LET_AGENT_IN}");
+        for brand in ["thunderbolt", "Thunderbolt", "volt", "Volt", "mcp", "MCP"] {
+            assert!(!LET_AGENT_IN.contains(brand), "чужого имени в словах окна нет: {LET_AGENT_IN}");
+        }
+        assert!(LET_AGENT_IN.contains("агент"), "предмет называется словом словаря: {LET_AGENT_IN}");
+    }
+
+    /// Задача 5 работы 7.12, шаг 2а: **заявка агента видна в окне, и на неё есть чем ответить.**
+    ///
+    /// Дыра плана, найденная исполнителем задачи 4: строка заявки и «Разрешить» ключевались карточкой, а у гостя карточки нет
+    /// вовсе (`enroll::About::Guest`). Без этого круг знакомства работал только из командной строки.
+    ///
+    /// Падал так: `gui::answer_request` искала заявку по `CardId` (`p.request.card() == Some(card)`) — для гостя это `None`
+    /// всегда, то есть «Разрешить» было мертво.
+    #[test]
+    fn a_waiting_guest_is_shown_with_something_to_answer_it_with() {
+        use crate::enroll::{About, Decision, Request};
+        let key = a_key(3);
+        let short = crate::enroll::short_key(&key.to_string());
+        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
+        let agents = Agents { waiting: Some(key), ..Default::default() };
+        let b = accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &agents).expect("блок есть");
+        let [AgentRow::Waiting { key: shown, text }] = &b.agents[..] else {
+            panic!("ждущий агент обязан дать строку в окне: {:?}", b.agents)
+        };
+        assert_eq!(*shown, key, "ответ адресуется КЛЮЧОМ, а не разбором строки с экрана");
+        assert!(text.contains("Агент"), "слово словаря — имени у агента нет и взять его негде: {text}");
+        assert!(text.contains(&short), "короткий отпечаток: {text}");
+        assert!(!text.contains(&key.to_string()), "полного ключа на экране не бывает (закон окна 6): {text}");
+        assert_eq!(b.enrolled, "Кому разрешено подключаться", "в списке есть строка — значит есть и подпись");
+
+        // ДВА ответа — у вопроса, который открывает эта строка, и вопрос один на партнёра и на агента.
+        let (message, detail) = crate::gui::permission_question(&Request { peer: key, about: About::Guest });
+        assert!(message.contains("агента"), "{message}");
+        assert!(detail.contains(&short), "сверяют тот же отпечаток, что в строке: {detail}");
+        assert_eq!((crate::gui::ALLOW, crate::gui::DENY), ("Разрешить", "Отклонить"), "два ответа, и слова у них те же");
+
+        // И ответ уходит ТОЙ ЖЕ дорогой, что ответ партнёру — второй не заводим.
+        let mut ui = Ui::for_test();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        ui.waiting.take(crate::gui::Pending::new(Request { peer: key, about: About::Guest }, tx));
+        crate::gui::answer_request(&mut ui, None, key, Decision::Allow);
+        assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение человека обязано доехать до разговора гостя");
+    }
+
+    /// Задача 5 работы 7.12, шаг 3: **агент стоит в списке разрешённых своим словом**, и «работает сейчас» у него — живость
+    /// соединения двери, а не отдельный счёт (`guest::Door::live` → `Channel::is_open`).
+    #[test]
+    fn a_guest_stands_in_the_allowed_list_as_an_agent() {
+        let (idle, busy) = (a_key(4), a_key(5));
+        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
+        let agents = Agents {
+            allowed: vec![crate::guests::Guest { key: idle, since: 1 }, crate::guests::Guest { key: busy, since: 2 }],
+            live: vec![busy],
+            ..Default::default()
+        };
+        let b = accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &agents).expect("блок есть");
+        let [AgentRow::Allowed { key: first, text: quiet }, AgentRow::Allowed { key: second, text: working }] = &b.agents[..] else {
+            panic!("две строки разрешённых агентов: {:?}", b.agents)
+        };
+        assert_eq!((*first, *second), (idle, busy), "отзыв адресуется ключом строки");
+        for (text, key) in [(quiet, idle), (working, busy)] {
+            assert!(text.contains("Агент"), "{text}");
+            assert!(text.contains(&crate::enroll::short_key(&key.to_string())), "{text}");
+            assert!(!text.contains(&key.to_string()), "полного ключа на экране не бывает: {text}");
+        }
+        assert!(working.contains("работает сейчас"), "живое соединение сказано словами: {working}");
+        assert!(!quiet.contains("работает"), "а молчащему этого не обещают: {quiet}");
+    }
+
+    /// Задача 5 работы 7.12, шаг 6: **код в поле называет свой ВИД, и видов два** (решение владельца 7.12).
+    ///
+    /// У карточки «принимаю подключения» × «база здесь» законны оба повода, а поле кода в группе одно: безымянное отдало бы
+    /// человеку код МАШИНЫ для вставки в агентский клиент. Показывается тот вид, который человек назвал последним.
+    #[test]
+    fn the_code_field_names_which_of_the_two_codes_it_shows() {
+        let card = accepting_card();
+        let cfg = cfg::Cfg::default();
+        let agent = Agents { code: Some("endpointАДРЕС".into()), ..Default::default() };
+        let asked_agent = Agents { code_last: true, ..agent.clone() };
+
+        // Назвали код машины последним — он и в поле, и подпись про него.
+        let machine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &agent).expect("блок есть").code;
+        assert_eq!(machine, Some(Code::Machine("КОД-МАШИНЫ".into())));
+        assert_eq!(machine.as_ref().map(Code::label), Some("Код для второй машины"));
+
+        // Назвали код агента — в поле он, и подпись сменилась вместе со значением: разъехаться им негде, вид держит сам тип.
+        let mine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &asked_agent).expect("блок есть").code;
+        assert_eq!(mine, Some(Code::Agent("endpointАДРЕС".into())));
+        assert_eq!(mine.as_ref().map(Code::label), Some("Код для агента"));
+        assert!(!mine.as_ref().unwrap().reissuable(), "перевыпуска у адреса двери нет: он не одноразовый");
+
+        // Второго кода нет — показывается тот, что есть, какой бы вид ни называли последним: пустое поле рядом с живым кодом было
+        // бы третьим состоянием, которого у поля не бывает.
+        let only_agent = accepting_block(&cfg, &card, None, Some(&[]), &agent).expect("блок есть").code;
+        assert_eq!(only_agent, Some(Code::Agent("endpointАДРЕС".into())));
+        let only_machine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &Agents { code_last: true, ..Default::default() })
+            .expect("блок есть")
+            .code;
+        assert_eq!(only_machine, Some(Code::Machine("КОД-МАШИНЫ".into())));
+
+        // А карточке, у которой база на ТОМ компьютере, код агента не показывают даже когда дверь стоит ради соседней карточки:
+        // пускать агента она не вправе, и показать ему код значило бы пригласить в чужую базу.
+        let there = Connection { base_here: false, ..accepting_card() };
+        let b = accepting_block(&cfg, &there, None, Some(&[]), &asked_agent).expect("блок есть");
+        assert_eq!(b.code, None, "кода агента у чужой базы не бывает");
+        assert!(b.agents.is_empty(), "и агентских строк тоже: разрешать ей некого");
+    }
+
+    /// Задача 5 работы 7.12, шаг 1: карточке «всё на одной машине» группа разрешений нужна, и до этой работы её не было вовсе
+    /// (`Combo::Alone` входящих не ждёт, `accepting_block` отдавала `None`).
+    ///
+    /// Своего места агенту не заводят (решение владельца: «ты хочешь изобрести велосипед?») — значит показать его можно только
+    /// здесь, и без этой группы человек с карточкой «всё на одной машине» не увидел бы ни кода агента, ни его стука, ни отзыва.
+    #[test]
+    fn the_single_machine_card_has_a_place_for_agents() {
+        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
+        assert_eq!(cfg::Combo::of(&alone), cfg::Combo::Alone, "тест про сочетание 1, а оно получилось другим");
+        let groups = card_view(
+            &alone,
+            cfg::shown_fields(&alone),
+            accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &Agents::default()),
+            None,
+        );
+        assert!(
+            groups.iter().any(|g| matches!(g, Group::Accepting(_))),
+            "группе разрешений в карточке «всё на одной машине» быть обязано: больше агента показать негде"
+        );
     }
 
     /// Задача 6: закрытый без ответа диалог заявку не снимает, и человек
@@ -7173,12 +7704,12 @@ mod tests {
         ui.waiting.take(crate::gui::Pending::new(first, first_tx));
         let (second_tx, _second_rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), second_tx));
-        assert_eq!(request_to_answer(&ui, &card).map(|(r, _)| r.peer), Some(a_key(4)), "обе живы — спрашивают про первую");
+        assert_eq!(request_to_answer(&ui, &card).map(|r| r.peer), Some(a_key(4)), "обе живы — спрашивают про первую");
 
         // Разговор первой кончился: приёмник её решения уронен.
         drop(first_rx);
         assert_eq!(
-            request_to_answer(&ui, &card).map(|(r, _)| r.peer),
+            request_to_answer(&ui, &card).map(|r| r.peer),
             Some(a_key(3)),
             "диалог обязан показать отпечаток той стороны, которой ответ ещё дойдёт"
         );
@@ -7213,7 +7744,7 @@ mod tests {
         assert!(ui.log.last().unwrap().line.text.contains("истёк"), "{:?}", ui.log.last());
 
         // И карточка больше не велит передавать то, чего нет.
-        let b = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[])).expect("блок есть");
+        let b = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &Agents::default()).expect("блок есть");
         assert!(b.code.is_none());
         assert_eq!(b.code_note, None, "«кода пока нет» человек видит по пустому полю и по кнопке, которая так и называется");
     }

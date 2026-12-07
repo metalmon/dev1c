@@ -1261,7 +1261,10 @@ async fn sync_folder(
         say(tx, common::Event::Say(line))
     })
     .await;
-    control.end(None).await;
+    // Та сторона узнаёт об отказе общими словами — по той же причине, по которой
+    // их говорит `serve_folder`: подробность про НАШ диск остаётся у нас.
+    let last = out.as_ref().err().map(|_| crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, crate::folder::exchange::NOT_READY_THERE));
+    control.end(last).await;
     out
 }
 
@@ -1305,8 +1308,12 @@ async fn serve_folder(
         Ok(done) => say(tx, common::Event::Ok(crate::folder::exchange::said(&done))),
         Err(why) => {
             // Отказ уезжает ТОЙ стороне: она нажимала кнопку и ждёт ответа, а
-            // молчание она прочитала бы как обрыв.
-            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, why.clone());
+            // молчание она прочитала бы как обрыв. Но уезжают ОБЩИЕ слова, а не
+            // наша подробность: в ней наш путь к папке и звенья чтения
+            // настроек, и той стороне они не говорят ничего полезного, зато
+            // рассказывают про наш диск (находка проверки безопасности 7.12).
+            // Подробность остаётся в нашем журнале строкой ниже.
+            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, crate::folder::exchange::NOT_READY_THERE);
             let _ = crate::wire::Frame::write(control.says(), &crate::wire::Msg::FolderNo(no)).await;
             say(tx, common::Event::Fail(format!("Папка не обменялась: {why}")));
         }

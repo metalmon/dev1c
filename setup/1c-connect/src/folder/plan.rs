@@ -62,6 +62,25 @@ pub enum Why {
     WeOnlyRead,
 }
 
+impl Why {
+    /// **Совет: что человек может сделать.** Отказ без него — это сообщение о беде, а не помощь: он оставляет человека с
+    /// названной причиной и без выхода. Приём тот же, что у отказов платформы (`platform::Why::advice`), и заводится он здесь по
+    /// той же надобности.
+    ///
+    /// Советы разные нарочно, хотя причины рядом: «переименуйте один из двух» и «попросите разрешить запись» это разные действия, и
+    /// подсказать их обобщённо значит не подсказать ничего.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Why::Name => "Переименуйте файл: уберите из имени знаки, которых Windows не допускает.",
+            Why::TooLong => "Положите файл в папку с коротким именем или сократите имя.",
+            Why::NotOurs => "Такой файл не обменивается. Если он вам нужен, положите его в саму папку обмена.",
+            Why::TwoNames => "Переименуйте один из двух файлов: у Windows это одно имя.",
+            Why::TheyOnlyRead => "Попросите разрешить запись в окне программы на том компьютере.",
+            Why::WeOnlyRead => "Разрешите запись в меню значка, если хотите принимать файлы.",
+        }
+    }
+}
+
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match self {
@@ -394,6 +413,44 @@ mod tests {
         );
         assert!(acts.iter().all(|a| matches!(a, Act::Skip(_, Why::NotOurs))), "ни одной записи за пределы папки: {acts:?}");
         assert_eq!(acts.len(), 4, "и ни один из четырёх не потерялся молча");
+    }
+
+    /// Все виды отказа — списком, полнота которого держится компилятором.
+    ///
+    /// Перебор ниже без заглушки: новый вид отказа не скомпилируется, пока его не допишут В ЭТОТ ЖЕ список, стоящий строкой выше.
+    /// Это и есть вся защита от «завели седьмую причину и забыли проверить её слова».
+    fn every_why() -> Vec<Why> {
+        let all = vec![Why::Name, Why::TooLong, Why::NotOurs, Why::TwoNames, Why::TheyOnlyRead, Why::WeOnlyRead];
+        for w in &all {
+            match w {
+                Why::Name | Why::TooLong | Why::NotOurs | Why::TwoNames | Why::TheyOnlyRead | Why::WeOnlyRead => {}
+            }
+        }
+        all
+    }
+
+    /// **Ни одного кухонного слова в отказах обмена** (шаг 1 задачи 8 плана). Тот же приём, что у отказов платформы: спрашиваем у
+    /// самой причины, а не выписываем её слова сюда.
+    #[test]
+    fn the_refusals_say_no_kitchen_words() {
+        for why in every_why() {
+            let said = format!("{why} {}", why.advice());
+            for kitchen in ["блоб", "хеш", "манифест", "синк", "sha256", "blake3", "blobs", "snapshot", "iroh", "redb"] {
+                assert!(!said.to_lowercase().contains(kitchen), "{why:?}: на экране кухня — «{kitchen}» в «{said}»");
+            }
+        }
+    }
+
+    /// **У каждого отказа есть совет** (шаг 2 задачи 8). Отказ без совета — сообщение о беде, а не помощь.
+    #[test]
+    fn every_refusal_ends_with_what_a_person_can_do() {
+        for why in every_why() {
+            let (said, advice) = (why.to_string(), why.advice());
+            assert!(!said.trim().is_empty(), "{why:?}: причина пуста");
+            assert!(advice.len() > 20, "{why:?}: совета нет — «{advice}»");
+            assert!(advice.ends_with('.'), "{why:?}: совет — целая фраза, а не обрывок: «{advice}»");
+            assert!(said.chars().next().unwrap().is_lowercase(), "{why:?}: причина встаёт в середину строки, с маленькой буквы");
+        }
     }
 
     /// Дневник git, приехавший в ЧУЖОЙ описи, в решение не попадает: исключения проверяются первыми.

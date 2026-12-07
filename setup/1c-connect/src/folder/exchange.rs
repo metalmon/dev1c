@@ -160,14 +160,28 @@ pub fn said(d: &Done) -> String {
 const DELETE_CAP: usize = 50;
 
 /// Не слишком ли много обмен собрался удалить. `Some(слова)` — остановиться и сказать человеку.
-pub fn too_much_deleting(acts: &[Act]) -> Option<String> {
+///
+/// **Одного числа для этого не довольно, и проверка ревью показала это сразу.** Порог по числу одновременно и спасал от выметания
+/// папки, и останавливал совершенно законное: разработчик пересобрал выгрузку, пятьсот файлов исчезло — и обмен отказывался бы
+/// НАВСЕГДА, а совет «проверьте и попробуйте снова» вёл в тот же отказ.
+///
+/// Поэтому спрашивается второе, и оно-то и отличает беду от работы: ЕСТЬ ЛИ У НИХ ХОТЬ ОДИН файл из нашего снимка. Пересобранная
+/// выгрузка общее оставляет — хоть один файл да совпадёт; переназначенная или опустевшая папка общего не имеет вовсе. И выход у
+/// человека теперь настоящий: если папка и правда должна опустеть — удалить файлы у себя самому.
+pub fn too_much_deleting(acts: &[Act], theirs: &Listing, snap: &super::snapshot::Snapshot) -> Option<String> {
     let n = acts.iter().filter(|a| matches!(a, Act::Delete(_))).count();
     if n <= DELETE_CAP {
         return None;
     }
+    // Хоть один общий файл — значит папка на той стороне та же самая, и
+    // массовое удаление в ней человек сделал сам.
+    if theirs.files.iter().any(|e| snap.hash(&e.path).is_some()) {
+        return None;
+    }
     Some(format!(
-        "Обмен остановлен: он собирался удалить у вас {n} файлов.
-Столько за раз обмен не удаляет. Так бывает, когда на том          компьютере в карточке поменяли папку — проверьте её и попробуйте снова."
+        "Обмен остановлен: он собирался удалить у вас {n} файлов, а на том компьютере от прошлого обмена не осталось ни одного.\nТак \
+         бывает, когда там в карточке поменяли папку: проверьте её и попробуйте снова.\nА если ваша папка и правда должна опустеть — \
+         удалите файлы здесь сами."
     ))
 }
 
@@ -260,9 +274,9 @@ pub fn question(mine_developer: bool, theirs_developer: bool) -> Option<String> 
     }
     let (mine, theirs) = (super::label(mine_developer), super::label(theirs_developer));
     Some(format!(
-        "На этом компьютере у соединения {mine}, а на том — {theirs}: содержимое у них разное, и обмен сложил бы обе          папки вместе.
-Поэтому обмен остановлен.
-Если папки и правда надо обменять — поставьте в карточках одинаковый          профиль; если нет — поправьте папку в карточке."
+        "На этом компьютере у соединения {mine}, а на том — {theirs}: содержимое у них разное, и обмен сложил бы обе папки \
+         вместе.\nПоэтому обмен остановлен.\nЕсли папки и правда надо обменять — поставьте в карточках одинаковый профиль; если нет \
+         — поправьте папку в карточке."
     ))
 }
 
@@ -400,6 +414,12 @@ pub async fn talk(
     for l in &mine.links {
         say(format!("Ярлык «{l}» в обмен не пошёл: по ссылкам обмен не ходит."));
     }
+    // Нечитаемый файл НАЗЫВАЕТСЯ, а не пропускается молча: занят Word, нет
+    // прав, исчез между обходом и чтением. Докстрока описи это обещала, а код
+    // молчал — находка проверки ревью.
+    for (p, why) in &mine.unread {
+        say(format!("«{p}» не прочитался и в обмен не пошёл: {why}. Закройте его, если он открыт в программе, и попробуйте снова."));
+    }
 
     // Нажавший говорит первым, ответивший — вторым. Первая часть описи у
     // ответившего уже прочитана (её прочёл тот, кто разбирал первый кадр
@@ -428,13 +448,16 @@ pub async fn talk(
 
     let snap = super::snapshot::load(kit, &side.card, &side.peer);
     let acts = gated(super::plan::decide(&mine, &theirs, &snap, i_asked), side.flow);
-    if let Some(no) = too_much_deleting(&acts) {
+    if let Some(no) = too_much_deleting(&acts, &theirs, &snap) {
         let refuse = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, NOT_READY_THERE);
         let (send, _) = control.halves();
         let _ = crate::wire::Frame::write(send, &crate::wire::Msg::FolderNo(refuse)).await;
         return Err(no);
     }
     let mut done = tally(&acts, side.flow);
+    // Непрочитанное — тоже «не поехало»: в итоге оно обязано быть числом, а не
+    // только строками выше.
+    done.skipped += mine.unread.len() as u32;
 
     // Сперва положить в хранилище то, за чем придут, и только потом сказать
     // «готов»: пришедший раньше ввоза получил бы сброс потока вместо файла.
@@ -667,7 +690,9 @@ async fn take_one(
     let pair = iroh_blobs::get::StreamPair::new(0, recv, send);
     let got = store.fetch(pair, hash).await;
     drop(hold);
-    got.map_err(|e| e.to_string())?;
+    // Метка живёт до конца укладки: отпустить её раньше значило бы дать уборке
+    // забрать принятое прежде, чем оно легло в папку.
+    let _tag = got.map_err(|e| e.to_string())?;
     let dest = inside(root, &e.path).map_err(|e| e.to_string())?;
     store.put(hash, &dest).await.map_err(|e| e.to_string())
 }
@@ -1117,15 +1142,45 @@ mod tests {
     /// останавливается целиком.
     #[test]
     fn a_wholesale_deletion_stops_the_exchange() {
-        let few: Vec<Act> = (0..DELETE_CAP).map(|n| Act::Delete(format!("файл-{n}.txt"))).collect();
-        assert!(too_much_deleting(&few).is_none(), "порог включительно: столько человек восстановит руками");
+        let hash = "a".repeat(64);
+        // Триста файлов прошлого обмена — больше порога и достаточно мало,
+        // чтобы тест не писал на диск лишнего.
+        let was: Vec<super::super::Entry> =
+            (0..300).map(|n| super::super::Entry { path: format!("файл-{n}.txt"), size: 1, hash: hash.clone() }).collect();
+        let snap = snap_of(&was);
+        let gone: Vec<Act> = was.iter().map(|e| Act::Delete(e.path.clone())).collect();
+        let few: Vec<Act> = gone.iter().take(DELETE_CAP).cloned().collect();
+        let empty = Listing::default();
 
-        let many: Vec<Act> = (0..60_000).map(|n| Act::Delete(format!("файл-{n}.txt"))).collect();
-        let no = too_much_deleting(&many).expect("шестьдесят тысяч удалений — остановка");
-        assert!(no.contains("60000") && no.contains("папку"), "названо и сколько, и что проверить: {no}");
+        assert!(too_much_deleting(&few, &empty, &snap).is_none(), "порог включительно: столько человек восстановит руками");
+
+        let no = too_much_deleting(&gone, &empty, &snap).expect("триста удалений в опустевшую папку — остановка");
+        assert!(no.contains("300") && no.contains("папку"), "названо и сколько, и что проверить: {no}");
+        assert!(no.contains("удалите файлы здесь сами"), "и выход у человека есть: {no}");
+
+        // **То же число удалений при ЖИВОЙ папке на той стороне идёт своим
+        // чередом.** Разработчик пересобрал выгрузку: файлы исчезли, но хоть
+        // один прежний на месте — значит папка та же, и удаление сделал
+        // человек. Порог без этого вопроса останавливал законную работу
+        // навсегда (находка проверки ревью).
+        let alive = Listing { files: vec![was[7].clone()], ..Default::default() };
+        assert!(too_much_deleting(&gone, &alive, &snap).is_none(), "общий файл есть — папка та же, останавливать нечего");
 
         // Перевоз порога не касается: считаются ТОЛЬКО удаления.
-        let moving: Vec<Act> = (0..60_000).map(|n| Act::Receive(format!("файл-{n}.txt"))).collect();
-        assert!(too_much_deleting(&moving).is_none(), "первый обмен ста тысяч файлов — законный случай спеки");
+        let moving: Vec<Act> = was.iter().map(|e| Act::Receive(e.path.clone())).collect();
+        assert!(too_much_deleting(&moving, &empty, &snap).is_none(), "первый обмен сотни тысяч файлов — законный случай спеки");
+    }
+
+    /// Снимок из записей описи — через диск, как в работе: своего входа в `Snapshot` у продукта нет, и заводить его ради теста
+    /// значило бы завести вторую дорогу к той же памяти.
+    fn snap_of(files: &[super::super::Entry]) -> super::super::snapshot::Snapshot {
+        let d = tmp();
+        let kit = Kit::at(&d);
+        let card: CardId = "b1".into();
+        let l = Listing { files: files.to_vec(), ..Default::default() };
+        super::super::snapshot::save(&kit, &card, "сторона", &l).unwrap();
+        let out = super::super::snapshot::load(&kit, &card, "сторона");
+        std::fs::remove_dir_all(&d).ok();
+        out
     }
 }

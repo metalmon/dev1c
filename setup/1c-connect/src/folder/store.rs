@@ -109,6 +109,13 @@ impl Stores {
         }
         let store = match for_card(kit, card).await {
             Ok(s) => s,
+            // Отказ ПРО ЗАМОК не лечится сносом: базу держит кто-то живой —
+            // вторая копия программы или ещё не ушедший процесс, — и снести её
+            // из-под него значит сломать ему обмен (находка проверки ревью).
+            // Признак — текст отказа, другого крейт не отдаёт; худшее от
+            // промаха в любую сторону это потерянный КЭШ, а файлы человека
+            // лежат в папке и сноса не видят.
+            Err(first) if said_locked(&first) => return Err(first),
             Err(first) => {
                 let dir = dir_of(kit, card);
                 std::fs::remove_dir_all(&dir).ok();
@@ -121,6 +128,12 @@ impl Stores {
         held.insert(card.as_str().to_string(), store.clone());
         Ok(store)
     }
+}
+
+/// Отказ открытия — про исключительный замок? Текст приходит от redb через крейт, своего признака у него нет.
+fn said_locked(e: &anyhow::Error) -> bool {
+    let said = format!("{e:#}").to_lowercase();
+    said.contains("already open") || said.contains("lock")
 }
 
 async fn at(dir: PathBuf) -> anyhow::Result<Store> {
@@ -172,13 +185,20 @@ impl Store {
     ///
     /// Проверка — не наша и неотключаемая: содержимое адресуется отпечатком, и принимающая сторона либо сходится с ним, либо
     /// отказывается. Поэтому «тихо не те байты» на этой дороге невозможны.
-    pub async fn fetch<R, W>(&self, pair: iroh_blobs::get::StreamPair<R, W>, hash: Hash) -> anyhow::Result<()>
+    pub async fn fetch<R, W>(&self, pair: iroh_blobs::get::StreamPair<R, W>, hash: Hash) -> anyhow::Result<TempTag>
     where
         R: iroh_blobs::util::RecvStream + 'static,
         W: iroh_blobs::util::SendStream + 'static,
     {
+        // **Метка ставится ДО приёма и живёт до укладки файла в папку.**
+        // Находка проверки ревью: уборка ходит раз в минуту и сметает всё, чего
+        // нет в метках, — а принятый блоб между концом приёма и `put` как раз
+        // ничем не держался. Окно узкое, но на десятках тысяч файлов в него
+        // попадут единицы, и человек прочитал бы «не доехал» без всякой вины
+        // провода.
+        let tag = self.fs.tags().temp_tag(hash).await.map_err(|e| anyhow::anyhow!("{e}"))?;
         self.fs.remote().fetch(pair, hash).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(())
+        Ok(tag)
     }
 
     /// **Отдать содержимое по просьбе той стороны.** Что именно просят, читает из потока сама перевозка: второй записи об этом у нас
@@ -271,13 +291,16 @@ mod tests {
 
         // Реестр на этот вопрос отвечает одним и тем же хранилищем, сколько бы
         // раз его ни спросили, — и этим живут обе половины обмена.
-        drop(first);
+        // Реестр спрашивается про ДРУГУЮ карточку нарочно: иначе тест опирался
+        // бы на то, что `Drop` первого открытия отпускает замок немедленно, а
+        // крейт этого не обещает (находка проверки ревью о хлипкости теста).
+        let card: crate::cfg::CardId = "b2".into();
         let reg = Stores::default();
         let one = reg.of(&k, &card).await.expect("реестр открывает");
         let two = reg.of(&k, &card).await.expect("и отдаёт то же самое");
         assert!(std::sync::Arc::ptr_eq(&one, &two), "реестр обязан отдать ТО ЖЕ хранилище, а не открыть второе");
         assert_eq!(one.dir(), two.dir());
-        drop((one, two));
+        drop((first, one, two));
         std::fs::remove_dir_all(k.state()).ok();
     }
 

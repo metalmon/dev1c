@@ -1326,7 +1326,14 @@ async fn serve_folder(
             // настроек, и той стороне они не говорят ничего полезного, зато
             // рассказывают про наш диск (находка проверки безопасности 7.12).
             // Подробность остаётся в нашем журнале строкой ниже.
-            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, crate::folder::exchange::NOT_READY_THERE);
+            //
+            // Исключение одно, и оно НЕ про папку: «обмен по этому соединению
+            // уже идёт». Так бывает, когда нажали на обеих машинах разом, и
+            // говорить человеку в этом случае про неготовую папку — неправда
+            // (находка проверки ревью). Эти слова и так общие: про наш диск в
+            // них нет ничего.
+            let tell = if why == crate::folder::exchange::ALREADY { why.as_str() } else { crate::folder::exchange::NOT_READY_THERE };
+            let no = crate::wire::Refuse::new(crate::wire::code::NO_FOLDER, tell);
             let _ = crate::wire::Frame::write(control.says(), &crate::wire::Msg::FolderNo(no)).await;
             say(tx, common::Event::Fail(format!("Папка не обменялась: {why}")));
         }

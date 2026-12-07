@@ -60,6 +60,9 @@ pub enum Why {
     TheyOnlyRead,
     /// На этом компьютере разрешено только чтение: той стороне нельзя класть файлы к нам.
     WeOnlyRead,
+    /// Короткое имя 8.3: так Windows зовёт сокращённо ДРУГУЮ папку, и файл лёг бы не туда. Своя причина, а не «за пределы папки»:
+    /// псевдоним ведёт как раз ВНУТРЬ, и говорить про пределы было бы неправдой (мелкая находка проверки ревью).
+    ShortName,
 }
 
 impl Why {
@@ -77,6 +80,7 @@ impl Why {
             Why::TwoNames => "Переименуйте один из двух файлов: у Windows это одно имя.",
             Why::TheyOnlyRead => "Попросите разрешить запись в окне программы на том компьютере.",
             Why::WeOnlyRead => "Разрешите запись в меню значка, если хотите принимать файлы.",
+            Why::ShortName => "Назовите папку её полным именем — коротким именем обмен не ходит.",
         }
     }
 }
@@ -90,6 +94,7 @@ impl std::fmt::Display for Why {
             Why::TwoNames => "два имени, которые Windows считает одним файлом",
             Why::TheyOnlyRead => "на том компьютере разрешено только чтение",
             Why::WeOnlyRead => "на этом компьютере разрешено только чтение",
+            Why::ShortName => "это короткое имя папки, а не её настоящее имя",
         };
         f.write_str(text)
     }
@@ -145,7 +150,7 @@ fn unfit(path: &str) -> Option<Why> {
         // только тот, кто прицелился.
         if let Some((head, tail)) = seg.split_once('~') {
             if !head.is_empty() && head.chars().count() <= 6 && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-                return Some(Why::NotOurs);
+                return Some(Why::ShortName);
             }
         }
         if seg.contains(['<', '>', '"', '|', '?', '*']) || seg.chars().any(|c| (c as u32) < 0x20) {
@@ -368,13 +373,13 @@ mod tests {
     #[test]
     fn the_short_name_of_the_diary_is_not_a_way_into_it() {
         let acts = decide(&listing(&[]), &listing(&[("GIT~1/hooks/post-commit", A), ("git~2/config", A)]), &Snapshot::default(), true);
-        assert!(acts.iter().all(|a| matches!(a, Act::Skip(_, Why::NotOurs))), "{acts:?}");
+        assert!(acts.iter().all(|a| matches!(a, Act::Skip(_, Why::ShortName))), "{acts:?}");
         assert_eq!(acts.len(), 2);
 
         // И псевдоним подпапки проигравших — тоже не дорога в неё: запись по
         // нему легла бы поверх единственной копии правки человека.
         let aside = decide(&listing(&[]), &listing(&[("РАЗОШ~1/счёт.pdf", A)]), &Snapshot::default(), true);
-        assert!(aside.iter().all(|a| matches!(a, Act::Skip(_, Why::NotOurs))), "{aside:?}");
+        assert!(aside.iter().all(|a| matches!(a, Act::Skip(_, Why::ShortName))), "{aside:?}");
 
         // Человеческое имя с тильдой при этом законно: правило просит короткое
         // начало И цифры до конца звена, а не одну тильду.
@@ -447,10 +452,10 @@ mod tests {
     /// Перебор ниже без заглушки: новый вид отказа не скомпилируется, пока его не допишут В ЭТОТ ЖЕ список, стоящий строкой выше.
     /// Это и есть вся защита от «завели седьмую причину и забыли проверить её слова».
     fn every_why() -> Vec<Why> {
-        let all = vec![Why::Name, Why::TooLong, Why::NotOurs, Why::TwoNames, Why::TheyOnlyRead, Why::WeOnlyRead];
+        let all = vec![Why::Name, Why::TooLong, Why::NotOurs, Why::TwoNames, Why::TheyOnlyRead, Why::WeOnlyRead, Why::ShortName];
         for w in &all {
             match w {
-                Why::Name | Why::TooLong | Why::NotOurs | Why::TwoNames | Why::TheyOnlyRead | Why::WeOnlyRead => {}
+                Why::Name | Why::TooLong | Why::NotOurs | Why::TwoNames | Why::TheyOnlyRead | Why::WeOnlyRead | Why::ShortName => {}
             }
         }
         all

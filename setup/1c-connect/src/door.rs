@@ -63,6 +63,17 @@ pub const DIAL_WAIT: Duration = crate::enroll::DECISION.saturating_add(crate::en
 /// Десять минут — не замер, а выбор: столько человек ещё готов смотреть в консоль. Будет мало — удлинится по живому прогону.
 pub const SYNC_WAIT: Duration = Duration::from_secs(600);
 
+/// Сколько «Пустить агента» ждёт, пока гостевая дверь встанет, прежде чем отдать слова без кода (`let_agent_in_for`).
+///
+/// **Выбор, а не замер** (ревью круга правок 1 задачи 6: голое число рядом с именованными соседями по файлу — само по себе
+/// находка). Встать двери — не разговор с человеком у чужого экрана и не звонок в сеть: прочитать файл ключа и занять порт
+/// (`guest::Door::raise` сети не ждёт, в отличие от главного узла и его `online()`). Две секунды — это сотни повторов шага
+/// опроса (`Duration::from_millis(20)` там же) на обычной машине, то есть запас в разы больше наблюдаемого времени подъёма, а
+/// не минимум впритык. Не успела за этот срок — причина переживаемая (ключ не открылся, порт занят), и команда говорит об
+/// этом словами, а не ждёт дальше: вторая мера на то же самое («подольше подождать ещё») тут не заводится, человек просто
+/// набирает `1c-connect guest` снова.
+const GUEST_DOOR_PATIENCE: Duration = Duration::from_secs(2);
+
 /// О чём клиент спрашивает живого. `Status` первый, потому что ничего не меняет; `Peers` и `Revoke` отложили на после того, как круг
 /// сопряжения замкнулся (задача 9); `Guest` — последним из всех: то же самое, что кнопка «Пустить агента» в окне, и закрывает он
 /// закон 3 спеки интерфейса («командная строка умеет всё, что окно») для гостевой двери (задача 6 работы 7.12).
@@ -416,7 +427,7 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
         Ask::Peers { card } => Answer::Peers(peers_for(&kit, &peer, card.as_deref())),
         Ask::Revoke { card, fingerprint } => Answer::Done(revoke_for(&kit, &peer, card.as_deref(), &fingerprint)),
         Ask::Sync { card } => Answer::Done(sync_for(&kit, &peer, card.as_deref())),
-        Ask::Guest => Answer::Done(let_agent_in_for(&peer)),
+        Ask::Guest => Answer::Done(let_agent_in_for(&kit, &peer)),
     })
 }
 
@@ -472,7 +483,7 @@ pub fn answer_for(
     // Человек назвал карточку — спрашивают про неё; не назвал — про любую заявку этого ключа (`enroll::Whose`, там довод, почему
     // «любая» и «про гостя» — РАЗНЫЕ состояния, а не одно `None`).
     let whose = card.map_or(crate::enroll::Whose::Any, crate::enroll::Whose::Card);
-    let done = requests.answer(fingerprint, whose, d).map_err(str::to_string)?;
+    let done = requests.answer(fingerprint, whose, d)?;
     // Гасить нечего, если карточки нет: кода агентский клиент не вставлял вовсе (`enroll::About::Guest`).
     if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.sent, d, &done.card) {
         codes.forget(card);
@@ -740,13 +751,20 @@ fn issue_for(kit: &Kit, peer: &crate::peer::Peer, codes: &crate::codes::Codes, c
 /// кадра не бывает, и бросить человека со словами «приём открыт», но без адреса, по которому стучаться, значило бы сделать
 /// половину работы, которую кнопка делает целиком.
 ///
-/// **Ждём коротко и ограниченно, а не как `dial`/`sync`.** Встать двери — не разговор с человеком у чужого экрана: прочитать файл
-/// ключа и занять порт (`guest::Door::raise` сети не ждёт, в отличие от главного узла и его `online()`), и это секунды, не минуты.
-/// Не успела за этот срок — причина переживаемая (ключ, порт), и слова об этом не выдумывают код, которого ещё нет: тот же
-/// `1c-connect guest`, набранный снова, его и покажет.
-fn let_agent_in_for(peer: &crate::peer::Peer) -> Result<String, String> {
+/// **Ждём коротко и ограниченно (`GUEST_DOOR_PATIENCE`), а не как `dial`/`sync`.** Встать двери — не разговор с человеком у
+/// чужого экрана: прочитать файл ключа и занять порт (`guest::Door::raise` сети не ждёт, в отличие от главного узла и его
+/// `online()`), и это секунды, не минуты — довод к самому числу целиком у константы. Не успела за этот срок — причина
+/// переживаемая (ключ, порт), и слова об этом не выдумывают код, которого ещё нет: тот же `1c-connect guest`, набранный снова,
+/// его и покажет.
+///
+/// **Два разных «пока нет» получают РАЗНЫЕ слова** (ревью круга правок 1 задачи 6, Minor 2). Дверь ещё поднимается — и тогда
+/// повтор команды через секунду правда покажет код. Дверь НЕ поднимется никогда (ключ не прочитался, порт занят) — и повтор
+/// покажет то же самое молчание, потому что причина уже улеглась в журнал СТРОКОЙ (`peer::serve`: `say(&tx, Event::Fail(e))`)
+/// и больше никуда. У окна в этот миг рядом есть вкладка журнала; у набранной команды — ничего, кроме этого ответа, и он
+/// обязан назвать файл, а не оставить человека гадать, что опять набрать.
+fn let_agent_in_for(kit: &Kit, peer: &crate::peer::Peer) -> Result<String, String> {
     peer.let_agent_in();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + GUEST_DOOR_PATIENCE;
     let mut code = None;
     while code.is_none() && std::time::Instant::now() < deadline {
         code = peer.door().and_then(|d| d.address());
@@ -764,7 +782,8 @@ fn let_agent_in_for(peer: &crate::peer::Peer) -> Result<String, String> {
         ),
         None => format!(
             "Приём агента открыт на {minutes} минут, но гостевая дверь пока не встала.\n\
-             Повторите 1c-connect guest через секунду — код появится, когда она поднимется."
+             Повторите 1c-connect guest через секунду — если и тогда кода не будет, причину смотрите в журнале программы: {}.",
+            kit.state_path(crate::journal::LOG_FILE).display()
         ),
     })
 }
@@ -2226,6 +2245,37 @@ mod tests {
         assert!(words.contains("Приём агента открыт"), "{words}");
         assert!(words.contains("Код для агента"), "команда ждёт код, а не бросает человека со словами без адреса: {words}");
         assert!(stand.peer.door().and_then(|d| d.address()).is_some(), "дверь действительно встала");
+    }
+
+    /// **Два разных «кода нет» — разные слова** (Minor 2 ревью круга правок 1 задачи 6). Дверь, которая ещё поднимается, и
+    /// дверь, которая НЕ поднимется никогда (ключ не прочитался), читаются человеком одинаково — командная строка, в отличие
+    /// от окна, не умеет показать вторую строку рядом. Отказ обязан назвать файл журнала: больше ему сказать нечем.
+    #[test]
+    fn asking_the_door_to_let_an_agent_in_names_the_journal_when_the_door_will_never_stand() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        // Ключ гостевой двери подменён КАТАЛОГОМ: `node::key_named` откажет не «файла нет» (тогда он завёл бы новый), а
+        // «файл есть, но не прочитался» — и дверь не встанет НИКОГДА, пока человек не уберёт причину руками.
+        std::fs::create_dir(kit.state_path(crate::guest::KEY_FILE)).expect("подложенный каталог на месте гостевого ключа");
+        let (tx, mut out_rx) = futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            futures::executor::block_on(async move {
+                use futures::StreamExt;
+                while out_rx.next().await.is_some() {}
+            })
+        });
+        let secret = crate::node::key(kit.state()).expect("ключ главного узла заводится с первого запуска");
+        let peer = crate::peer::start(&kit, tx, crate::session::Serving::default(), secret);
+        for _ in 0..200 {
+            if peer.reach().is_some_and(|r| !r.direct.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let words = let_agent_in_for(&kit, &peer).expect("слова есть даже без кода — отказа самого дела здесь не бывает");
+        assert!(words.contains("журнал"), "{words}");
+        let log = kit.state_path(crate::journal::LOG_FILE).display().to_string();
+        assert!(words.contains(&log), "отказ называет файл, а не просто слово «журнал»: {words}");
     }
 
     /// **Сроки вокруг звонка идут строго по возрастанию: дело, дверь, клиент** (находка ревью круга 1, Major 1).

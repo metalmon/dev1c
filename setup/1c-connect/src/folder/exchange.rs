@@ -569,7 +569,7 @@ pub async fn talk(
     // Метки отданных блобов держались всю беседу — теперь их можно отпустить:
     // уборка хранилища вправе забрать то, за чем уже пришли.
     drop(held);
-    let after = settled(&mine, &landed, &gone);
+    let after = settled(&mine, &landed, &gone, &snap);
     if let Err(e) = super::snapshot::save(kit, &side.card, &side.peer, &after) {
         say(format!("Обмен прошёл, но запомнить его не удалось: {e}. Следующий обмен сверит папки заново."));
     }
@@ -612,10 +612,21 @@ pub async fn offer(
 
 /// Состояние папки после обмена — из описи и того, что в самом деле легло и ушло. Снимок обязан описывать ТО, ЧТО НА ДИСКЕ: записать
 /// в него то, что не доехало, значит сказать следующему обмену «этот файл у нас уже был», то есть потерять его навсегда.
-fn settled(mine: &Listing, landed: &[&super::Entry], gone: &[&str]) -> Listing {
+fn settled(mine: &Listing, landed: &[&super::Entry], gone: &[&str], snap: &super::snapshot::Snapshot) -> Listing {
     let mut files: Vec<super::Entry> =
         mine.files.iter().filter(|e| !gone.contains(&e.path.as_str()) && !landed.iter().any(|l| l.path == e.path)).cloned().collect();
     files.extend(landed.iter().map(|e| (*e).clone()));
+    // **Нечитаемый файл остаётся в снимке таким, каким был.** Он ЕСТЬ на
+    // диске — его просто не удалось прочитать (занят Word), — и выбросить его
+    // из снимка значит сказать следующему обмену, что его у нас не было. Тогда
+    // файл, который та сторона тем временем удалила, поехал бы к ней обратно:
+    // мы прочли бы его как «новый у меня». Размер тут нулевой нарочно: снимок
+    // хранит путь и отпечаток, размера в нём нет вовсе.
+    for (p, _) in &mine.unread {
+        if let Some(hash) = snap.hash(p) {
+            files.push(super::Entry { path: p.clone(), size: 0, hash: hash.to_string() });
+        }
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Listing { files, links: mine.links.clone(), unread: mine.unread.clone() }
 }
@@ -855,6 +866,27 @@ mod tests {
         assert_eq!(split_name("вложения/README"), ("README".to_string(), String::new()));
         assert_eq!(split_name(".gitignore-пример"), (".gitignore-пример".to_string(), String::new()));
         assert_eq!(split_name("а/б/счёт.2026.pdf"), ("счёт.2026".to_string(), "pdf".to_string()));
+    }
+
+    /// **Снимок после обмена описывает то, что НА ДИСКЕ.**
+    ///
+    /// Три случая в одном тесте: доехавшее записано, удалённое убрано, а нечитаемое ОСТАВЛЕНО таким, каким было. Последнее — не
+    /// придирка: выбросив занятый Word файл из снимка, следующий обмен прочёл бы его как «новый у меня» и повёз бы обратно той
+    /// стороне, которая его тем временем удалила (на это указало ревью правок).
+    #[test]
+    fn the_snapshot_after_an_exchange_describes_the_disk() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let e = |p: &str, h: &str| super::super::Entry { path: p.to_string(), size: 1, hash: h.to_string() };
+        let mut mine = Listing { files: vec![e("своё.txt", &a), e("ушло.txt", &a)], ..Default::default() };
+        mine.unread = vec![("занят.docx".to_string(), "открыт в программе".to_string())];
+        let was = snap_of(&[e("своё.txt", &a), e("ушло.txt", &a), e("занят.docx", &b)]);
+
+        let landed = e("их.txt", &b);
+        let after = settled(&mine, &[&landed], &["ушло.txt"], &was);
+        let paths: Vec<&str> = after.files.iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(paths, vec!["занят.docx", "их.txt", "своё.txt"], "доехавшее есть, удалённое ушло, нечитаемое осталось");
+        let locked = after.files.iter().find(|x| x.path == "занят.docx").unwrap();
+        assert_eq!(locked.hash, b, "и осталось оно ТЕМ ЖЕ, каким было в снимке");
     }
 
     /// **Один обмен по карточке за раз** (находка ревью всей работы). Второе нажатие не заводит второй обмен по той же папке.

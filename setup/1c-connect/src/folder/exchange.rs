@@ -392,7 +392,14 @@ pub enum Opened {
     /// Карточка лежит здесь, а не отдельным параметром, по той же причине, по которой тут лежит и часть описи: это содержимое
     /// ОДНОГО прочитанного кадра. Разнести его по разным параметрам значит разрешить сборку, в которой карточка от одного кадра, а
     /// опись от другого.
-    Answered { card: crate::wire::CardRef, entries: Vec<super::Entry>, last: bool, developer: bool, may_take: bool },
+    Answered {
+        card: crate::wire::CardRef,
+        from: crate::wire::CardRef,
+        entries: Vec<super::Entry>,
+        last: bool,
+        developer: bool,
+        may_take: bool,
+    },
 }
 
 impl Opened {
@@ -406,6 +413,17 @@ impl Opened {
         match self {
             Opened::Asked => None,
             Opened::Answered { card, .. } => Some(card),
+        }
+    }
+
+    /// Как звать ТУ сторону — её собственный ключ, названный ею же в описи (`wire::Msg::FolderListing`, поле `from`).
+    ///
+    /// Без этого отвечающая сторона адресовала бы просьбу о файле СВОИМ ключом (эхом полученного), и получатель такой карточки не
+    /// нашёл бы: живой прогон 7.12, два файла «не доехали» словами про чужое дерево хешей.
+    pub fn theirs(&self) -> Option<&crate::wire::CardRef> {
+        match self {
+            Opened::Asked => None,
+            Opened::Answered { from, .. } => Some(from),
         }
     }
 }
@@ -541,7 +559,13 @@ pub async fn talk(
                 }
                 match take_one(store, channel, &side.on_wire, e, &side.root).await {
                     Ok(()) => landed.push(e),
-                    Err(why) => say(format!("«{p}» не доехал: {why}")),
+                    Err(why) => {
+                        say(format!("«{p}» не доехал: {why}"));
+                        if let Some(l) = crate::debug::step(|| format!("просили отпечаток {} на {} байт", e.hash, e.size))
+                        {
+                            say(l);
+                        }
+                    }
                 }
             }
             // Удалённое в снимок не идёт просто потому, что его там нет:
@@ -718,6 +742,9 @@ async fn send_listing(control: &mut crate::channel::Control, card: &crate::wire:
         let last = rest.is_empty();
         let msg = crate::wire::Msg::FolderListing {
             card: card.clone(),
+            // Как звать МЕНЯ: по этому ключу та сторона будет просить у меня
+            // файлы (`wire::Msg::FolderListing`, там довод).
+            from: side.card.on_wire(),
             entries: now.to_vec(),
             last,
             developer: side.developer,
@@ -1071,8 +1098,6 @@ mod tests {
 
         let side_a =
             Side { root: ra.clone(), card: card_a.clone(), on_wire: "b1".into(), peer: b.id().to_string(), developer: false, take: true };
-        let side_b =
-            Side { root: rb.clone(), card: card_b.clone(), on_wire: "a1".into(), peer: a.id().to_string(), developer: false, take: true };
 
         // Принимающая сторона: держит канал и обслуживает потоки — ровно как
         // `peer::answer_calls` и `peer::answering` в работе.
@@ -1083,7 +1108,7 @@ mod tests {
         let accepting = b.clone();
         let chb2 = chb.clone();
         let kb2 = kb.clone();
-        let side_b = std::sync::Arc::new(side_b);
+        let (a_id, rb_in) = (a.id().to_string(), rb.clone());
         // Приёмник НА МНОГО КРУГОВ: обменов в тесте два — второй проверяет, что
         // обмен ничего не двигает дважды и что удаление переносится.
         let (said, mut result) = tokio::sync::mpsc::unbounded_channel();
@@ -1100,8 +1125,22 @@ mod tests {
                     }
                 };
                 match first {
-                    crate::wire::Msg::FolderListing { entries, last, developer, may_take, .. } => {
-                        let (side, kit, store, ch) = (side_b.clone(), kb2.clone(), sb.clone(), channel.clone());
+                    crate::wire::Msg::FolderListing { card, from, entries, last, developer, may_take } => {
+                        // **Сторона отвечающего собирается ИЗ КАДРА, как в работе**
+                        // (`peer::serve_folder`), и это не придирка к тесту: прежняя
+                        // редакция прописывала `on_wire` здесь руками — и потому НЕ
+                        // ВИДЕЛА дефекта, который нашёл живой прогон 7.12. В работе
+                        // отвечающий адресовал просьбу о файле эхом полученного
+                        // ключа, то есть своим же, и ни один файл не уезжал.
+                        let side = Side {
+                            root: rb_in.clone(),
+                            card: card.to_string().into(),
+                            on_wire: from.clone(),
+                            peer: a_id.clone(),
+                            developer: false,
+                            take: true,
+                        };
+                        let (kit, store, ch) = (kb2.clone(), sb.clone(), channel.clone());
                         let said = said.clone();
                         talking.spawn(async move {
                             let out = talk(
@@ -1110,14 +1149,19 @@ mod tests {
                                 &store,
                                 &ch,
                                 &mut control,
-                                Opened::Answered { card: "a1".into(), entries, last, developer, may_take },
+                                Opened::Answered { card, from, entries, last, developer, may_take },
                                 |s| eprintln!("[та сторона] {s}"),
                             )
                             .await;
                             let _ = said.send(out);
                         });
                     }
-                    crate::wire::Msg::FolderWant { .. } => {
+                    crate::wire::Msg::FolderWant { card } => {
+                        // **Просьба обязана адресовать НАШУ карточку** — по ней в
+                        // работе и находят хранилище (`peer::serve_blob`). Проверка
+                        // тут не формальность: без неё тест не увидел бы, что
+                        // отвечающая сторона адресует просьбу своим же ключом.
+                        assert_eq!(card.to_string(), card_b.as_str(), "просят не у той карточки");
                         // Второе обращение к реестру за тем же хранилищем — ровно
                         // то, что в работе делает `peer::serve_blob`.
                         let store = reg_b.of(&kb2, &card_b).await.expect("хранилище карточки открывается и второй раз");
@@ -1145,7 +1189,8 @@ mod tests {
                             Err(_) => return,
                         }
                     };
-                    if let crate::wire::Msg::FolderWant { .. } = first {
+                    if let crate::wire::Msg::FolderWant { card } = first {
+                        assert_eq!(card.to_string(), card_a2.as_str(), "просят не у той карточки");
                         let store = reg_a2.of(&ka2, &card_a2).await.expect("хранилище карточки открывается и второй раз");
                         let _ = give_one(&store, control).await;
                     }

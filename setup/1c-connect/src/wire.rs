@@ -832,6 +832,12 @@ pub enum Msg {
     /// `last` говорит, что часть последняя. Принимающий складывает части, пока не наберёт `last`, и не больше `FOLDER_LIMIT` записей
     /// всего: иначе одна сторона могла бы сыпать описью без конца, а память у второй не бесконечна.
     ///
+    /// **`card` адресует ПОЛУЧАТЕЛЯ, `from` называет отправителя — и оба нужны, потому что по этому обмену потоки открывают ОБЕ
+    /// стороны.** Живой прогон 7.12 показал, что одного поля мало: отвечающая сторона эхом возвращала полученный `card`, то есть
+    /// СВОЙ ключ, и просьба о файле (`FolderWant`) приходила с ключом, которого у получателя нет. Тот молча отказывал — а его кадр
+    /// отказа клиент перевозки читал как первые байты файла и говорил человеку «parent hash mismatch: TreeNode(...)». Теперь каждая
+    /// сторона знает, как звать другую: `from` — это «вот как зовут МЕНЯ», и в ответной описи он становится её `card`.
+    ///
     /// **`may_take` — «я готов принимать файлы», и это слово ХОЗЯИНА, а не сложенное.** Потолок записи, объявленный при подключении
     /// (`Ceiling` в `hello`), к этому вопросу не годится, и живой прогон 7.12 показал, почему: в учёте разговоров лежит СЛОЖЕННЫЙ
     /// потолок (чужое слово плюс наши две меры — так его и просит мост), и машина «только чтение» из-за него не могла ОТДАТЬ свой
@@ -844,7 +850,7 @@ pub enum Msg {
     /// `developer` — профиль ТОЙ папки, одним признаком: «всё, что не разработчик, — бизнес-пользователь» это и так правило
     /// продукта (`folder::developer`), а слово профиля на проводе однажды приехало бы незнакомым значением и уронило бы разбор
     /// целого сообщения. Из этого признака складывается вопрос человеку, когда профили у пары разные (`exchange::question`).
-    FolderListing { card: CardRef, entries: Vec<crate::folder::Entry>, last: bool, developer: bool, may_take: bool },
+    FolderListing { card: CardRef, from: CardRef, entries: Vec<crate::folder::Entry>, last: bool, developer: bool, may_take: bool },
     /// **Первый кадр потока, по которому поедет ОДИН файл.** Дальше по этому же потоку идёт перевозка блоба и ничего больше — тем же
     /// приёмом, каким `McpOpen` открывает поток вызовов: меняется труба, а не механизм.
     ///
@@ -1139,6 +1145,7 @@ mod tests {
             // проводе, и перепутать его значит ждать продолжения вечно.
             Msg::FolderListing {
                 card: "b1".into(),
+                from: "a1".into(),
                 entries: vec![crate::folder::Entry {
                     path: "вложения/счёт 2026-12.pdf".into(), size: 4096, hash: "a".repeat(64)
                 }],
@@ -1146,7 +1153,7 @@ mod tests {
                 developer: true,
                 may_take: true,
             },
-            Msg::FolderListing { card: "b1".into(), entries: vec![], last: false, developer: false, may_take: false },
+            Msg::FolderListing { card: "b1".into(), from: "a1".into(), entries: vec![], last: false, developer: false, may_take: false },
             Msg::FolderWant { card: "b1".into() },
             Msg::FolderReady,
             Msg::FolderDone { taken: 3, given: 2, conflicts: 1, skipped: 4 },
@@ -1172,8 +1179,14 @@ mod tests {
     #[tokio::test]
     async fn a_chunk_of_the_listing_fits_into_one_frame() {
         let worst = crate::folder::Entry { path: "и".repeat(260), size: u64::MAX, hash: "a".repeat(64) };
-        let msg =
-            Msg::FolderListing { card: "b1".into(), entries: vec![worst; FOLDER_CHUNK], last: false, developer: false, may_take: true };
+        let msg = Msg::FolderListing {
+            card: "b1".into(),
+            from: "a1".into(),
+            entries: vec![worst; FOLDER_CHUNK],
+            last: false,
+            developer: false,
+            may_take: true,
+        };
         let mut wire: Vec<u8> = Vec::new();
         Frame::write(&mut wire, &msg).await.unwrap();
         eprintln!("худшая часть описи в {FOLDER_CHUNK} записей занимает {} байт при пределе {LIMIT}", wire.len());

@@ -1094,8 +1094,8 @@ async fn answer_calls(
                 // обмен папкой: опись начинает беседу, просьба открывает
                 // перевозку одного файла (`wire::Msg`, там и довод, почему
                 // труба меняется, а механизм нет).
-                crate::wire::Msg::FolderListing { card, entries, last, developer, may_take } => {
-                    let opened = crate::folder::exchange::Opened::Answered { card, entries, last, developer, may_take };
+                crate::wire::Msg::FolderListing { card, from, entries, last, developer, may_take } => {
+                    let opened = crate::folder::exchange::Opened::Answered { card, from, entries, last, developer, may_take };
                     serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
                 }
                 crate::wire::Msg::FolderWant { card } => {
@@ -1331,6 +1331,12 @@ async fn serve_folder(
         // кадра, а опись от другого.
         let base_id = opened.card().cloned().ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let base_id = &base_id;
+        // **Как звать ТУ сторону — её собственный ключ из её описи, а НЕ эхо
+        // нашего.** Живой прогон 7.12: эхом мы адресовали просьбу о файле
+        // своим же ключом, получатель такой карточки не находил и молча
+        // отказывал — а его кадр отказа клиент перевозки читал как байты
+        // файла («parent hash mismatch»).
+        let theirs = opened.theirs().cloned().ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
         let conn =
             cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
@@ -1347,7 +1353,7 @@ async fn serve_folder(
         let side = crate::folder::exchange::Side {
             root,
             card: card.clone(),
-            on_wire: base_id.clone(),
+            on_wire: theirs,
             peer: peer.to_string(),
             developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
             take: cfg.may_write(conn),
@@ -1389,17 +1395,26 @@ async fn serve_blob(
     peer: EndpointId,
     base_id: &crate::wire::CardRef,
 ) {
+    // **Отказ по этому потоку НЕ ПИШЕТСЯ кадром, и это не стиль, а находка живого прогона 7.12.** Поток принадлежит перевозке с
+    // того мига, как та сторона прислала свою просьбу: наш кадр отказа она прочитает как первые байты файла — восемь байт заголовка
+    // станут для неё РАЗМЕРОМ, и вместо «отказали» она скажет человеку «parent hash mismatch: TreeNode(4503599627370495)». Так и
+    // было: два файла «не доехали» этими словами, а причина — молчаливый отказ на моей стороне.
+    //
+    // Поэтому отказ здесь говорится В СВОЙ ЖУРНАЛ (отказ про НАШУ машину, и читает его хозяин этой машины), а поток просто
+    // закрывается: та сторона увидит обрыв перевозки и скажет это своими словами.
     let card = match crate::cfg::Cfg::load_unchecked(kit)
         .map(|cfg| cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()))
     {
         Ok(Some(card)) => card,
         _ => {
-            control.end(Some(crate::wire::Refuse::new(crate::wire::code::NO_BASE, NO_SUCH_BASE))).await;
+            say(tx, common::Event::Warn(format!("Файл не отдан: {NO_SUCH_BASE}")));
+            control.end(None).await;
             return;
         }
     };
     if live.admits(peer, &card).is_none() {
-        control.end(Some(crate::wire::Refuse::new(crate::wire::code::NOT_ALLOWED, NOT_HELD))).await;
+        say(tx, common::Event::Warn(format!("«{card}»: файл не отдан, {NOT_HELD}")));
+        control.end(None).await;
         return;
     }
     let store = match crate::folder::exchange::shared().stores.of(kit, &card).await {
@@ -1410,7 +1425,11 @@ async fn serve_blob(
             return;
         }
     };
-    if let Err(why) = crate::folder::exchange::give_one(&store, control).await {
+    let out = crate::folder::exchange::give_one(&store, control).await;
+    if let Some(l) = crate::debug::step(|| format!("отдача по карточке «{card}» кончилась: {out:?}")) {
+        say(tx, common::Event::Say(l));
+    }
+    if let Err(why) = out {
         say(tx, common::Event::Warn(format!("Файл не отдан: {why}")));
     }
 }
@@ -1619,9 +1638,15 @@ async fn answering(
     // Обмен папкой — такие же законные начала потока, как `McpOpen`: опись
     // начинает беседу, просьба открывает перевозку одного файла.
     match first {
-        crate::wire::Msg::FolderListing { ref card, ref entries, last, developer, may_take } => {
-            let opened =
-                crate::folder::exchange::Opened::Answered { card: card.clone(), entries: entries.clone(), last, developer, may_take };
+        crate::wire::Msg::FolderListing { ref card, ref from, ref entries, last, developer, may_take } => {
+            let opened = crate::folder::exchange::Opened::Answered {
+                card: card.clone(),
+                from: from.clone(),
+                entries: entries.clone(),
+                last,
+                developer,
+                may_take,
+            };
             serve_folder(&kit, &tx, &channels, &live, control, peer, opened).await;
             return;
         }

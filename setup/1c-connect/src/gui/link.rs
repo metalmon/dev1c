@@ -79,7 +79,11 @@ fn dot_of(k: Option<Contract>) -> crate::gui::facts::Dot {
 /// случай, у которого состояния контракта нет. Цвет берёт `dot_of` — по варианту, а не по слову.
 pub fn row(cfg: &crate::cfg::Cfg, c: &Connection, current: bool, l: Option<&State>, e: &Enroll) -> Row {
     use crate::gui::facts::Dot;
-    let (state, dot) = if c.mode == "local" {
+    // Стук агента перебивает слово про слушатели: у карточки «всё на одной машине» состояния контракта нет и не бывает (второй
+    // стороны у неё нет), а агент к ней приходит — и «включено» вместо «ждёт разрешения» спрятало бы от человека единственное, что
+    // от него сейчас требуется. Слово и цвет берутся общей дорогой (`contract_of` → `contract_word`/`dot_of`), а не вторым
+    // литералом здесь: второй разошёлся бы с первым на первой правке (круг правок 2 задачи 5 работы 7.12).
+    let (state, dot) = if c.mode == "local" && !e.agent_waiting {
         if l.is_some_and(State::is_up) {
             ("включено", Dot::Up)
         } else {

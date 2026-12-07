@@ -497,13 +497,44 @@ pub fn enroll_facts(ui: &Ui, name: &str) -> link::Enroll {
     let Some(key) = key_of(ui, name) else {
         return link::Enroll::default();
     };
+    // **Два вопроса к одному списку — ДВА отдельных оператора, а не два поля одного литерала.** `std::sync::Mutex` не
+    // реентрантный, а guard временного значения внутри литерала структуры живёт до конца ВСЕГО литерала: спроси оба поля там — и
+    // второй вопрос встанет на замке, который держит первый. Поймано живым прогоном круга правок 2: тест не падал, а ВИСЕЛ, и
+    // висел он на той машине, где идут прогоны.
+    let waiting = ui.waiting.lock().iter().any(|p| p.request.card() == Some(&key) && p.reachable());
+    // Стук агента принадлежит ТЕКУЩЕЙ карточке с базой ЗДЕСЬ, и только ей (`link::Enroll::agent_waiting` — там довод): гость
+    // ходит к базе, которая открыта сейчас. Ось та же (`cfg::Combo::base_is_here`), и спрашивается она в одном месте
+    // (`agent_belongs_to`), потому что её же спрашивает и карточка.
+    let agent_waiting = agent_belongs_to(ui, name) && waiting_guest(ui).is_some();
     link::Enroll {
-        waiting: ui.waiting.lock().iter().any(|p| p.request.card() == Some(&key) && p.reachable()),
+        waiting,
+        agent_waiting,
         declined: ui.declined.iter().any(|d| d == &key),
         code_issued: ui.codes.issued(&key, now),
         enrolled: ui.book.as_ref().map_or(0, |b| b.of(&key).len()),
         flow: ui.flows.iter().find(|(card, _)| card == &key).map(|(_, f)| *f),
     }
+}
+
+/// Та ли это карточка, к которой идёт агент: ТЕКУЩАЯ и с базой ЗДЕСЬ.
+///
+/// ОДНА мера на оба места, где этот вопрос встаёт, — на строку списка с подвалом (`enroll_facts`) и на строку стука в самой
+/// карточке (`agents_now`). Разойдись они, человек увидел бы стук у одной карточки, а отвечать ему предложили бы у другой.
+///
+/// Текущая — потому что гость ходит к базе, которая открыта в коннекторе СЕЙЧАС; база здесь — потому что к чужой базе его не
+/// пускают вовсе (решение владельца 7.12).
+fn agent_belongs_to(ui: &Ui, name: &str) -> bool {
+    let Some(c) = ui.cfg.by_name(name) else { return false };
+    c.name == ui.cfg.current().name && cfg::Combo::of(c).base_is_here()
+}
+
+/// Чей ключ ждёт решения человека по ГОСТЕВОЙ заявке. `None` — не ждёт никто.
+///
+/// ОДНА мера на весь показ: заявка агента — та, у которой карточки нет вовсе (`enroll::About::Guest`), и показывается она по той же
+/// мере «есть ли кому отвечать» (`Pending::reachable`), какой показывается партнёрская. Своего ответа двери (`Door::waiting`) окно
+/// не спрашивает: он для самой двери, чтобы отказать второму незнакомцу, а на экране заявка одна и та же.
+pub fn waiting_guest(ui: &Ui) -> Option<iroh::EndpointId> {
+    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.peer)
 }
 
 /// Ключ карточки по тому имени, которым её называет ЭКРАН.
@@ -530,7 +561,7 @@ pub fn live_code(ui: &Ui, card: &str, now: SystemTime) -> Option<String> {
 /// Всё, что окно знает про агентов, — одним предметом. Собирается на отрисовке: два из четырёх вопросов спрашиваются у ЖИВОЙ двери
 /// (`guest::Door::address`, `guest::Door::live`), и оба синхронные и дешёвые; список разрешённых берётся снимком (`Ui::agents`),
 /// потому что он на диске.
-pub fn agents_now(ui: &Ui) -> Agents {
+pub fn agents_now(ui: &Ui, c: &Connection) -> Agents {
     let door = ui.peer.as_ref().and_then(crate::peer::Peer::door);
     Agents {
         // Адрес двери уезжает человеку КАНОНИЧЕСКИМ тикетом iroh: читает его чужой агентский клиент, и формат назначает не
@@ -542,11 +573,10 @@ pub fn agents_now(ui: &Ui) -> Agents {
         code_last: ui.code_for_agent,
         allowed: ui.agents.clone(),
         live: door.as_ref().map(crate::guest::Door::live).unwrap_or_default(),
-        // Ждущий берётся из ТОГО ЖЕ списка заявок, которым ждут партнёры: заявка гостя — та, у которой карточки нет вовсе
-        // (`enroll::About::Guest`), и показывают её по той же мере «есть ли кому отвечать» (`Pending::reachable`), какой
-        // показывают партнёрскую. Своего ответа двери (`Door::waiting`) окно не спрашивает: он для самой двери, чтобы отказать
-        // второму незнакомцу, а на экране заявка одна и та же, и двух мер на один вопрос продукт не держит.
-        waiting: ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.peer),
+        // Ждущий — одной мерой на весь показ (`waiting_guest`), и ТОЛЬКО у той карточки, которой он принадлежит
+        // (`agent_belongs_to` — та же мера, которой его признак достаётся строке списка и подвалу). Иначе строка «агент просит
+        // разрешения» стояла бы в карточке, у которой ответить на неё нечем: подвал её не зажигает — закон окна 1 и 7.
+        waiting: agent_belongs_to(ui, &c.name).then(|| waiting_guest(ui)).flatten(),
     }
 }
 
@@ -554,7 +584,7 @@ pub fn agents_now(ui: &Ui) -> Agents {
 /// и наполнение самого поля (`Panel::sync_issued`) спрашивают здесь, иначе подпись называла бы один вид, а в поле лежал бы другой.
 pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
     let code = live_code(ui, &c.name, now);
-    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui))?.code
+    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui, c))?.code
 }
 
 /// Главная кнопка «Связи»: ровно один предмет (решение владельца 3.11) —
@@ -639,7 +669,14 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
     // карточку, что названа слева от кнопки, — та же мина, что заглушка
     // `UNWIRED` в меню. Висящую заявку человек находит первой строкой списка
     // (`link::list`), щёлкает — и карточка становится предметом.
-    if e.waiting {
+    // **Стук АГЕНТА зажигает ту же кнопку** (круг правок 2 задачи 5 работы 7.12): это те же «разрешить или нет», тот же вопрос
+    // (`gui::ask_permission`) и та же дорога ответа. Своего глагола он не получает — одно дело одним словом, — а кого именно
+    // разрешают, человек читает строкой в карточке. Признак ставится только текущей карточке с базой здесь (`enroll_facts`), то
+    // есть кнопка стоит там же, где видна строка стука: предмет у подвала один.
+    //
+    // Второй кнопки «Разрешить» в карточке при этом НЕТ (закон окна 2 и прямое решение ведущего): строка агента читается, а
+    // действие живёт в подвале — то же правило, по которому «Подключиться» уехало из карточки в подвал.
+    if e.waiting || e.agent_waiting {
         return Button { subject, label: gui::ALLOW, why: None, act: Some(LinkAct::Allow) };
     }
     // Подсказка, почему «Сохранить» недоступна, — одна на оба случая записи
@@ -1284,6 +1321,16 @@ impl AgentRow {
         match self {
             AgentRow::Waiting { key, .. } | AgentRow::Allowed { key, .. } => *key,
         }
+    }
+
+    /// Несёт ли строка ОРГАН — кнопку под словами. ОДНА мера на показ и на прогон: отрисовка спрашивает её же, и завести кнопку
+    /// мимо этого ответа ей больше нечем.
+    ///
+    /// У пущенного она есть («Отозвать разрешение»): пущенных бывает сколько угодно, и орган без предмета не сказал бы, кого
+    /// отзывают. У ждущего — нет: его «Разрешить» живёт в подвале (стук поднимает строку списка и зажигает главную кнопку), а
+    /// второй такой же в карточке запрещён законом окна 2.
+    pub fn has_button(&self) -> bool {
+        matches!(self, AgentRow::Allowed { .. })
     }
 
     /// Что человек читает в строке.
@@ -1973,10 +2020,11 @@ fn request_to_answer(ui: &Ui, card: &str) -> Option<crate::enroll::Request> {
     ui.waiting.lock().iter().find(|p| p.request.card() == Some(&key) && p.reachable()).map(|p| p.request.clone())
 }
 
-/// Та же дорога к заявке АГЕНТА: у неё нет карточки, и ищется она по этому же признаку (`Request::card() == None`) — тем же
-/// списком и той же мерой «есть ли кому отвечать», что заявка партнёра.
-fn guest_request(ui: &Ui, key: iroh::EndpointId) -> Option<crate::enroll::Request> {
-    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.request.peer == key && p.reachable()).map(|p| p.request.clone())
+/// Та же дорога к заявке АГЕНТА: у неё нет карточки, и ищется она по этому же признаку — тем же списком и той же мерой «есть ли
+/// кому отвечать», что заявка партнёра. Ключ искать не нужно: ждущий агент ровно один (`guest::Door` держит заявкой одного, второму
+/// отказывает словами), и мера «кто ждёт» одна (`waiting_guest`).
+fn guest_request(ui: &Ui) -> Option<crate::enroll::Request> {
+    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.clone())
 }
 
 /// Выдать код подключения карточке — тем же местом, каким его выдаёт набранный `1c-connect code` (`codes::issue`, там всё решение и все
@@ -2059,30 +2107,9 @@ fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
     gui::note_line(ui, line);
 }
 
-/// Ответить на заявку агента — ТОТ ЖЕ вопрос и та же дорога, что у заявки партнёра.
-///
-/// Органа своего у этого ответа нет: диалог один (`gui::ask_permission`, он же и знает слова про гостя —
-/// `gui::save::permission_question`), ответ уезжает одной функцией (`gui::answer_request`), и адресуется он отпечатком, а не
-/// карточкой — у гостя её нет вовсе. Вторая кнопка «Разрешить» в подвале при этом не заводится: пункт без предмета не мог бы
-/// сказать, КОГО разрешают, — тот же довод, которым «Отозвать разрешение» уехало из меню в строку карточки.
-fn answer_agent(window: &mut Window, cx: &mut App, key: iroh::EndpointId) {
-    let Some(r) = guest_request(cx.global::<Ui>(), key) else {
-        // Заявки уже нет — ответили в другом окне, набранной командой или вышел срок. Молчать нельзя: человек нажал кнопку.
-        gui::note_line(
-            cx.global_mut::<Ui>(),
-            Line {
-                kind: Kind::Say, text: "Просьбу агента разрешать уже не нужно: на неё ответили или она устарела".into()
-            },
-        );
-        cx.refresh_windows();
-        return;
-    };
-    gui::ask_permission(window, cx, &r, move |d, _window, cx| {
-        // Имени карточки нет и быть не может (`enroll::About::Guest`) — поиск заявки идёт одним отпечатком.
-        gui::answer_request(cx.global_mut::<Ui>(), None, key, d);
-        cx.refresh_windows();
-    });
-}
+// Своего органа у ответа агенту нет и не было нужно: кнопка «Разрешить» в карточке снята кругом правок 2, и отвечает теперь
+// подвал той же `LinkAct::Allow`, которой отвечают партнёру. Двух кнопок одного действия на экране не бывает (закон окна 2), а
+// место действия — подвал; строка агента в карточке читается.
 
 /// Снять разрешение у агента — та же «Отозвать разрешение», что у зачисленной стороны, и тем же адресом: ключом, который человек
 /// видит глазами в строке.
@@ -2419,7 +2446,15 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             cx.refresh_windows();
         }
         LinkAct::Allow => {
-            let Some(r) = request_to_answer(cx.global::<Ui>(), subject) else {
+            // Кнопка зажигается от двух признаков (`main_button`), и заявка берётся тем же порядком, каким они там разобраны:
+            // сперва заявка ПАРТНЁРА этой карточки, и только если её нет — заявка агента, и только у той карточки, которой
+            // признак её дал (`enroll_facts::agent_waiting` — текущая, база здесь). Иначе подвал нетекущей карточки отвечал бы за
+            // гостя, которого у неё на экране нет.
+            let found = {
+                let ui = cx.global::<Ui>();
+                request_to_answer(ui, subject).or_else(|| enroll_facts(ui, subject).agent_waiting.then(|| guest_request(ui)).flatten())
+            };
+            let Some(r) = found else {
                 // Заявки уже нет — успели ответить в другом окне или она
                 // ушла по сроку. Молчать нельзя: человек нажал кнопку.
                 gui::note_line(
@@ -2432,15 +2467,18 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 cx.refresh_windows();
                 return;
             };
-            // Ключ той стороны запоминается ВМЕСТЕ с картой до показа
+            // Ключ той стороны запоминается ВМЕСТЕ с родом заявки до показа
             // диалога: ответ уедет той заявке, чей отпечаток человек сейчас
             // увидит, и никакой другой (HIGH 1 проверки безопасности).
             // Карточки для адреса недостаточно — пока человек сверяет
             // отпечаток по телефону, по той же карточке может встать в
             // очередь другая сторона.
-            let (name, peer) = (subject.to_string(), r.peer);
+            //
+            // Имя берётся у САМОЙ заявки, а не у предмета подвала: `None` значит «заявка агента», и это РОД, а не «любая»
+            // (`enroll::Whose`). Подставь здесь имя карточки — ответ про агента искался бы среди партнёрских и не нашёлся бы.
+            let (name, peer) = (r.card_name().map(str::to_string), r.peer);
             gui::ask_permission(window, cx, &r, move |d, _window, cx| {
-                gui::answer_request(cx.global_mut::<Ui>(), Some(&name), peer, d);
+                gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, d);
                 cx.refresh_windows();
             });
         }
@@ -3785,7 +3823,7 @@ impl Panel {
             // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
             // `accepting_block` говорит про такой случай своими словами.
             let parties = ui.book.as_ref().map(|b| b.of(&c.id()));
-            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui))
+            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui, &c))
         };
         let dialling = {
             let ui = cx.global::<Ui>();
@@ -4029,24 +4067,22 @@ impl Panel {
                     // же, что у зачисленной стороны: слова сверху, кнопка под ними во всю ширину — и по тому же доводу (третьей
                     // формы кнопки в карточке не бывает).
                     //
-                    // Органов у строки один, а не два: ждущему — «Разрешить», и ОБА ответа человек даёт в его вопросе
-                    // (`gui::ask_permission`: «Разрешить» и «Отклонить»); пущенному — «Отозвать разрешение», та же, что у
-                    // партнёра. Кнопок в ряд по две закон окна не знает.
+                    // **У ждущего агента кнопки в карточке НЕТ** (круг правок 2 задачи 5, решение ведущего). Она здесь была — и
+                    // стала второй «Разрешить» на одного ждущего, как только стук начал поднимать строку списка и зажигать
+                    // главную кнопку подвала (`main_button`). Закон окна 2 двух таких не допускает, а место действия называет
+                    // прямо: подвал. Строка ждущего читается — и только.
+                    //
+                    // У пущенного кнопка есть, и это не противоречие: «Отозвать разрешение» адресуется КОМУ-ТО, а пущенных
+                    // бывает сколько угодно — орган без предмета не смог бы сказать, кого отзывают (тот же довод, которым отзыв
+                    // уехал из меню в строку карточки). Ждущий же ровно один, и предмет у подвала однозначен.
                     for (n, row) in block.agents.into_iter().enumerate() {
                         let key = row.key();
-                        let button = match &row {
-                            AgentRow::Waiting { .. } => {
-                                parts::button_wide(("agent", n), gui::ALLOW).on_click(cx.listener(move |_, _, window, cx| {
-                                    answer_agent(window, cx, key);
-                                }))
-                            }
-                            AgentRow::Allowed { .. } => {
-                                parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
-                                    revoke_agent(cx.global_mut::<Ui>(), key);
-                                    cx.refresh_windows();
-                                }))
-                            }
-                        };
+                        let revoke = row.has_button().then(|| {
+                            parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
+                                revoke_agent(cx.global_mut::<Ui>(), key);
+                                cx.refresh_windows();
+                            }))
+                        });
                         if n > 0 || parties_above > 0 {
                             col = col.child(div().h(px(1.)).bg(caption.opacity(0.25)));
                         }
@@ -4054,7 +4090,7 @@ impl Panel {
                             v_flex()
                                 .gap_1()
                                 .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(row.text().to_string()))
-                                .child(button),
+                                .children(revoke),
                         );
                     }
                 }
@@ -5132,13 +5168,14 @@ mod tests {
         }
     }
     use super::{
-        accepting_block, adopt_needed, adopt_topology, axis_of, axis_plan, base_here_answers, base_here_label, can_save, card,
+        accepting_block, adopt_needed, adopt_topology, agents_now, axis_of, axis_plan, base_here_answers, base_here_label, can_save, card,
         delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ, folder_label,
-        found_text, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question, pastes_a_code, pick_face,
-        profile_label, project_facts, project_menu, project_rows, publication_switch_label, reason, request_to_answer, resolve_selected,
-        row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions,
-        tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu,
-        BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, GATE_WORD, LET_AGENT_IN, NOT_ACCEPTING_NOTE, OFF_WORD, ONBOARDING_ASK, ROLE_UNKNOWN_NOTE,
+        found_text, guest_request, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question,
+        pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows, publication_switch_label, reason,
+        request_to_answer, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked,
+        switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code,
+        DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, GATE_WORD, LET_AGENT_IN, NOT_ACCEPTING_NOTE,
+        OFF_WORD, ONBOARDING_ASK, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7588,6 +7625,65 @@ mod tests {
         ui.waiting.take(crate::gui::Pending::new(Request { peer: key, about: About::Guest }, tx));
         crate::gui::answer_request(&mut ui, None, key, Decision::Allow);
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение человека обязано доехать до разговора гостя");
+    }
+
+    /// **Круг правок 2 задачи 5: ждущего агента видно БЕЗ раскрытия карточки, и ответить есть чем в подвале.**
+    ///
+    /// Повод: стук был виден только внутри раскрытой карточки, а окно обычно показывает список — человек пропускал ровно ту
+    /// кнопку, ради которой работа и затевалась.
+    ///
+    /// Три утверждения в одном прогоне, потому что они об одном предмете: признак, строка списка и подвал. Четвёртое — что
+    /// второго «Разрешить» в карточке нет — рядом, тем же прибором.
+    #[test]
+    fn a_knocking_agent_lifts_the_list_row_and_lights_the_foot_button() {
+        let key = a_key(3);
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let request = crate::enroll::Request { peer: key, about: crate::enroll::About::Guest };
+
+        // Карточка «всё на одной машине»: база здесь, текущая. К ней агент и приходит.
+        let ui = ui_for("accept", "local", false);
+        let name = ui.cfg.current().name.clone();
+        assert!(!enroll_facts(&ui, &name).agent_waiting, "до стука признака нет");
+        ui.waiting.take(crate::gui::Pending::new(request, tx));
+
+        let e = enroll_facts(&ui, &name);
+        assert!(e.agent_waiting, "стук агента обязан дойти до строки списка");
+        assert!(!e.waiting, "и это ДРУГОЙ признак: карточки у заявки агента нет вовсе");
+        // Строка списка: слово и место.
+        assert_eq!(link::row(&ui.cfg, ui.cfg.current(), true, None, &e).state, "ждёт разрешения");
+        assert!(link::waits_for_answer(ui.cfg.current(), None, &e), "и строка идёт первой");
+        // Подвал: есть чем ответить, и глагол тот же, что у заявки партнёра.
+        let b = main_button(&ui, &name, Dirty::No);
+        assert_eq!((b.label, b.act), (crate::gui::ALLOW, Some(LinkAct::Allow)), "{}", b.label);
+        assert_eq!(b.why, None, "запертой кнопки тут не бывает");
+        // И дорога к самой заявке у подвала есть — иначе щелчок сказал бы «разрешать уже не нужно».
+        assert!(guest_request(&ui).is_some(), "подвалу нечем было бы ответить");
+
+        // **Второго «Разрешить» в карточке НЕТ** (закон окна 2): строка ждущего читается, кнопки у неё нет.
+        let agents = Agents { waiting: Some(key), ..Default::default() };
+        let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
+        assert!(matches!(block.agents[..], [AgentRow::Waiting { .. }]), "строка стука в карточке на месте: {:?}", block.agents);
+        assert!(!block.agents[0].has_button(), "а кнопки у неё быть не должно: действие живёт в подвале");
+
+        // Карточка с ЧУЖОЙ базой стук не поднимает и кнопки не получает: к чужой базе агента не пускают вовсе.
+        let mut there = ui_for("accept", "tunnel", false);
+        there.cfg.current_mut().base_here = false;
+        let name = there.cfg.current().name.clone();
+        let (tx, _rx2) = tokio::sync::oneshot::channel();
+        there.waiting.take(crate::gui::Pending::new(crate::enroll::Request { peer: key, about: crate::enroll::About::Guest }, tx));
+        let e = enroll_facts(&there, &name);
+        assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
+        assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
+        assert_ne!(main_button(&there, &name, Dirty::No).act, Some(LinkAct::Allow), "и ответить ей нечего");
+        assert!(agents_now(&there, there.cfg.current()).waiting.is_none(), "и строки стука в её карточке нет");
+
+        // Нетекущая карточка с базой здесь — тоже не её дело: гость ходит к базе, которая открыта СЕЙЧАС.
+        let mut two = Ui::for_test();
+        two.cfg = cfg_with(&["Ромашка", "Василёк"]);
+        let (tx, _rx3) = tokio::sync::oneshot::channel();
+        two.waiting.take(crate::gui::Pending::new(crate::enroll::Request { peer: key, about: crate::enroll::About::Guest }, tx));
+        assert!(enroll_facts(&two, "Ромашка").agent_waiting, "текущая карточка стук получает");
+        assert!(!enroll_facts(&two, "Василёк").agent_waiting, "а соседняя — нет: врать, к какой базе его пускают, нельзя");
     }
 
     /// Задача 5 работы 7.12, шаг 3: **агент стоит в списке разрешённых своим словом**, и «работает сейчас» у него — живость

@@ -564,12 +564,14 @@ pub fn live_code(ui: &Ui, card: &str, now: SystemTime) -> Option<String> {
 pub fn agents_now(ui: &Ui, c: &Connection) -> Agents {
     let door = ui.peer.as_ref().and_then(crate::peer::Peer::door);
     Agents {
-        // Адрес двери уезжает человеку КАНОНИЧЕСКИМ тикетом iroh: читает его чужой агентский клиент, и формат назначает не
-        // продукт (замысел 7.12, «Их клиент не умеет нашего рукопожатия»). Своей сериализации чужого формата не пишем.
-        code: door
-            .as_ref()
-            .and_then(crate::guest::Door::address)
-            .map(|addr| iroh_tickets::endpoint::EndpointTicket::from(addr).to_string()),
+        // Строку кода собирает САМА дверь (`guest::Door::agent_code`) — каноническим тикетом iroh, потому что читает его чужой
+        // агентский клиент и формат назначает не продукт (замысел 7.12, «Их клиент не умеет нашего рукопожатия»).
+        //
+        // Здесь её больше не собирают (Critical 1 ревью всей работы): окно и набранный `1c-connect guest` делали это порознь, и
+        // оба брали первый непустой адрес — тот, в котором релея ещё нет. Оговорку к такой строке говорит дверь же, строкой
+        // журнала (`guest::online_or_say`): окну её показывать негде — у группы кода пояснений не бывает (закон окна), — а
+        // журнал человек читает рядом, во вкладке.
+        code: door.as_ref().and_then(crate::guest::Door::agent_code).map(|(code, _)| code),
         code_last: ui.code_for_agent,
         allowed: ui.agents.clone(),
         live: door.as_ref().map(crate::guest::Door::live).unwrap_or_default(),

@@ -2486,14 +2486,27 @@ pub fn role_switch_label(c: &Connection) -> &'static str {
 pub fn base_here_answers(_c: &Connection) -> Vec<bool> {
     vec![true, false]
 }
-/// Слово переключателя «Где база» — второй вопрос карточки, виден только
+/// Слово переключателя «База и агенты» — второй вопрос карточки, виден только
 /// когда первый ответ не «Всё на одной машине» (`shown.contains(&"server")`
 /// и соседи уже решают это ветвление в `shown_fields`, здесь — только слово).
+///
+/// **Ответ называет ОБЕ половины, и это замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где агенты».**
+/// Прежние «Здесь» / «На другом компьютере» говорили только про базу, а искал он вторую половину предложения. Она есть и она
+/// однозначна: агенты живут там, где человек, ВСЕГДА (среда уехала 11.11, `agent_available` режима не спрашивает, факт записей MCP
+/// читает диск в любом сочетании). Поэтому вопроса «где агенты» в окне и нет — карточка решает, С КАКОЙ БАЗОЙ они работают, и
+/// сторона без базы это та, чьи агенты идут в чужую базу (`connection-combinations.md`: база ровно на одной стороне).
+///
+/// Сказано направлением, а не местом: «агенты удалённо» (первая мысль владельца) было бы неправдой — мои агенты при базе здесь
+/// тоже здесь и тоже работают с ней; неправда в том, что они ГДЕ-ТО ЕЩЁ. А «приходят сюда» / «идут туда» правда в обоих
+/// сочетаниях пары и ничего не обещает про чужую машину.
+///
+/// Длина — не вкус: ответ стоит на кнопке шириной `parts::FIELD_W` (314 px), и в неё входит около тридцати шести знаков. Отсюда
+/// короткие «сюда» и «туда» вместо «на этом компьютере» — смысл тот же, а в поле влезает.
 pub fn base_here_label(base_here: bool) -> &'static str {
     if base_here {
-        "Здесь"
+        "Здесь, агенты приходят сюда"
     } else {
-        "На другом компьютере"
+        "На том компьютере, агенты идут туда"
     }
 }
 
@@ -3437,7 +3450,7 @@ impl Panel {
                     // на первой правке слова.
                     col = col.child(parts::field_select(
                         "base-here",
-                        "Где база",
+                        "База и агенты",
                         base_here_label(c.base_here).into(),
                         caption,
                         fg,
@@ -4713,11 +4726,11 @@ mod tests {
         }
     }
     use super::{
-        accepting_block, adopt_needed, adopt_topology, axis_of, axis_plan, base_here_answers, can_save, card, delete_on_confirm,
-        delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ, folder_label, found_text, issue_code,
-        leave_question, link_menu, live_code, main_button, nothing_to_show, op_question, pick_face, profile_label, project_facts,
-        project_menu, project_rows, publication_switch_label, reason, request_to_answer, resolve_selected, row_marks, save_hint,
-        shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject,
+        accepting_block, adopt_needed, adopt_topology, axis_of, axis_plan, base_here_answers, base_here_label, can_save, card,
+        delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ, folder_label,
+        found_text, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question, pick_face, profile_label,
+        project_facts, project_menu, project_rows, publication_switch_label, reason, request_to_answer, resolve_selected, row_marks,
+        save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject,
         undecryptable_line, window_radius, Body, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES,
         GATE_WORD, NOT_ACCEPTING_NOTE, OFF_WORD, ONBOARDING_ASK, ROLE_UNKNOWN_NOTE,
     };
@@ -5318,6 +5331,24 @@ mod tests {
         assert_eq!(base_here_answers(&accepting), vec![true, false], "принимающей база бывает и там и тут — это пары A и B");
         let dialling = Connection { role: "dial".into(), ..accepting.clone() };
         assert_eq!(base_here_answers(&dialling), vec![true, false], "и зовущей тоже");
+    }
+
+    /// **Ответ про базу называет и агентов** — замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где
+    /// агенты». Отдельного вопроса про них не бывает (агенты живут там, где человек, всегда), поэтому вторая половина
+    /// предложения обязана стоять в этом ответе — и обязана влезать в поле.
+    ///
+    /// Направление, а не место: «агенты удалённо» было бы неправдой — при базе здесь мои агенты тоже здесь.
+    #[test]
+    fn the_base_answer_names_the_agents_too() {
+        for here in [true, false] {
+            let w = base_here_label(here);
+            assert!(w.contains("агенты"), "ответ молчит про агентов, а человек искал именно их: «{w}»");
+            assert!(!w.contains("удалённо"), "«удалённо» про агентов — неправда: они всегда там, где человек: «{w}»");
+            // Поле шириной `parts::FIELD_W` (314 px) держит около тридцати шести знаков; длиннее — обрежется на кнопке.
+            assert!(w.chars().count() <= 36, "в поле не влезет ({} знаков): «{w}»", w.chars().count());
+        }
+        assert!(base_here_label(true).contains("сюда"), "база здесь — агенты приходят СЮДА");
+        assert!(base_here_label(false).contains("туда"), "база на том компьютере — агенты идут ТУДА");
     }
 
     /// Задача 12 «Карточка после живого прогона», находка владельца 9.11:

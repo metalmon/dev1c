@@ -57,6 +57,10 @@ const COPY_SVG: &[u8] = include_bytes!("../../icons/copy.svg");
 /// нашего набора. Вес и габариты те же, что у `menu.svg`.
 const CLOSE_SVG: &[u8] = include_bytes!("../../icons/close.svg");
 const PLUS_SVG: &[u8] = include_bytes!("../../icons/plus.svg");
+/// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
+/// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
+const ARROW_RIGHT_SVG: &[u8] = include_bytes!("../../icons/arrow-right.svg");
+const ARROW_LEFT_SVG: &[u8] = include_bytes!("../../icons/arrow-left.svg");
 
 fn icon() -> Arc<Image> {
     static I: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
@@ -659,28 +663,9 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
     }
     let c = resolve_selected(&ui.cfg, selected);
     let subject = c.name.clone();
-    let e = enroll_facts(ui, &subject);
-    // «Разрешить» — первым, выше правки (спека, порядок разрешения подписи:
-    // «Разрешить» (кто-то ждёт) → «Подключиться» → «Выдать код» →
-    // «Сохранить»). Правку это не роняет и роняет не может: щелчок открывает
-    // диалог, а поля карточки он не трогает вовсе — то есть довод «правка
-    // важнее всего» здесь не против, он просто не про этот случай.
-    //
-    // Заявка берётся у ПРЕДМЕТА, а не «хоть у кого-нибудь»: предмет у кнопки
-    // один (решение владельца 3.11), и «Разрешить», разрешающее не ту
-    // карточку, что названа слева от кнопки, — та же мина, что заглушка
-    // `UNWIRED` в меню. Висящую заявку человек находит первой строкой списка
-    // (`link::list`), щёлкает — и карточка становится предметом.
-    // **Стук АГЕНТА зажигает ту же кнопку** (круг правок 2 задачи 5 работы 7.12): это те же «разрешить или нет», тот же вопрос
-    // (`gui::ask_permission`) и та же дорога ответа. Своего глагола он не получает — одно дело одним словом, — а кого именно
-    // разрешают, человек читает строкой в карточке. Признак ставится только текущей карточке с базой здесь (`enroll_facts`), то
-    // есть кнопка стоит там же, где видна строка стука: предмет у подвала один.
-    //
-    // Второй кнопки «Разрешить» в карточке при этом НЕТ (закон окна 2 и прямое решение ведущего): строка агента читается, а
-    // действие живёт в подвале — то же правило, по которому «Подключиться» уехало из карточки в подвал.
-    if e.waiting || e.agent_waiting {
-        return Button { subject, label: gui::ALLOW, why: None, act: Some(LinkAct::Allow) };
-    }
+    // **Ответа на заявку в подвале больше нет** (8.12, закон окна «Экран запроса разрешения»): вопрос занимает всё окно, и обе
+    // кнопки ответа живут на нём. Подвал в это время не рисуется вовсе, так что «Разрешить» здесь было бы органом, до которого
+    // не дотянуться, — а признаки `waiting`/`agent_waiting` по-прежнему поднимают строку списка и красят её точку.
     // Подсказка, почему «Сохранить» недоступна, — одна на оба случая записи
     // ниже: её даёт тот же `save_hint`, что объясняет недоступность кнопки
     // на вкладке.
@@ -1996,7 +1981,6 @@ pub enum LinkAct {
     /// (`save::ask_permission`). Только у главной кнопки: в меню его нет,
     /// потому что заявка либо есть и тогда она главное действие предмета,
     /// либо её нет и пункт не о чем.
-    Allow,
     /// **Пустить агента**: открыть приём незнакомых агентских клиентов на срок двери и показать код агента в поле карточки.
     ///
     /// Живёт в СПИСКЕ подвала, а не на главной кнопке и не в группе кода (закон окна: «кнопки действия в этой группе не бывает —
@@ -2012,32 +1996,74 @@ pub enum LinkAct {
     Delete,
 }
 
-/// Какой заявке карточки откроется диалог разрешения — и откроется ли вовсе.
+/// Как выглядит экран запроса разрешения — всё, кроме двух кнопок подвала.
 ///
-/// Заявка берётся по предмету, а не «первая из списка»: предмет у кнопки один,
-/// и спросить человека о чужой карточке нельзя. И только та, которой ещё есть
-/// кому отвечать (`Pending::reachable`) — той же мерой, какой заявку считает
-/// ждущей `enroll_facts`, то есть какой кнопка «Разрешить» вообще зажигается.
+/// Слова сюда приходят готовыми (`gui::ask::Ask`), и ни одного своего здесь не появляется: отрисовка не формулирует — это закон
+/// окна 8 и причина, по которой содержимое живёт отдельным модулем с тестами.
 ///
-/// Без оглядки на живость разговора выходило так: у карточки две заявки, у
-/// первой разговор уже кончился (связь сорвалась, вышел срок `enroll::DECISION`
-/// — а убирает такие только тик `prune_enrollment`), и человек, нажав кнопку
-/// ради живой второй, сверяет голосом отпечаток мёртвой первой, разрешает — и
-/// получает «отправить не удалось». Живая при этом ждёт ответа дальше.
-/// Ключ карточки наружу больше не едет: отвечает на заявку `gui::save::
-/// answer_request` ОТПЕЧАТКОМ (находка ревью задачи 4), и адресовать ответ
-/// карточкой он не умеет и не должен — у заявки гостя карточки нет вовсе
-/// (`enroll::About::Guest`).
-fn request_to_answer(ui: &Ui, card: &str) -> Option<crate::enroll::Request> {
-    let key = key_of(ui, card)?;
-    ui.waiting.lock().iter().find(|p| p.request.card() == Some(&key) && p.reachable()).map(|p| p.request.clone())
+/// Раскладка — две колонки и стрелка между ними; направление показывает ЗНАЧОК, а не проза (закон окна, «Раскладка называет
+/// предметы, направление несёт стрелка»). Волосяные линии сверху и снизу — единственное, чем раскладка отделена: заливки у
+/// полотна не бывает.
+fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement {
+    let party = |p: &crate::gui::ask::Party| {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(div().text_size(px(12.)).text_color(caption).child(p.cap))
+            // Отпечаток — ПЕРВЫМ и своей строкой: он проверен, а имя ниже сочиняет та сторона (довод целиком — у `ask::Party`).
+            .when_some(p.print.clone(), |d, k| d.child(div().text_size(px(12.)).text_color(caption).child(k)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
+            .when_some(p.what.clone(), |d, w| d.child(div().text_size(px(12.)).text_color(caption).child(w)))
+    };
+    let arrow = match a.toward {
+        crate::gui::ask::Toward::Base => ARROW_RIGHT_SVG,
+        crate::gui::ask::Toward::Agents => ARROW_LEFT_SVG,
+    };
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .justify_center()
+        .px_1()
+        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(a.event.clone()))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .mt_4()
+                .py_3()
+                .border_t_1()
+                .border_b_1()
+                .border_color(border)
+                .child(party(&a.left))
+                .child(div().flex_shrink_0().text_color(caption).child(Icon::default().data(arrow).with_size(px(16.))))
+                .child(party(&a.right)),
+        )
+        .children(a.means.iter().map(|m| div().mt_3().child(m.clone())))
+        .when_some(a.queue.clone(), |d, q| d.child(div().mt_3().child(q)))
+        .child(div().mt_3().text_size(px(12.)).text_color(caption).child(a.term.clone()))
+        .into_any_element()
 }
 
-/// Та же дорога к заявке АГЕНТА: у неё нет карточки, и ищется она по этому же признаку — тем же списком и той же мерой «есть ли
-/// кому отвечать», что заявка партнёра. Ключ искать не нужно: ждущий агент ровно один (`guest::Door` держит заявкой одного, второму
-/// отказывает словами), и мера «кто ждёт» одна (`waiting_guest`).
-fn guest_request(ui: &Ui) -> Option<crate::enroll::Request> {
-    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.clone())
+/// **Какой вопрос стоит на экране прямо сейчас — и он ровно один** (закон окна, «Экран запроса разрешения»).
+///
+/// Вопрос занимает всё окно, поэтому второй такой закрыл бы собою первый: человек прочитал бы «сначала ответьте на первый
+/// запрос» ровно на том экране, который этот первый и закрывает (находка владельца 8.12 на макете). Отсюда правило: берём
+/// ПЕРВУЮ заявку, которой ещё есть кому отвечать, а остальные считаем числом — о них говорит строка внутри вопроса.
+///
+/// Порядок — тот, в котором заявки пришли (`Requests::take` кладёт в хвост): кто раньше постучался, того раньше и спрашивают.
+///
+/// Заявка гостя берётся только тогда, когда база ТЕКУЩЕЙ карточки стоит здесь, — тем же признаком, которым она показывается в
+/// списке (`enroll_facts::agent_waiting`): гость идёт к открытой сейчас базе, и спрашивать о нём у карточки, которая её не
+/// держит, значило бы соврать, к какой базе его пускают.
+///
+/// `usize` — сколько заявок ждёт ОТВЕТА КРОМЕ этой; `Duration` — остаток срока этой (`Pending::left`).
+fn asking_now(ui: &Ui) -> Option<(crate::enroll::Request, usize, std::time::Duration)> {
+    let guest_ok = cfg::Combo::of(ui.cfg.current()).base_is_here();
+    let list = ui.waiting.lock();
+    let mut live = list.iter().filter(|p| p.reachable() && (p.request.card().is_some() || guest_ok));
+    let first = live.next()?;
+    Some((first.request.clone(), live.count(), first.left()))
 }
 
 /// Выдать код подключения карточке — тем же местом, каким его выдаёт набранный `1c-connect code` (`codes::issue`, там всё решение и все
@@ -2120,9 +2146,9 @@ fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
     gui::note_line(ui, line);
 }
 
-// Своего органа у ответа агенту нет и не было нужно: кнопка «Разрешить» в карточке снята кругом правок 2, и отвечает теперь
-// подвал той же `LinkAct::Allow`, которой отвечают партнёру. Двух кнопок одного действия на экране не бывает (закон окна 2), а
-// место действия — подвал; строка агента в карточке читается.
+// Своего органа у ответа агенту нет и не было нужно: отвечают на заявку — и агента, и партнёра — две кнопки экрана запроса
+// разрешения (`ask_view`), который занимает всё окно. Двух кнопок одного действия на экране не бывает (закон окна 2); строка
+// агента в карточке читается, а не нажимается.
 
 /// Снять разрешение у агента — та же «Отозвать разрешение», что у зачисленной стороны, и тем же адресом: ключом, который человек
 /// видит глазами в строке.
@@ -2243,7 +2269,7 @@ fn deed_of(act: LinkAct) -> Option<crate::need::Deed> {
         // замок: приём открывает дверь, а не обслуживание, и гость, которого впустили в пустую карточку, получит отказ словами на
         // первом же потоке (`guest::Shut`). Запирать «Пустить агента» за незаполненный пароль базы значило бы не дать человеку
         // даже начать договариваться с тем, кого он пускает.
-        LinkAct::Save | LinkAct::MakeCurrent | LinkAct::Rename | LinkAct::Allow | LinkAct::LetAgentIn | LinkAct::Delete => None,
+        LinkAct::Save | LinkAct::MakeCurrent | LinkAct::Rename | LinkAct::LetAgentIn | LinkAct::Delete => None,
     }
 }
 
@@ -2457,43 +2483,6 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             };
             gui::note_line(cx.global_mut::<Ui>(), line);
             cx.refresh_windows();
-        }
-        LinkAct::Allow => {
-            // Кнопка зажигается от двух признаков (`main_button`), и заявка берётся тем же порядком, каким они там разобраны:
-            // сперва заявка ПАРТНЁРА этой карточки, и только если её нет — заявка агента, и только у той карточки, которой
-            // признак её дал (`enroll_facts::agent_waiting` — текущая, база здесь). Иначе подвал нетекущей карточки отвечал бы за
-            // гостя, которого у неё на экране нет.
-            let found = {
-                let ui = cx.global::<Ui>();
-                request_to_answer(ui, subject).or_else(|| enroll_facts(ui, subject).agent_waiting.then(|| guest_request(ui)).flatten())
-            };
-            let Some(r) = found else {
-                // Заявки уже нет — успели ответить в другом окне или она
-                // ушла по сроку. Молчать нельзя: человек нажал кнопку.
-                gui::note_line(
-                    cx.global_mut::<Ui>(),
-                    Line {
-                        kind: Kind::Say,
-                        text: format!("Просьбу подключиться к «{subject}» разрешать уже не нужно: на неё ответили или она устарела"),
-                    },
-                );
-                cx.refresh_windows();
-                return;
-            };
-            // Ключ той стороны запоминается ВМЕСТЕ с родом заявки до показа
-            // диалога: ответ уедет той заявке, чей отпечаток человек сейчас
-            // увидит, и никакой другой (HIGH 1 проверки безопасности).
-            // Карточки для адреса недостаточно — пока человек сверяет
-            // отпечаток по телефону, по той же карточке может встать в
-            // очередь другая сторона.
-            //
-            // Имя берётся у САМОЙ заявки, а не у предмета подвала: `None` значит «заявка агента», и это РОД, а не «любая»
-            // (`enroll::Whose`). Подставь здесь имя карточки — ответ про агента искался бы среди партнёрских и не нашёлся бы.
-            let (name, peer) = (r.card_name().map(str::to_string), r.peer);
-            gui::ask_permission(window, cx, &r, move |d, _window, cx| {
-                gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, d);
-                cx.refresh_windows();
-            });
         }
         // **Пустить агента**: приём открывает поток узла (`Peer::let_agent_in`), а окно говорит словами и переводит поле кода на
         // вид «код агента». Самого кода здесь не ждём: он появится в карточке той отрисовкой, на которой дверь встанет
@@ -4289,6 +4278,10 @@ impl Render for Panel {
         // «передайте код на ту сторону» тоже переехала туда же: пока кода
         // нет, ей всё равно нечего показывать в подвале, а тултип кнопки её
         // не теряет.
+        // **Вопрос, который сейчас стоит на экране** — один (`asking_now`, там правило и его довод). Считается ДО сборки окна:
+        // от него зависит, собирать ли вкладки и подвал вовсе.
+        let asking = asking_now(ui)
+            .map(|(r, others, left)| (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer));
         let main = main_button(ui, &self.selected, dirty);
         // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
         // эту кнопку сейчас»: почему её нельзя нажать, а нечего сказать —
@@ -5043,43 +5036,69 @@ impl Render for Panel {
             .p_4()
             .gap_3()
             .child(header)
-            .child(status)
-            .child(div().border_b_1().border_color(border.opacity(0.6)).child(tabs))
-            .child(
-                // Тело вкладки забирает остаток высоты окна и прокручивается
-                // внутри себя (`min_h_0` — иначе flex-ребёнок не сжимается
-                // ниже своего содержимого и выдавливал бы подвал за край).
-                // Шапка, карточка состояния, вкладки и подвал в прокрутку не
-                // уходят: выключатель и кнопка действия всегда на виду.
-                div().flex_1().min_h_0().child(body),
-            )
-            .child(if working {
-                // Работа: дорожка акцентом темы, бегунок въезжает слева и
-                // уезжает справа по кругу. Возврат в линию — мгновенный,
-                // затухания нет (решение контролёра 2026-10-18).
-                // `overflow_hidden`: бегунок едет от −25 % до 100 % ширины и
-                // без обрезки высовывался бы за концы линии в поля окна.
-                div().w_full().h(px(2.)).relative().overflow_hidden().bg(border.opacity(0.6)).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h(px(2.))
-                        // Как у установщика (app.css `.progress`): бегунок 40 %,
-                        // 1.4 с, плавный разгон и торможение — обе программы
-                        // дышат одинаково (заказчик 2026-10-19).
-                        .w(relative(0.4))
-                        .rounded_full()
-                        .bg(accent)
-                        .with_animation(
-                            "progress-thumb",
-                            Animation::new(Duration::from_millis(1400)).repeat().with_easing(ease_in_out),
-                            |d, t| d.left(relative(-0.4 + 1.4 * t)),
-                        ),
+            // **Вопрос занимает всё окно** (закон окна, «Экран запроса разрешения»): пока он не решён, ни вкладок, ни списка за
+            // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
+            // ли», а сейчас у человека спрашивают другое.
+            .when_some(asking.clone(), |d, (a, name, peer)| {
+                d.child(ask_view(&a, caption, border)).child(
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .pt_3()
+                        .child({
+                            let (name, peer) = (name.clone(), peer);
+                            KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
+                                gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Deny);
+                                cx.refresh_windows();
+                            })
+                        })
+                        .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(move |_, _, cx| {
+                            gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Allow);
+                            cx.refresh_windows();
+                        })),
                 )
-            } else {
-                // Покой: та же линия 1 px, прижата к низу 2 px полосы —
-                // высота разделителя не меняется между состояниями.
-                div().w_full().h(px(2.)).child(div().w_full().h(px(1.)).mt(px(1.)).bg(border.opacity(0.6)))
+            })
+            .when(asking.is_none(), |d| d.child(status).child(div().border_b_1().border_color(border.opacity(0.6)).child(tabs)))
+            .when(asking.is_none(), |d| {
+                d.child(
+                    // Тело вкладки забирает остаток высоты окна и прокручивается
+                    // внутри себя (`min_h_0` — иначе flex-ребёнок не сжимается
+                    // ниже своего содержимого и выдавливал бы подвал за край).
+                    // Шапка, карточка состояния, вкладки и подвал в прокрутку не
+                    // уходят: выключатель и кнопка действия всегда на виду.
+                    div().flex_1().min_h_0().child(body),
+                )
+            })
+            .when(asking.is_none(), |d| {
+                d.child(if working {
+                    // Работа: дорожка акцентом темы, бегунок въезжает слева и
+                    // уезжает справа по кругу. Возврат в линию — мгновенный,
+                    // затухания нет (решение контролёра 2026-10-18).
+                    // `overflow_hidden`: бегунок едет от −25 % до 100 % ширины и
+                    // без обрезки высовывался бы за концы линии в поля окна.
+                    div().w_full().h(px(2.)).relative().overflow_hidden().bg(border.opacity(0.6)).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h(px(2.))
+                            // Как у установщика (app.css `.progress`): бегунок 40 %,
+                            // 1.4 с, плавный разгон и торможение — обе программы
+                            // дышат одинаково (заказчик 2026-10-19).
+                            .w(relative(0.4))
+                            .rounded_full()
+                            .bg(accent)
+                            .with_animation(
+                                "progress-thumb",
+                                Animation::new(Duration::from_millis(1400)).repeat().with_easing(ease_in_out),
+                                |d, t| d.left(relative(-0.4 + 1.4 * t)),
+                            ),
+                    )
+                } else {
+                    // Покой: та же линия 1 px, прижата к низу 2 px полосы —
+                    // высота разделителя не меняется между состояниями.
+                    div().w_full().h(px(2.)).child(div().w_full().h(px(1.)).mt(px(1.)).bg(border.opacity(0.6)))
+                })
             })
             // Левого текстового слота здесь больше нет (решение владельца
             // 9.11, второй снимок релизной сборки): предмет, кнопка меню и
@@ -5087,7 +5106,7 @@ impl Render for Panel {
             // каким текстом рядом, многоточие лечило симптом, а не причину.
             // Подвал теперь — только `foot_actions`: предмет и кнопки, своей
             // неизменной ширины, без соседа, с которым делить место.
-            .child(h_flex().items_center().justify_end().gap_2().pt_3().child(foot_actions))
+            .when(asking.is_none(), |d| d.child(h_flex().items_center().justify_end().gap_2().pt_3().child(foot_actions)))
     }
 }
 
@@ -5210,14 +5229,14 @@ mod tests {
         }
     }
     use super::{
-        accepting_block, adopt_needed, adopt_topology, agents_now, axis_of, axis_plan, base_here_answers, base_here_label, can_save, card,
-        delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ, folder_label,
-        found_text, guest_request, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question,
+        accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
+        can_save, card, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
+        folder_label, found_text, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question,
         pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows, publication_switch_label, reason,
-        request_to_answer, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked,
-        switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code,
-        DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN,
-        LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
+        resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts,
+        tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct,
+        ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD,
+        ONBOARDING_ASK, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7661,10 +7680,11 @@ mod tests {
         assert!(!text.contains(&key.to_string()), "полного ключа на экране не бывает (закон окна 6): {text}");
         assert_eq!(b.enrolled, "Кому разрешено подключаться", "в списке есть строка — значит есть и подпись");
 
-        // ДВА ответа — у вопроса, который открывает эта строка, и вопрос один на партнёра и на агента.
-        let (message, detail) = crate::gui::permission_question(&Request { peer: key, about: About::Guest });
-        assert!(message.contains("агента"), "{message}");
-        assert!(detail.contains(&short), "сверяют тот же отпечаток, что в строке: {detail}");
+        // ДВА ответа — у экрана вопроса, который этой строкой и назван, и вопрос один на партнёра и на агента.
+        let cfg = crate::cfg::filled_for_test();
+        let a = crate::gui::ask::ask_of(&Request { peer: key, about: About::Guest }, &cfg, 0, crate::enroll::DECISION);
+        assert!(a.event.contains("агента"), "{}", a.event);
+        assert_eq!(a.left.print.as_deref(), Some(format!("отпечаток {short}").as_str()), "сверяют тот же отпечаток, что в строке");
         assert_eq!((crate::gui::ALLOW, crate::gui::DENY), ("Разрешить", "Отклонить"), "два ответа, и слова у них те же");
 
         // И ответ уходит ТОЙ ЖЕ дорогой, что ответ партнёру — второй не заводим.
@@ -7707,7 +7727,7 @@ mod tests {
     /// Три утверждения в одном прогоне, потому что они об одном предмете: признак, строка списка и подвал. Четвёртое — что
     /// второго «Разрешить» в карточке нет — рядом, тем же прибором.
     #[test]
-    fn a_knocking_agent_lifts_the_list_row_and_lights_the_foot_button() {
+    fn a_knocking_agent_lifts_the_list_row_and_puts_the_question_on_screen() {
         let key = a_key(3);
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let request = crate::enroll::Request { peer: key, about: crate::enroll::About::Guest };
@@ -7724,12 +7744,12 @@ mod tests {
         // Строка списка: слово и место.
         assert_eq!(link::row(&ui.cfg, ui.cfg.current(), true, None, &e).state, "ждёт разрешения");
         assert!(link::waits_for_answer(ui.cfg.current(), None, &e), "и строка идёт первой");
-        // Подвал: есть чем ответить, и глагол тот же, что у заявки партнёра.
-        let b = main_button(&ui, &name, Dirty::No);
-        assert_eq!((b.label, b.act), (crate::gui::ALLOW, Some(LinkAct::Allow)), "{}", b.label);
-        assert_eq!(b.why, None, "запертой кнопки тут не бывает");
-        // И дорога к самой заявке у подвала есть — иначе щелчок сказал бы «разрешать уже не нужно».
-        assert!(guest_request(&ui).is_some(), "подвалу нечем было бы ответить");
+        // Экран вопроса: он и есть ответ, и он один (`asking_now`).
+        let (r, others, _) = asking_now(&ui).expect("вопрос обязан встать на экран");
+        assert!(r.card().is_none(), "это заявка агента");
+        assert_eq!(others, 0, "других заявок нет");
+        // Подвала в это время не рисуют вовсе, и «Разрешить» в нём нет: органов одного действия не бывает двух.
+        assert_ne!(main_button(&ui, &name, Dirty::No).label, crate::gui::ALLOW, "ответ живёт на экране вопроса");
 
         // **Второго «Разрешить» в карточке НЕТ** (закон окна 2): строка ждущего читается, кнопки у неё нет.
         let agents = Agents { waiting: Some(key), ..Default::default() };
@@ -7746,7 +7766,7 @@ mod tests {
         let e = enroll_facts(&there, &name);
         assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
         assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
-        assert_ne!(main_button(&there, &name, Dirty::No).act, Some(LinkAct::Allow), "и ответить ей нечего");
+        assert!(asking_now(&there).is_none(), "и вопроса на экране не будет: к чужой базе агента не пускают");
         assert!(agents_now(&there, there.cfg.current()).waiting.is_none(), "и строки стука в её карточке нет");
 
         // Нетекущая карточка с базой здесь — тоже не её дело: гость ходит к базе, которая открыта СЕЙЧАС.
@@ -7861,38 +7881,37 @@ mod tests {
         );
     }
 
-    /// Задача 6: закрытый без ответа диалог заявку не снимает, и человек
-    /// возвращается к ней главной кнопкой «Разрешить» — первой в порядке
-    /// разрешения подписей (спека «Интерфейс»), выше даже несохранённой
-    /// правки: щелчок открывает диалог и полей карточки не трогает.
+    /// **Висящая заявка ставит на экран вопрос, и несохранённая правка его не отменяет.**
     ///
-    /// Падал так: `LinkAct::Allow` не существовало, и у карточки с висящей
-    /// заявкой кнопка называла состояние связи.
+    /// Прежде ответ жил главной кнопкой подвала, и у неё был порядок подписей, в котором «Разрешить» стояло выше правки. С 8.12
+    /// вопрос занимает всё окно (закон окна, «Экран запроса разрешения»), и спорить ему не с чем: подвала в это время нет вовсе.
+    /// Проверяется ровно это — вопрос встаёт при любой правке, а не только на чистой карточке.
+    ///
+    /// И второе: заявка ПО ДРУГОЙ карточке с экрана не пропадает. Подвал когда-то отвечал только за свой предмет, а вопрос —
+    /// за машину целиком: карточку он называет сам (`ask::Ask::event`), и прятать его за выбором строки значило бы терять стук.
     #[test]
-    fn a_hanging_request_puts_allow_on_the_main_button() {
+    fn a_hanging_request_takes_over_the_window_whatever_is_being_edited() {
         let ui = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
-        // Приёмник держится живым до конца теста: заявка, на которую некому
-        // отвечать, кнопку «Разрешить» не зажигает вовсе (Important 2
-        // ревью) — и это проверяет сосед ниже.
+        // Приёмник держится живым до конца теста: заявка, на которую отвечать некому, вопроса не ставит (Important 2 ревью) —
+        // и это проверяет сосед ниже.
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
-        assert!(enroll_facts(&ui, &card).waiting, "факт заявки обязан дойти до слова и до кнопки");
+        assert!(enroll_facts(&ui, &card).waiting, "факт заявки обязан дойти до слова в списке");
+        let (r, others, left) = asking_now(&ui).expect("вопрос стоит на экране");
+        assert_eq!(r.card_name(), Some(card.as_str()), "и он про эту карточку");
+        assert_eq!(others, 0);
+        let a = crate::gui::ask::ask_of(&r, &ui.cfg, others, left);
+        assert!(a.event.contains(&card), "экран называет карточку: {}", a.event);
         for dirty in [Dirty::No, Dirty::Fields, Dirty::NameOnly] {
-            let b = main_button(&ui, "", dirty);
-            assert_eq!(b.label, crate::gui::ALLOW, "«Разрешить» стоит выше правки: диалог полей не трогает");
-            assert_eq!(b.act, Some(LinkAct::Allow));
-            assert_eq!(b.subject, card);
+            assert_ne!(main_button(&ui, "", dirty).label, crate::gui::ALLOW, "ответа в подвале больше нет");
         }
-        // Заявка по ДРУГОЙ карточке предмета этой кнопки не касается: предмет
-        // у неё один, и «Разрешить», разрешающее не то, что названо слева, —
-        // та же мина, что заглушка `UNWIRED` в меню.
         // Ключ заявки — НАШ (`Request::card`), и подменять надо именно его: `base.base_id` с расколом ключа стал проводным видом и
         // заявку больше не ключует.
         if let crate::enroll::About::Card { card, .. } = &mut ui.waiting.lock()[0].request.about {
             *card = "Другая".into();
         }
-        assert_ne!(main_button(&ui, "", Dirty::No).label, crate::gui::ALLOW);
+        assert!(asking_now(&ui).is_some(), "чужая карточка вопроса не отменяет: окно спрашивает за машину, а не за строку списка");
     }
     /// Заявка носит КЛЮЧ той карточки, по которой её и ищут (`enroll_facts`, `request_to_answer`): имя в заявке — только для слов
     /// человеку, и фикстура, у которой ключ взят с потолка, проверяла бы не то.
@@ -7925,12 +7944,12 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
         assert!(enroll_facts(&ui, &card).waiting, "живая заявка ждёт — иначе тест проверяет не то");
-        assert_eq!(main_button(&ui, "", Dirty::No).label, crate::gui::ALLOW);
+        assert!(asking_now(&ui).is_some(), "и вопрос стоит на экране");
 
         // Разговор кончился: приёмник решения уронен.
         drop(rx);
         assert!(!enroll_facts(&ui, &card).waiting, "ждать некого — слово «ждёт разрешения» на экране ложь");
-        assert_ne!(main_button(&ui, "", Dirty::No).label, crate::gui::ALLOW, "«Разрешить», кончающееся «не удалось», предлагать нельзя");
+        assert!(asking_now(&ui).is_none(), "вопрос, ответ на который кончится «не удалось», ставить нельзя");
 
         // Тик роняет её со словами: исчезнувшую первую строку человек иначе
         // не объяснит.
@@ -7949,9 +7968,8 @@ mod tests {
     /// Падал так: `reachable` спрашивали слово на строке и зажигание кнопки, а
     /// сам выбор заявки под диалог — нет.
     #[test]
-    fn allow_passes_over_a_request_whose_talk_has_died() {
+    fn the_question_passes_over_a_request_whose_talk_has_died() {
         let ui = ui_for("accept", "tunnel", false);
-        let card = ui.cfg.current().name.clone();
         // Первая в очереди — сторона 4, вторая — сторона 3 (`a_waiting_request`).
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
         let mut first = a_waiting_request(ui.cfg.current());
@@ -7959,16 +7977,12 @@ mod tests {
         ui.waiting.take(crate::gui::Pending::new(first, first_tx));
         let (second_tx, _second_rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), second_tx));
-        assert_eq!(request_to_answer(&ui, &card).map(|r| r.peer), Some(a_key(4)), "обе живы — спрашивают про первую");
+        let asked = |ui: &Ui| asking_now(ui).map(|(r, others, _)| (r.peer, others));
+        assert_eq!(asked(&ui), Some((a_key(4), 1)), "обе живы — спрашивают про первую, вторая ждёт очереди");
 
         // Разговор первой кончился: приёмник её решения уронен.
         drop(first_rx);
-        assert_eq!(
-            request_to_answer(&ui, &card).map(|r| r.peer),
-            Some(a_key(3)),
-            "диалог обязан показать отпечаток той стороны, которой ответ ещё дойдёт"
-        );
-        assert!(request_to_answer(&ui, "Другая").is_none(), "чужая карточка — не предмет этой кнопки");
+        assert_eq!(asked(&ui), Some((a_key(3), 0)), "экран обязан показать отпечаток той стороны, которой ответ ещё дойдёт");
     }
 
     /// Important 1 ревью задач 6 и 7: строка выданного кода не чистилась

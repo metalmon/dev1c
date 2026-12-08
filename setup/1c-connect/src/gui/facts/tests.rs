@@ -245,17 +245,30 @@ fn the_check_status_line_stays_short() {
 /// своего, второго имени у окна нет.
 #[test]
 fn the_project_button_installs_until_the_extension_is_up_then_exports() {
-    let ext = |c: Check| project_primary(&[Check::pass("база", "есть"), c]);
+    let ext = |c: Check| project_primary(&[Check::pass("база", "есть"), c], true);
     // Набора ещё нет — кнопке сказать нечего: «Установить» было бы
     // утверждением о том, чего мы не знаем (Minor 4).
-    assert_eq!(project_primary(&[]), None);
-    assert_eq!(project_primary(&[Check::pass("база", "есть")]), None, "факта расширения нет — утверждать нечего");
+    assert_eq!(project_primary(&[], true), None);
+    assert_eq!(project_primary(&[Check::pass("база", "есть")], true), None, "факта расширения нет — утверждать нечего");
     assert_eq!(ext(Check::fail(verify::EXTENSION, "расширения в базе нет", "install")), Some(Which::Install));
     // Расширение стоит — главная кнопка про обмен с git.
     assert_eq!(ext(Check::pass(verify::EXTENSION, "0.4.8")), Some(Which::Export));
     // Занято — не провал: советовать «Установить» человеку, который
     // просто работает в базе, нельзя (STATUS 26).
     assert_eq!(ext(Check::busy(verify::EXTENSION, "сеансов больше не осталось", "закройте «Предприятие»")), Some(Which::Export));
+}
+
+/// **Бизнес-пользователю на главной кнопке не предлагают выгрузку.** Замечание владельца 8.12 на живом окне: «хочу создать
+/// подключение бизнес пользователя, а он про… выгрузку». Выгрузки у этого профиля нет и в списке действий
+/// (`panel::tools_actions`), а главная кнопка жила своей осью — две меры на один вопрос.
+///
+/// «Установить расширение» остаётся у обоих: без расширения агент не дойдёт до базы ни по каналу, ни с этой машины.
+#[test]
+fn the_business_profile_gets_the_folder_exchange_on_the_main_button() {
+    let ext = |c: Check| project_primary(&[Check::pass("база", "есть"), c], false);
+    assert_eq!(ext(Check::fail(verify::EXTENSION, "расширения в базе нет", "install")), Some(Which::Install));
+    assert_eq!(ext(Check::pass(verify::EXTENSION, "0.4.8")), Some(Which::Sync));
+    assert_eq!(project_primary(&[], false), None, "набора нет — кнопке сказать нечего и в этом профиле");
 }
 
 #[test]

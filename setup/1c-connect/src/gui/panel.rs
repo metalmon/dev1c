@@ -4640,10 +4640,15 @@ impl Render for Panel {
                 // расширения ниже — решает чистая `tools_connection_banner`,
                 // отрисовка её слова не трогает.
                 let subject = tools_subject(&ui.cfg);
-                let primary = gui::project_primary(&ui.facts);
-                let actions = tools_actions(&ui.facts, primary, ui.cfg.toolset().unwrap_or("business"), ui.cfg.current().base_is_here());
+                let toolset = ui.cfg.toolset().unwrap_or("business");
+                let developer = crate::folder::developer(toolset);
+                let primary = gui::project_primary(&ui.facts, developer);
+                let actions = tools_actions(&ui.facts, primary, toolset, ui.cfg.current().base_is_here());
                 let facts = fact_rows(&project_facts(tab_facts(&ui.facts, &ui.kit_facts)));
-                let mut rows = project_rows(ui.project.as_ref());
+                // Карточки git («репозиторий», «неотправленных коммитов», «последняя отправка») — рассказ о выгрузке исходников,
+                // которой у бизнес-пользователя нет: та же ось, что у фактов набора (`verify::for_the_developer`) и у состава
+                // кнопок. Его папка видна там, где он её и задаёт, — полем «Папка документов» в карточке.
+                let mut rows = if developer { project_rows(ui.project.as_ref()) } else { Vec::new() };
                 // Пустая вкладка — всегда наша вина, а не состояние человека
                 // (заказчик 31.10: «почему пока не включили эта вкладка
                 // пуста? зачем включать, если нет инструментов?»). Оба списка
@@ -4906,11 +4911,14 @@ impl Render for Panel {
                     .into_any_element()
             }
             // Главная кнопка ведёт человека по порядку: сначала поставить
-            // расширение, потом — выгружать в git. `Busy::Ext` и
+            // расширение, потом — то, ради чего он здесь по своему профилю
+            // (`gui::project_primary`: выгрузка у разработчика, обмен папкой
+            // у бизнес-пользователя). `Busy::Ext` и
             // `Busy::Project` не различают, что именно идёт: на время
             // работы заблокировано всё равно всё.
             gui::Tab::Tools => {
-                let which = gui::project_primary(&cx.global::<Ui>().facts);
+                let ui = cx.global::<Ui>();
+                let which = gui::project_primary(&ui.facts, crate::folder::developer(ui.cfg.toolset().unwrap_or("business")));
                 // Набора ещё нет — предложить нечего, и СЛОТ ПУСТ (`which`
                 // равно `None` ниже не рисует кнопку вовсе). Прежде здесь
                 // стояли «Выключено» и «Проверяю…» — надписи в виде запертой

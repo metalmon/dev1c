@@ -97,11 +97,35 @@ fn about_the_base(what: &str) -> bool {
     )
 }
 
-/// Набор имён для карточки, у которой базы нет: тот же порядок, без фактов чужой машины (`about_the_base`).
-pub fn order_for(base_here: bool) -> Vec<&'static str> {
+/// **Факт только для профиля «Разработчик»** — его не спрашивают у карточки бизнес-пользователя.
+///
+/// Замечание владельца 8.12 на живом окне, когда он заводил соединение бизнес-пользователя: «он про агентов локальных в
+/// инструментах, про гит и выгрузку в журнале». А там горело два красных: папка — «пока обычная папка: выгрузке из 1С негде вести
+/// историю» и «не настроен ни один установленный агент (Zed, pi, Claude Code, Codex)». Обе беды — про работу разработчика, и
+/// человеку, который пришёл за своими документами и за агентом ПО КАНАЛУ, делать с ними нечего.
+///
+/// **Ось уже была, набор её не спрашивал.** Профиль по контракту соединения задаёт «смысл папки ЭТОГО соединения и набор
+/// инструментов для него» (`2026-11-01-connection-contract.md`), и порог у него один на программу — `folder::developer`. Его уже
+/// спрашивают подпись папки, обмен и состав кнопок вкладки (`gui::panel::tools_actions`), а факты считали своё — и выходили две
+/// меры на один вопрос: кнопки выгрузки нет, а факт про её историю кричит. Та же болезнь и тем же лечением, что у базы
+/// (`about_the_base`).
+///
+/// Список — не вкус: сюда входит ровно то, что имеет смысл при ВЫГРУЗКЕ исходников (история в папке, строки анализатора в ней же)
+/// и при локальном агенте на этой же машине (записи 1С у Zed, pi, Claude Code, Codex). Папка бизнес-пользователя при этом не
+/// исчезает из виду: её путь стоит в карточке полем «Папка документов», а обмен ею — действием вкладки и строками журнала.
+fn for_the_developer(what: &str) -> bool {
+    matches!(what, ANALYZER | PROJECT | EDITOR_MCP)
+}
+
+/// Набор имён для карточки: тот же порядок, без фактов чужой машины (`about_the_base`), когда базы здесь нет, и без фактов
+/// разработчика (`for_the_developer`) у бизнес-пользователя.
+pub fn order_for(base_here: bool, developer: bool) -> Vec<&'static str> {
     let mut v = order();
     if !base_here {
         v.retain(|name| !about_the_base(name));
+    }
+    if !developer {
+        v.retain(|name| !for_the_developer(name));
     }
     v
 }
@@ -1231,6 +1255,10 @@ pub fn cheap(ctx: &Ctx, ports: PortUse, sessions: usize) -> Vec<Check> {
             *b = base_elsewhere_fact();
         }
     }
+    // Профиль — вторая ось того же отсева, и стоит она тем же одним местом (довод — в `for_the_developer`).
+    if !crate::folder::developer(h.toolset().unwrap_or("business")) {
+        v.retain(|c| !for_the_developer(&c.what));
+    }
     v
 }
 
@@ -1383,7 +1411,7 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
     if h.base_is_here() {
         facts.extend([publication, extension, descriptor, web_check]);
     }
-    arrange(facts, h.base_is_here())
+    arrange(facts, h.base_is_here(), crate::folder::developer(h.toolset().unwrap_or("business")))
 }
 
 /// Раскладка набора по фиксированным местам (`order`) — отдельной функцией,
@@ -1397,8 +1425,8 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
 /// смолчал про второй) — если после раскладки по всем именам `order` в наборе
 /// остался лишний факт, это и есть дубликат, и он паникует с именем, как
 /// паникует и пропавший.
-fn arrange(mut facts: Vec<Check>, base_here: bool) -> Vec<Check> {
-    let arranged: Vec<Check> = order_for(base_here)
+fn arrange(mut facts: Vec<Check>, base_here: bool, developer: bool) -> Vec<Check> {
+    let arranged: Vec<Check> = order_for(base_here, developer)
         .into_iter()
         .map(|name| {
             let pos = facts.iter().position(|c| c.what == name).unwrap_or_else(|| panic!("нет факта «{name}» в наборе"));
@@ -1595,6 +1623,10 @@ mod tests {
     fn test_ctx(mode: &str) -> Ctx {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().mode = mode.to_string();
+        // Профиль назван вслух: образец описывает машину РАЗРАБОТЧИКА (своя папка исходников, своя база), и набор у неё полный.
+        // Без этой строки профиль пуст, то есть бизнес-пользователь, и из набора законно ушли бы факты разработчика
+        // (`for_the_developer`) — тесты ниже проверяют не это, а состав и порядок полного набора.
+        cfg.current_mut().profile = "developer".to_string();
         // Адрес среды задан полем и ведёт на закрытый локально порт: провал
         // мгновенный, как в ops_host::gitea_probe_on_a_closed_port_is_down.
         let sink: common::Sink = std::sync::Arc::new(|_: common::Event| {});
@@ -1726,7 +1758,7 @@ mod tests {
             // же порядок — иначе совпадение могло бы быть случайным.
             let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
             shuffled.reverse();
-            let arranged = arrange(shuffled, true);
+            let arranged = arrange(shuffled, true, true);
             let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
             assert_eq!(got, names, "mode {mode}");
         }
@@ -1738,7 +1770,7 @@ mod tests {
     /// Проверяется и то, что факт «база» из набора НЕ исчез: человек ищет его глазами, и молчание он прочитал бы как потерю.
     #[test]
     fn a_card_without_a_base_is_not_judged_by_the_other_machine() {
-        let names = order_for(false);
+        let names = order_for(false, true);
         for gone in [PLATFORM, VRUNNER, PROJECT, DB_USER, WEB, PUBLICATION, EXTENSION, DESCRIPTOR, OPEN_SESSION] {
             assert!(!names.contains(&gone), "«{gone}» — про ту машину, где база, и этой карточке не вопрос");
         }
@@ -1752,6 +1784,32 @@ mod tests {
         assert_eq!(kept, names, "порядок оставшихся фактов не меняется");
     }
 
+    /// **Набор бизнес-пользователя — без работы разработчика.** Замечание владельца 8.12 на живом окне, когда он заводил
+    /// соединение бизнес-пользователя: «он про агентов локальных в инструментах, про гит и выгрузку в журнале».
+    ///
+    /// Вторая половина — сам набор, посчитанный `cheap` по карточке с пустым профилем: отсев стоит в одном месте, и тест идёт
+    /// через него, а не только через список имён. Уберите отсев — и оба `assert` краснеют.
+    #[test]
+    fn a_business_card_is_not_judged_by_the_work_of_a_developer() {
+        let names = order_for(true, false);
+        for gone in [PROJECT, ANALYZER, EDITOR_MCP] {
+            assert!(!names.contains(&gone), "«{gone}» — про работу разработчика, и бизнес-пользователю не вопрос");
+        }
+        for stays in [PARAMS, PLATFORM, KIT, TOOLS, BASE, DB_USER, EXTENSION, MCP_PORTS] {
+            assert!(names.contains(&stays), "«{stays}» — нужно обоим профилям, и спрашивается всегда");
+        }
+        // Порядок оставшихся — тот же, что и был: набор не пересобирается, из него вынимают.
+        let kept: Vec<&str> = order().into_iter().filter(|n| names.contains(n)).collect();
+        assert_eq!(kept, names, "порядок оставшихся фактов не меняется");
+
+        let mut ctx = test_ctx("tunnel");
+        ctx.cfg.current_mut().profile = String::new();
+        let got: Vec<String> = cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect();
+        for gone in [PROJECT, ANALYZER, EDITOR_MCP] {
+            assert!(!got.iter().any(|w| w == gone), "«{gone}» в наборе бизнес-пользователя: {got:?}");
+        }
+    }
+
     /// Дубликат имени раньше молча терялся: `find` брал первый совпавший
     /// факт, а второй выпадал из набора без следа. Теперь он паникует с
     /// именем — как паникует и пропавший факт.
@@ -1760,7 +1818,7 @@ mod tests {
     fn arrange_panics_on_a_duplicated_fact_name() {
         let mut facts: Vec<Check> = order().iter().map(|n| Check::pass(n, "test")).collect();
         facts.push(Check::pass(PUBLICATION, "дубликат"));
-        arrange(facts, true);
+        arrange(facts, true, true);
     }
 
     /// Minor 9 (повторное ревью): имена новых фактов не были прибиты ни

@@ -1955,7 +1955,10 @@ fn tick(cx: &mut App) {
     let now = Instant::now();
     let ui = cx.global_mut::<Ui>();
     let since_redraw = ui.redraw_at.map(|t| now.saturating_duration_since(t)).unwrap_or(Duration::MAX);
-    let redraw = tick_redraw(ui.window.is_some(), ui.dirty, ui.progress.is_some(), since_redraw);
+    // Вопрос, у которого ответы ещё не показаны (`ask::ARM`), — повод перерисовать сейчас, а не через полминуты покоя:
+    // иначе секунда ожидания превратилась бы в тридцать.
+    let arming = crate::gui::panel::question_arming(ui);
+    let redraw = arming || tick_redraw(ui.window.is_some(), ui.dirty, ui.progress.is_some(), since_redraw);
     ui.dirty = false;
     if redraw {
         ui.redraw_at = Some(now);

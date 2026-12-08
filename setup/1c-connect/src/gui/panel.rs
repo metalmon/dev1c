@@ -2045,6 +2045,12 @@ fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement
         .into_any_element()
 }
 
+/// Стоит ли на экране вопрос, у которого ответы ещё не показаны (`ask::ARM`). Такт по этому признаку перерисовывает окно: иначе
+/// ответы появились бы только со следующей отрисовкой, а в покое она бывает раз в полминуты.
+pub fn question_arming(ui: &Ui) -> bool {
+    asking_now(ui).is_some_and(|(_, _, left)| !crate::gui::ask::armed(left))
+}
+
 /// **Какой вопрос стоит на экране прямо сейчас — и он ровно один** (закон окна, «Экран запроса разрешения»).
 ///
 /// Вопрос занимает всё окно, поэтому второй такой закрыл бы собою первый: человек прочитал бы «сначала ответьте на первый
@@ -4280,8 +4286,10 @@ impl Render for Panel {
         // не теряет.
         // **Вопрос, который сейчас стоит на экране** — один (`asking_now`, там правило и его довод). Считается ДО сборки окна:
         // от него зависит, собирать ли вкладки и подвал вовсе.
-        let asking = asking_now(ui)
-            .map(|(r, others, left)| (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer));
+        let asking = asking_now(ui).map(|(r, others, left)| {
+            let armed = crate::gui::ask::armed(left);
+            (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer, armed)
+        });
         let main = main_button(ui, &self.selected, dirty);
         // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
         // эту кнопку сейчас»: почему её нельзя нажать, а нечего сказать —
@@ -5039,24 +5047,30 @@ impl Render for Panel {
             // **Вопрос занимает всё окно** (закон окна, «Экран запроса разрешения»): пока он не решён, ни вкладок, ни списка за
             // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
             // ли», а сейчас у человека спрашивают другое.
-            .when_some(asking.clone(), |d, (a, name, peer)| {
+            .when_some(asking.clone(), |d, (a, name, peer, armed)| {
                 d.child(ask_view(&a, caption, border)).child(
                     h_flex()
                         .items_center()
                         .justify_end()
                         .gap_2()
                         .pt_3()
-                        .child({
-                            let (name, peer) = (name.clone(), peer);
-                            KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
-                                gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Deny);
-                                cx.refresh_windows();
+                        // Первую секунду ответов нет вовсе (`ask::ARM`): экран встаёт под курсором, и щелчок, начатый по
+                        // прежней кнопке подвала, не должен доставаться чужому ключу. Слот пуст, а не заперт, — закон окна 7.
+                        .when(armed, |d| {
+                            d.child({
+                                let (name, peer) = (name.clone(), peer);
+                                KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
+                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Deny);
+                                    cx.refresh_windows();
+                                })
                             })
-                        })
-                        .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(move |_, _, cx| {
-                            gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Allow);
-                            cx.refresh_windows();
-                        })),
+                            .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
+                                move |_, _, cx| {
+                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Allow);
+                                    cx.refresh_windows();
+                                },
+                            ))
+                        }),
                 )
             })
             .when(asking.is_none(), |d| d.child(status).child(div().border_b_1().border_color(border.opacity(0.6)).child(tabs)))

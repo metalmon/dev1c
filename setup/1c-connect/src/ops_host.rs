@@ -3938,8 +3938,12 @@ mod tests {
         assert_ne!(settled, 47621, "предпочтение занято — улаживание обязано сдвинуть порт");
         drop(busy_preference);
 
-        // Наш собственный httpd теперь слушает УЛАЖЕННЫЙ (не предпочтённый) порт.
+        // Наш собственный httpd теперь слушает УЛАЖЕННЫЙ (не предпочтённый) порт — и, как настоящий, оставил о себе pid-файл.
+        // Без файла держателя не опознать, и подбор по праву считал бы порт чужим: с 8.12 запомненный выбор перепроверяется
+        // (`ports::choose`), и «занят неизвестно кем» — повод уехать. Фикстура обязана изображать НАШ httpd целиком, а не одним
+        // слушающим сокетом.
         let our_listener = std::net::TcpListener::bind(("127.0.0.1", settled)).unwrap();
+        std::fs::write(crate::publication::pid_file_in(&dir), std::process::id().to_string()).unwrap();
         settle_chosen_http_port_in(&dir, &mut cfg, &image_for_test()); // та же Cfg, тот же сеанс
         assert_eq!(
             cfg.http_port(),

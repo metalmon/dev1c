@@ -2082,7 +2082,7 @@ pub fn run_mcp(server: McpServer, kit: Kit) -> Result<()> {
     // Порт подкоманде больше не нужен: вид сервера она знает прямо и отдаёт его словом (`session::Served`). `Ports` остаются — их
     // берёт сам `Serve`.
     let ports = cfg.ports();
-    let serve = crate::session::Serve::shared(live, &cfg, &kit, log, ports, enabled);
+    let serve = crate::session::Serve::shared(live, &kit, log, ports, enabled);
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
         let stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());

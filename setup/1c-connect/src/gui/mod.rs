@@ -2660,7 +2660,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
     // кончилось. Строка — та же, что у `connect`, и держится в одном виде нарочно: это одна и та же работа, разными дверями.
     if start.speaks_to_console() {
         let ports = cfg.ports();
-        println!("Соединение «{}»; порты {} (mcp-1c) и {} (веб-клиент). Ctrl+C — отключиться.", cfg.current().name, ports.mcp, ports.web);
+        println!("Соединение «{}»; порт {} (доступ к 1С). Ctrl+C — отключиться.", cfg.current().name, ports.mcp);
     }
     // Ключ этой машины — ДО цикла сообщений, и это не вкус (Critical ревью целого 24.11). После `run` главный поток принадлежит
     // GPUI и не возвращается, отдать `Err` оттуда нечему — а отказ ключа обязан разойтись по способу запуска: у набранного `serve`
@@ -3115,8 +3115,7 @@ fn doomed_session(ui: &Ui) -> crate::session::Session {
 #[cfg(test)]
 fn busy_ports() -> crate::cfg::Ports {
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let ports =
-        crate::cfg::Ports { mcp: busy.local_addr().unwrap().port(), vrunner: crate::ports::test_port(), web: crate::ports::test_port() };
+    let ports = crate::cfg::Ports { mcp: busy.local_addr().unwrap().port(), vrunner: crate::ports::test_port() };
     std::mem::forget(busy);
     ports
 }
@@ -3161,11 +3160,7 @@ fn live_session(ui: &Ui) -> (crate::session::Session, std::net::TcpListener) {
             ui.enabled.clone(),
             session::Wiring {
                 serving: ui.serving.clone(),
-                ports: Some(crate::cfg::Ports {
-                    mcp: crate::ports::test_port(),
-                    vrunner: crate::ports::test_port(),
-                    web: crate::ports::test_port(),
-                }),
+                ports: Some(crate::cfg::Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port() }),
                 ..Default::default()
             },
             |_| {},

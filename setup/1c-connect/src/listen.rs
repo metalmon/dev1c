@@ -396,11 +396,11 @@ mod tests {
         let (mcp_port, vrunner_port) = test_ports();
         let (kit, dir) = fake_kit();
         let (bridge_log, bridge_seen) = recording_sink();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, bridge_log, serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, move |e| on_event(e), stop_rx).await });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
@@ -474,12 +474,12 @@ mod tests {
         let cfg = crate::cfg::filled_for_test();
         let (mcp_port, vrunner_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let busy = std::net::TcpListener::bind(("127.0.0.1", vrunner_port)).unwrap();
         let (_stop_tx, stop_rx) = watch::channel(false);
 
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let r = run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await;
         let err = r.unwrap_err().to_string();
         assert!(err.contains(&vrunner_port.to_string()), "{err}");
@@ -525,10 +525,10 @@ mod tests {
         let cfg = crate::cfg::filled_for_test();
         let (mcp_port, vrunner_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
@@ -563,10 +563,10 @@ mod tests {
         let cfg = crate::cfg::filled_for_test();
         let (mcp_port, vrunner_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, web: 0 };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
 
         let mut client = loop {

@@ -520,7 +520,7 @@ pub fn start_with_enabled(
             // Порты у всех одни (`ports()`): слушает их местный слушатель, и то же число знает `Serve`. Тройка, считавшаяся от
             // номера рабочего места (`tunnel_ports()`), уехала вместе со средой — пробрасывать её больше некому.
             let active_ports = wiring.ports.unwrap_or_else(|| cfg.ports());
-            let serve = Arc::new(Serve::shared(shared_cfg, &cfg, &kit, log.clone(), active_ports, enabled));
+            let serve = Arc::new(Serve::shared(shared_cfg, &kit, log.clone(), active_ports, enabled));
             // Объявляем себя: с этой минуты поток узла знает, чем обслуживать вызовы, пришедшие по каналу. Снимается объявление
             // внизу, когда сеанс кончился, — и тем же самым снимается допуск к вызовам.
             wiring.serving.put(serve.clone(), stop_rx.clone());
@@ -573,7 +573,6 @@ pub struct Serve {
     kit: Kit,
     log: Sink,
     ports: Ports,
-    web_port: u16,
     tools_dir: std::path::PathBuf,
     enabled: Arc<AtomicBool>,
 }
@@ -585,7 +584,7 @@ impl Serve {
     /// неподменяемы (своя ячейка на один раз) — для этого у вызывающего,
     /// которому нужна подмена на ходу, есть `shared` ниже.
     pub fn new(cfg: &Cfg, kit: &Kit, log: Sink, ports: Ports, enabled: Arc<AtomicBool>) -> Serve {
-        Serve::shared(Live::new(cfg.clone()), cfg, kit, log, ports, enabled)
+        Serve::shared(Live::new(cfg.clone()), kit, log, ports, enabled)
     }
 
     /// Как `new`, но с уже заведённой снаружи общей ячейкой `cfg` — чтобы
@@ -596,14 +595,15 @@ impl Serve {
     /// 3, Important 3: без общей ячейки редактор навсегда работал бы со
     /// строкой подключения, бывшей на момент старта). `pub(crate)`, не `pub`:
     /// только этот крейт заводит свою `Live` заранее, снаружи о ней знать
-    /// незачем. `cfg_now` — разовое чтение того, что не должно меняться на
-    /// ходу одного сеанса (порт веб-клиента): смена режима/портов и так
-    /// перезапускает сеанс целиком.
-    pub(crate) fn shared(cfg: Live, cfg_now: &Cfg, kit: &Kit, log: Sink, ports: Ports, enabled: Arc<AtomicBool>) -> Serve {
+    /// незачем.
+    ///
+    /// Разового снимка `Cfg` здесь больше нет: он читался ради порта веб-клиента, а трубы к нему не стало (9.12). Всё
+    /// остальное сеанс берёт из живой ячейки на каждую просьбу — второй, застывшей копии настроек у него нет вовсе.
+    pub(crate) fn shared(cfg: Live, kit: &Kit, log: Sink, ports: Ports, enabled: Arc<AtomicBool>) -> Serve {
         // Инструменты берутся из комплекта по месту: в профиль ничего не
         // переносится (леджер комплекта, пункт 15).
         let tools_dir = kit.root.clone();
-        Serve { cfg, kit: kit.clone(), log, ports, web_port: cfg_now.web_port(), tools_dir, enabled }
+        Serve { cfg, kit: kit.clone(), log, ports, tools_dir, enabled }
     }
 
     /// Порты, которые слушает этот сеанс. Нужны тому, кто переводит порт в слово (`Served::of_port`).
@@ -685,18 +685,14 @@ impl Serve {
                 }
             }))
         } else {
-            let log = self.log.clone();
-            let web_port = self.web_port;
-            tokio::spawn(async move {
-                if let Err(e) = bridge::pipe_tcp(stream, web_port, "публикация базы не поднята").await {
-                    log(Event::Warn(e));
-                }
-            })
+            unreachable!("видов обслуживания ровно два, и оба разобраны выше")
         }
     }
 }
 
-/// Что стоит за принятым соединением: мост к одному из серверов инструментов или наш веб-клиент.
+/// Что стоит за принятым соединением — мост к одному из серверов инструментов. Третьего вида нет с 9.12.2026: труба к
+/// веб-клиенту базы снята решением владельца (см. `Served::Web` в истории — она вела на порт публикации и не носилась по каналу
+/// вовсе, то есть на своей машине дублировала адрес, который и так открыт, а на чужой не работала никогда).
 ///
 /// Заведено шагом 0 плана пары B. Прежде на этот вопрос отвечал НОМЕР ПОРТА прямо внутри `Serve`, и это работало ровно до тех пор, пока
 /// соединения приходили по TCP. Вызовы по каналу порта не несут вовсе: вид процесса приезжает в заголовке потока словом. Два словаря
@@ -705,8 +701,6 @@ impl Serve {
 pub enum Served {
     /// Мост к серверу инструментов: 1С или vrunner.
     Mcp(McpServer),
-    /// Наш веб-клиент: труба на локальный порт публикации, без моста.
-    Web,
 }
 
 impl Served {
@@ -717,8 +711,6 @@ impl Served {
             Some(Served::Mcp(McpServer::Vrunner))
         } else if port == ports.mcp {
             Some(Served::Mcp(McpServer::OneC))
-        } else if port == ports.web {
-            Some(Served::Web)
         } else {
             None
         }
@@ -777,9 +769,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("onec-serving-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let live = Live::new(cfg.clone());
-        let ports = Ports { mcp: 0, vrunner: 0, web: 0 };
+        let ports = Ports { mcp: 0, vrunner: 0 };
         let log: Sink = Arc::new(|_: Event| {});
-        let serve = Serve::shared(live.clone(), &cfg, &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
+        let serve = Serve::shared(live.clone(), &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
         let (_stop_tx, stop_rx) = watch::channel(false);
         let serving = Serving::default();
         serving.put(Arc::new(serve), stop_rx);
@@ -801,7 +793,7 @@ mod tests {
     /// и у остальных тестов этого файла (`filled_for_test`).
     /// Свободная тройка портов для сеанса в тесте.
     fn test_ports() -> Ports {
-        Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port(), web: crate::ports::test_port() }
+        Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port() }
     }
 
     fn filled() -> Cfg {
@@ -872,7 +864,6 @@ mod tests {
         let p = ports();
         assert_eq!(Served::of_port(p.mcp, p), Some(Served::Mcp(McpServer::OneC)));
         assert_eq!(Served::of_port(p.vrunner, p), Some(Served::Mcp(McpServer::Vrunner)));
-        assert_eq!(Served::of_port(p.web, p), Some(Served::Web));
         assert_eq!(Served::of_port(1, p), None, "чужой порт мостом не обслуживается");
         for server in [McpServer::OneC, McpServer::Vrunner] {
             assert_eq!(Served::of_port(port_of(server, p), p), Some(Served::Mcp(server)), "перевод обратим: {server:?}");

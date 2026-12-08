@@ -58,7 +58,7 @@ const RANGE: u16 = 50;
 /// кто их называет, — и на сборку троицы (`cfg::Cfg::ports`), и на пробу
 /// занятости при выборе сдвига ниже. Врозь это были бы два списка литералов,
 /// и подбор проверял бы свободу не тех номеров, которые потом занимает мост.
-pub const BRIDGE: [u16; 3] = [7771, 7781, 7791];
+pub const BRIDGE: [u16; 2] = [7771, 7781];
 
 /// Имя файла, в котором лежит сдвиг троицы. Свой, не общий с `ports.state`
 /// (`FILE` выше): тот помнит ПАРУ «предпочтение человека и выбор по нему» и
@@ -78,7 +78,7 @@ const SHIFT_FILE: &str = "bridge.state";
 pub fn pick_shift(busy: &dyn Fn(u16) -> bool) -> Result<u16, String> {
     (0..RANGE)
         .find(|s| !BRIDGE.iter().any(|b| busy(b + s)))
-        .ok_or_else(|| format!("свободной тройки портов моста нет: пробовали {RANGE} сдвигов от {}/{}/{}", BRIDGE[0], BRIDGE[1], BRIDGE[2]))
+        .ok_or_else(|| format!("свободной пары портов моста нет: пробовали {RANGE} сдвигов от {}/{}", BRIDGE[0], BRIDGE[1]))
 }
 
 /// Сдвиг троицы для ЭТОЙ учётной записи: запомненный или выбранный по
@@ -348,9 +348,8 @@ mod tests {
     /// диапазон `mcp` накрывал предпочтения сестёр, и в файл могла лечь пара
     /// с одним номером на двоих.
     #[test]
-    fn one_busy_port_of_three_disqualifies_the_whole_shift() {
-        // Сдвиг 0 свободен у `mcp` и `web`, но занят у `vrunner` — и всё
-        // равно не годится; сдвиг 1 свободен весь.
+    fn one_busy_port_of_the_pair_disqualifies_the_whole_shift() {
+        // Сдвиг 0 свободен у `mcp`, но занят у `vrunner` — и всё равно не годится; сдвиг 1 свободен весь.
         let busy = |p: u16| p == BRIDGE[1];
         assert_eq!(pick_shift(&busy), Ok(1));
     }
@@ -360,7 +359,7 @@ mod tests {
     #[test]
     fn nowhere_to_go_is_refused_with_the_bases_named() {
         let why = shift(&shift_dir("full"), &|_| true, false).unwrap_err();
-        assert!(why.contains("7771") && why.contains("7791"), "основания названы: {why}");
+        assert!(why.contains("7771") && why.contains("7781"), "основания названы: {why}");
     }
 
     /// **При живом коннекторе запомненное старше любой новой меры.** Порт

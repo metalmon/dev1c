@@ -1405,7 +1405,6 @@ pub fn cfg_with(names: &[&str]) -> Cfg {
 pub struct Ports {
     pub mcp: u16,
     pub vrunner: u16,
-    pub web: u16,
 }
 
 impl Cfg {
@@ -2329,8 +2328,8 @@ impl Cfg {
 
     pub fn ports(&self) -> Ports {
         let s = self.resolved_bridge_shift.unwrap_or(0);
-        let [mcp, vrunner, web] = crate::ports::BRIDGE.map(|b| b + s);
-        Ports { mcp, vrunner, web }
+        let [mcp, vrunner] = crate::ports::BRIDGE.map(|b| b + s);
+        Ports { mcp, vrunner }
     }
 
     /// ПРЕДПОЧТЕНИЕ порта публикации — то, чего человек хочет сейчас (явный
@@ -3721,15 +3720,15 @@ EOF
     #[test]
     fn the_shift_an_account_got_reaches_the_triple() {
         let mut c = Cfg::default();
-        assert_eq!((c.ports().mcp, c.ports().vrunner, c.ports().web), (7771, 7781, 7791), "без сдвига — прежние числа");
+        assert_eq!((c.ports().mcp, c.ports().vrunner), (7771, 7781), "без сдвига — прежние числа");
         c.resolved_bridge_shift = Some(2);
-        assert_eq!((c.ports().mcp, c.ports().vrunner, c.ports().web), (7773, 7783, 7793), "сдвиг двинул ВСЮ тройку, а не один порт");
+        assert_eq!((c.ports().mcp, c.ports().vrunner), (7773, 7783), "сдвиг двинул ОБА порта, а не один");
     }
 
     #[test]
     fn the_four_preferred_ports_keep_the_numbers_an_empty_workstation_used_to_give() {
         let p = Cfg::default().ports();
-        assert_eq!((p.mcp, p.vrunner, p.web), (7771, 7781, 7791));
+        assert_eq!((p.mcp, p.vrunner), (7771, 7781));
         assert_eq!(derived_http_port(), 8081);
     }
 

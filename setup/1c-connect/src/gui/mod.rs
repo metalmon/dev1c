@@ -437,6 +437,12 @@ pub struct Ui {
     /// Когда тик в последний раз подвинул подсказку трея на фазу операции —
     /// `tick` не чаще `TOOLTIP_EVERY`, иначе Win32 моргал бы подсказкой.
     pub tooltip_at: Option<Instant>,
+    /// Какой вопрос стоит на экране и КОГДА он там встал — отметка под секунду без ответов (`ask::ARM`, там вся причина).
+    ///
+    /// Ставится сменой вопроса при отрисовке (`panel::Panel::render`) и ею же гасится, когда спрашивать стало нечего. Вопрос
+    /// опознаётся ключом той стороны и карточкой: заявок с одной парой «ключ и карточка» двух не бывает (`Requests::take`
+    /// вытесняет свою же), а разных заявок одного ключа — бывает.
+    pub question_shown: Option<(iroh::EndpointId, Option<crate::cfg::CardId>, Instant)>,
     /// Когда принят щелчок по галочке агента (индекс — тот же, что в
     /// `editors::AGENTS`); `None` — по этому агенту ничего не идёт. Второй
     /// щелчок по тому же агенту, пока первый не вернулся, не затевает вторую
@@ -1957,7 +1963,7 @@ fn tick(cx: &mut App) {
     let since_redraw = ui.redraw_at.map(|t| now.saturating_duration_since(t)).unwrap_or(Duration::MAX);
     // Вопрос, у которого ответы ещё не показаны (`ask::ARM`), — повод перерисовать сейчас, а не через полминуты покоя:
     // иначе секунда ожидания превратилась бы в тридцать.
-    let arming = crate::gui::panel::question_arming(ui);
+    let arming = crate::gui::panel::question_arming(ui, now);
     let redraw = arming || tick_redraw(ui.window.is_some(), ui.dirty, ui.progress.is_some(), since_redraw);
     ui.dirty = false;
     if redraw {
@@ -2821,6 +2827,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             code_for_agent: false,
             peer: None,
             tooltip_at: None,
+            question_shown: None,
             agent_clicks: [None; crate::editors::AGENTS.len()],
             publishing: None,
             tx,
@@ -3076,6 +3083,7 @@ impl Ui {
             code_for_agent: false,
             peer: None,
             tooltip_at: None,
+            question_shown: None,
             agent_clicks: [None; crate::editors::AGENTS.len()],
             publishing: None,
             tx,

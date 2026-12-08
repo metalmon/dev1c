@@ -2045,10 +2045,34 @@ fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement
         .into_any_element()
 }
 
+/// Чем опознаётся вопрос на экране: ключ той стороны и карточка. Заявок с одной такой парой двух не бывает (`Requests::take`
+/// вытесняет свою же), а разных заявок одного ключа — бывает, и смешать их нельзя.
+fn question_mark(r: &crate::enroll::Request) -> (iroh::EndpointId, Option<crate::cfg::CardId>) {
+    (r.peer, r.card().cloned())
+}
+
+/// Сколько ЭТОТ вопрос уже стоит на экране — и отметка его показа, если вопрос сменился.
+///
+/// Отметка ставится здесь, в отрисовке, потому что «показан» — это про экран, а не про приход заявки: ответ на первый вопрос
+/// мгновенно подставляет на то же место второй, и ему секунда нужна своя (находка проверки безопасности, круг правок).
+fn question_shown_for(ui: &mut Ui, r: &crate::enroll::Request, now: Instant) -> Duration {
+    let mark = question_mark(r);
+    match ui.question_shown {
+        Some((peer, ref card, at)) if (peer, card.clone()) == mark => now.saturating_duration_since(at),
+        _ => {
+            ui.question_shown = Some((mark.0, mark.1, now));
+            Duration::ZERO
+        }
+    }
+}
+
 /// Стоит ли на экране вопрос, у которого ответы ещё не показаны (`ask::ARM`). Такт по этому признаку перерисовывает окно: иначе
 /// ответы появились бы только со следующей отрисовкой, а в покое она бывает раз в полминуты.
-pub fn question_arming(ui: &Ui) -> bool {
-    asking_now(ui).is_some_and(|(_, _, left)| !crate::gui::ask::armed(left))
+///
+/// Читает ту же отметку показа, что ставит отрисовка, и своей меры не заводит: разойдись они — такт перестал бы будить окно
+/// ровно тогда, когда это нужно.
+pub fn question_arming(ui: &Ui, now: Instant) -> bool {
+    ui.question_shown.as_ref().is_some_and(|(_, _, at)| !crate::gui::ask::armed(now.saturating_duration_since(*at)))
 }
 
 /// **Какой вопрос стоит на экране прямо сейчас — и он ровно один** (закон окна, «Экран запроса разрешения»).
@@ -4286,10 +4310,25 @@ impl Render for Panel {
         // не теряет.
         // **Вопрос, который сейчас стоит на экране** — один (`asking_now`, там правило и его довод). Считается ДО сборки окна:
         // от него зависит, собирать ли вкладки и подвал вовсе.
-        let asking = asking_now(ui).map(|(r, others, left)| {
-            let armed = crate::gui::ask::armed(left);
-            (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer, armed)
-        });
+        let asking = asking_now(ui)
+            .map(|(r, others, left)| (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer, r));
+        // Отметка показа — здесь же: вопрос сменился, значит секунда без ответов считается заново. Гасим её и тогда, когда
+        // спрашивать стало нечего, иначе следующий вопрос унаследовал бы чужую отметку и встал бы с кнопками сразу.
+        let now = Instant::now();
+        let asking = {
+            let ui = cx.global_mut::<Ui>();
+            match asking {
+                Some((a, name, peer, r)) => {
+                    let armed = crate::gui::ask::armed(question_shown_for(ui, &r, now));
+                    Some((a, name, peer, armed))
+                }
+                None => {
+                    ui.question_shown = None;
+                    None
+                }
+            }
+        };
+        let ui = cx.global::<Ui>();
         let main = main_button(ui, &self.selected, dirty);
         // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
         // эту кнопку сейчас»: почему её нельзя нажать, а нечего сказать —
@@ -5246,11 +5285,11 @@ mod tests {
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
         folder_label, found_text, issue_code, leave_question, link_menu, live_code, main_button, nothing_to_show, op_question,
-        pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows, publication_switch_label, reason,
-        resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts,
-        tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct,
-        ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD,
-        ONBOARDING_ASK, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
+        pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows, publication_switch_label, question_arming,
+        question_shown_for, reason, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text, switch_locked,
+        switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body, Code,
+        DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN,
+        LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7893,6 +7932,33 @@ mod tests {
             groups.iter().any(|g| matches!(g, Group::Accepting(_))),
             "группе разрешений в карточке «всё на одной машине» быть обязано: больше агента показать негде"
         );
+    }
+
+    /// **Смена вопроса на экране заводит секунду без ответов заново** — вторая находка проверки безопасности на эту работу.
+    ///
+    /// Прежняя мера считала возраст ЗАЯВКИ, и защищала она только первый случай: человек отвечает на первый вопрос, а второй,
+    /// пришедший три минуты назад и потому «старый», мгновенно встаёт на то же место — уже с кнопками, под тем же курсором.
+    /// Очередь из двух заявок — обычное дело, и устроить её может та же сторона, что и стучится.
+    #[test]
+    fn a_new_question_starts_its_own_quiet_second() {
+        let mut ui = ui_for("accept", "tunnel", false);
+        let first = a_waiting_request(ui.cfg.current());
+        let mut second = a_waiting_request(ui.cfg.current());
+        second.peer = a_key(8);
+        let t0 = Instant::now();
+
+        assert_eq!(question_shown_for(&mut ui, &first, t0), Duration::ZERO, "вопрос только что встал");
+        assert!(question_arming(&ui, t0), "и такт обязан разбудить окно, чтобы ответы появились");
+        assert_eq!(
+            question_shown_for(&mut ui, &first, t0 + Duration::from_secs(2)),
+            Duration::from_secs(2),
+            "тот же вопрос — та же отметка"
+        );
+        assert!(!question_arming(&ui, t0 + Duration::from_secs(2)), "будить больше незачем");
+
+        // Сменился вопрос — секунда считается заново, сколько бы ни ждала сама заявка.
+        assert_eq!(question_shown_for(&mut ui, &second, t0 + Duration::from_secs(2)), Duration::ZERO);
+        assert!(question_arming(&ui, t0 + Duration::from_secs(2)), "у нового вопроса своя тихая секунда");
     }
 
     /// **Висящая заявка ставит на экран вопрос, и несохранённая правка его не отменяет.**

@@ -23,7 +23,8 @@ use crate::session::{Incoming, Serve, Served};
 use http_body_util::BodyExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 /// Единственный путь этой дороги. Иные — 404 без тела (спека, 1.1).
@@ -80,7 +81,29 @@ const ANSWER_WAIT: Duration = Duration::from_secs(600);
 /// называет исполнитель (спека, «Что остаётся исполнителю»); полчаса — это
 /// обеденный перерыв человека, после которого держать живой `mcp-1c` и сеанс
 /// 1С под ним не за что.
+///
+/// **Больше `ANSWER_WAIT`, и это обязательно** (мелочь 4 ревью задачи 3,
+/// сторожит тест `the_idle_deadline_outlives_the_wait_for_one_answer`). Стань
+/// срок простоя короче срока одного ответа, и уборка вымела бы запись карточки,
+/// пока по её трубе ИДЁТ разговор: следующий запрос поднял бы ВТОРОГО ребёнка
+/// на тот же ключ, а `BUSY_KEY` — замок той самой трубы — молча перестал бы
+/// стеречь, потому что стерёг бы уже чужую.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Как часто уборка обходит живые мосты сама, без запроса.
+///
+/// **Без своего такта правило `IDLE` не работало бы в своём же случае**
+/// (находка 4 ревью задачи 3): уборка звалась только из `pipe_for`, то есть НА
+/// ЗАПРОС, а случай её — ровно тот, когда запросов больше нет. Человек ушёл,
+/// клиент закрыт — и `mcp-1c` с сеансом 1С под ним жили бы до выключения
+/// доступа, держа единственную лицензию файловой базы
+/// (`bridge::SESSION_LIMIT_TEXT`).
+///
+/// Минута — не выбор точности, а цена: обход стоит замок и один проход по
+/// карте (мостов тут столько, сколько карточек), а опоздать он может ровно на
+/// себя. Срок простоя от этого не становится «полчаса плюс минута» — он
+/// становится «полчаса, замечено в пределах минуты».
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 /// Что делать с запросом — решение целиком, без провода.
 ///
@@ -156,6 +179,10 @@ struct Child {
     pipe: Pipe,
     /// Когда по этому ключу приходили последний раз — по нему ребёнок уходит
     /// за молчанием (`IDLE`).
+    ///
+    /// Время — `tokio::time::Instant`, а не `std`: в бою они одно и то же, а
+    /// тест уборки иначе был бы невозможен — ждать полчаса настоящих он не
+    /// может, а подменить ход часов умеет только часы рантайма.
     last: Instant,
 }
 
@@ -180,14 +207,13 @@ impl Children {
     /// - по ключу долго не приходили: держать `mcp-1c` и сеанс 1С под ним не
     ///   за что.
     ///
-    /// ponytail: уборка идёт на ЗАПРОС, а не по будильнику — потолок назван:
-    /// простоявший ребёнок доживёт до следующего запроса любого ключа. Своего
-    /// такта заводить не за что: выключатель доступа к 1С рвёт весь сеанс
-    /// вместе со слушателем, а это и есть тот случай, когда уход обязан быть
-    /// немедленным.
+    /// Уборка зовётся и на запрос (здесь), и своим тактом
+    /// (`serve_on` → `SWEEP_EVERY`), но мера у неё ОДНА — `sweep` ниже. На
+    /// запрос она затем, что смена текущей карточки обязана доходить до
+    /// клиента немедленно, а тактом — затем, что случай срока простоя ровно
+    /// тот, когда запросов больше нет вовсе (находка 4 ревью задачи 3).
     fn pipe_for(&self, card: &CardId, fingerprint: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
-        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|whose, ch| ch.last.elapsed() < IDLE && serve.is_for(whose));
+        let mut all = self.sweep(serve);
         if let Some(ch) = all.get_mut(card) {
             if ch.fingerprint == fingerprint {
                 ch.last = Instant::now();
@@ -206,6 +232,18 @@ impl Children {
         (pipe, true)
     }
 
+    /// Вымести тех, кому жить больше не за что, и отдать карту дальше под тем
+    /// же замком: кто её взял, тот и правит.
+    ///
+    /// **Поводов два, и оба те самые, что назвали «на что смотреть
+    /// ревьюеру».** Мера на оба одна, и живёт она здесь — у двух её
+    /// вызывающих (запрос и такт) своей копии правила нет.
+    fn sweep(&self, serve: &Arc<Serve>) -> std::sync::MutexGuard<'_, HashMap<CardId, Child>> {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|whose, ch| ch.last.elapsed() < IDLE && serve.is_for(whose));
+        all
+    }
+
     /// Забыть мост этой карточки — труба роняется, мост видит конец потока и
     /// опускает ребёнка. Зовётся, когда разговор по трубе сорвался на
     /// середине: оставить её значило бы отдать недочитанный ответ следующему
@@ -219,6 +257,30 @@ impl Children {
     fn live(&self) -> usize {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
+
+    /// Посадить в карту СВОЮ трубу вместо живого моста и отдать её второй
+    /// конец — тесту, который проходит дорогу целиком (провод, разбор, ключ,
+    /// труба, ответ), а мост на том конце играет сам.
+    ///
+    /// Почему не живой мост: комплект тестового стенда поддельный, страж
+    /// публикации отказывает ДО запуска ребёнка
+    /// (`bridge::mcp_command_guarded`), и настоящего разговора по трубе в
+    /// прогоне не бывает вовсе — то есть весь успешный путь `talk` не
+    /// проверялся ни одним тестом (дыра, найденная ревью задачи 3). Тот же
+    /// приём, которым `bridge` поднимает фиктивного ребёнка, только дешевле:
+    /// процесс здесь не нужен — нужен собеседник.
+    #[cfg(test)]
+    fn plant(&self, card: &CardId, fingerprint: &str) -> tokio::io::DuplexStream {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let child = Child {
+            fingerprint: fingerprint.to_string(),
+            pipe: Arc::new(tokio::sync::Mutex::new(tokio::io::BufReader::new(ours))),
+            last: Instant::now(),
+        };
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(card.clone(), child);
+        theirs
+    }
+
 }
 
 /// Номер сообщения JSON-RPC, если он есть. Нет номера — это уведомление,
@@ -394,6 +456,21 @@ pub(crate) async fn serve_on(
         return Err("слушать агентский клиент негде: ни одного адреса не занято".to_string());
     }
     let mut accepting = Vec::new();
+    // Такт уборки: своя задача, и она не ждёт запросов вовсе — иначе правило
+    // `IDLE` не срабатывало бы именно в своём случае (человек ушёл, клиент
+    // закрыт, запросов больше нет). Снимается она тем же `stop`, что и приём.
+    {
+        let (serve, children) = (serve.clone(), children.clone());
+        let mut stop = stop.clone();
+        accepting.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(SWEEP_EVERY) => drop(children.sweep(&serve)),
+                    _ = stop.changed() => if *stop.borrow() { return },
+                }
+            }
+        }));
+    }
     for listener in listeners {
         let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
         let mut stop = stop.clone();
@@ -452,7 +529,8 @@ mod tests {
     use common::kit::Kit;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
     /// `Kit` без настоящего комплекта: бинарей `mcp-1c` в нём нет — ровно то,
     /// что нужно тесту, которому важен ответ слушателя, а не живая 1С. Тот же
@@ -506,6 +584,9 @@ mod tests {
     struct Stand {
         port: u16,
         keys: Arc<Keys>,
+        /// Каталог состояния стенда — тесту, которому нужен сам файл ключей
+        /// (а не то, что он в себе держит).
+        state: std::path::PathBuf,
         cfg: crate::session::Live,
         dir: std::path::PathBuf,
         stop: tokio::sync::watch::Sender<bool>,
@@ -528,7 +609,7 @@ mod tests {
             let (k, s, c) = (keys.clone(), serve.clone(), children.clone());
             tokio::spawn(async move { super::serve_on(listeners, k, s, c, stop_rx).await });
             // Слушатель уже занял порт к этой минуте: `bind` случился до `spawn`.
-            Stand { port, keys, cfg, dir, stop, serve, children }
+            Stand { port, keys, state: kit.state().to_path_buf(), cfg, dir, stop, serve, children }
         }
 
         async fn one_card() -> Stand {
@@ -617,6 +698,230 @@ mod tests {
         no_latin(&raw);
     }
 
+    /// Фиктивный `mcp-1c` на том конце посаженной трубы: читает строку,
+    /// отвечает на неё СВОИМ номером — и перед ответом шлёт чужое уведомление,
+    /// чтобы было видно, что ждут не первую попавшуюся строку.
+    ///
+    /// Живёт, пока труба жива; конец потока — повод уйти, а не паника: им
+    /// кончаются тесты, роняющие свою половину нарочно.
+    fn fake_child(pipe: tokio::io::DuplexStream) -> tokio::task::JoinHandle<Vec<String>> {
+        tokio::spawn(async move {
+            let (rd, mut wr) = tokio::io::split(pipe);
+            let mut rd = tokio::io::BufReader::new(rd);
+            let mut heard = Vec::new();
+            loop {
+                let mut line = String::new();
+                match rd.read_line(&mut line).await {
+                    Ok(n) if n > 0 => {}
+                    _ => return heard,
+                }
+                heard.push(line.clone());
+                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let Some(id) = msg.get("id").filter(|v| !v.is_null()) else { continue };
+                let say = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{}}}}\n\
+                     {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[\"справочники\"]}}}}\n"
+                );
+                if wr.write_all(say.as_bytes()).await.is_err() {
+                    return heard;
+                }
+            }
+        })
+    }
+
+    /// **Весь успешный путь — от провода до ответа моста.** Дыра, найденная
+    /// ревью задачи 3: ни один тест не доходил до моста вовсе, и вся середина
+    /// дороги (пересборка строки, ожидание ответа со своим номером, тело
+    /// ответа) держалась на одном чтении глазами.
+    ///
+    /// Проверяется здесь по порядку: тело приходит мосту ОДНОЙ строкой, хотя
+    /// клиент прислал красиво напечатанный JSON (мост читает поток построчно —
+    /// связка строк уехала бы ему как пять не-сообщений); чужое уведомление
+    /// сервера не принимается за ответ; ответ возвращается клиенту телом
+    /// `application/json`.
+    #[tokio::test]
+    async fn a_whole_conversation_reaches_the_bridge_and_the_answer_comes_back() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+
+        // Красиво напечатанный JSON — ровно то, что пришлёт клиент, которому
+        // так удобнее.
+        let pretty = "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 7,\n  \"method\": \"tools/list\"\n}";
+        let (code, raw) = ask(stand.port, Some(&key), pretty).await;
+        assert_eq!(code, 200, "{raw}");
+        assert!(raw.to_lowercase().contains("content-type: application/json"), "{raw}");
+        let answer: serde_json::Value = serde_json::from_str(said(&raw)).unwrap_or_else(|e| panic!("{e}: {raw}"));
+        assert_eq!(answer["id"], 7, "ответ со СВОИМ номером, а не первая строка моста: {raw}");
+        assert_eq!(answer["result"]["tools"][0], "справочники", "{raw}");
+
+        // Мост услышал одну строку, и в ней то же сообщение.
+        drop(stand);
+        let heard = child.await.unwrap();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].matches('\n').count(), 1, "мосту уехала ОДНА строка, а не пять: {heard:?}");
+        let sent: serde_json::Value = serde_json::from_str(&heard[0]).unwrap();
+        assert_eq!(sent["method"], "tools/list", "{heard:?}");
+    }
+
+    /// Тот же ответ, но потоком событий — по `Accept` клиента (спека, 1.2).
+    /// Одно событие и конец: своего потока, который мы наполняли бы сами, у
+    /// этой дороги нет (`GET /mcp` — 405).
+    #[tokio::test]
+    async fn the_same_answer_goes_as_one_event_when_the_client_asks_for_a_stream() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+
+        let head = format!("Authorization: Bearer {key}\r\nAccept: text/event-stream\r\n");
+        let (code, raw) = ask_raw(stand.port, "POST /mcp", &head, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 200, "{raw}");
+        assert!(raw.to_lowercase().contains("content-type: text/event-stream"), "{raw}");
+        let body = said(&raw);
+        assert!(body.starts_with("data: ") && body.ends_with("\n\n"), "одно событие и конец: {body}");
+        assert!(body.contains("\"id\":1"), "{body}");
+    }
+
+    /// Уведомление (сообщение без номера) — 202 и НИ СЛОВА тела: ответа на
+    /// него не бывает вовсе, и ждать его значило бы висеть до `ANSWER_WAIT` на
+    /// каждом `notifications/initialized`.
+    #[tokio::test]
+    async fn a_notification_is_taken_without_an_answer() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await;
+        assert_eq!(code, 202, "{raw}");
+        assert_eq!(said(&raw), "", "{raw}");
+        // И мосту оно всё-таки уехало: 202 — это «принято», а не «выброшено».
+        drop(stand);
+        let heard = child.await.unwrap();
+        assert!(heard.iter().any(|l| l.contains("notifications/initialized")), "{heard:?}");
+    }
+
+    /// Тело, которое не одно сообщение, — отказ СЛОВАМИ (`NOT_ONE_MESSAGE`), и
+    /// обе причины разом: не разобралось вовсе и разобралось, но не в
+    /// сообщение. Вторая половина — та самая, которую можно было снять, и
+    /// прогон остался бы зелёным (дыра, найденная ревью задачи 3).
+    #[tokio::test]
+    async fn a_body_that_is_not_one_message_is_refused_in_words() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+
+        for body in ["", "не json вовсе", r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#, "42"] {
+            let (code, raw) = ask(stand.port, Some(&key), body).await;
+            assert_eq!(code, 400, "тело {body:?}: {raw}");
+            assert!(raw.contains(super::NOT_ONE_MESSAGE), "тело {body:?}: {raw}");
+            no_latin(&raw);
+        }
+    }
+
+    /// Мост умолк на середине — отказ словами (`NO_ANSWER`), а труба
+    /// забывается: оставить её значило бы отдать недочитанный ответ
+    /// СЛЕДУЮЩЕМУ запросу, то есть ответить не тому (см. `ANSWER_WAIT`).
+    #[tokio::test]
+    async fn a_bridge_that_falls_silent_is_answered_in_words_and_its_pipe_forgotten() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        // Второй конец трубы роняется сразу: для `talk` это конец потока.
+        drop(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+        assert_eq!(stand.children.live(), 1);
+
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 503, "{raw}");
+        assert!(raw.contains(super::NO_ANSWER), "{raw}");
+        no_latin(&raw);
+        assert_eq!(stand.children.live(), 0, "труба оборванного разговора забыта, а не отдана следующему запросу");
+    }
+
+    /// Ключи карточек не прочитались — это НАША беда, и у неё свои слова
+    /// (`NOT_SURE`), а не «ключ не подошёл»: занятый или нечитаемый файл — это
+    /// «не знаю», и сворачивать его в отказ пришедшему значило бы лгать ему о
+    /// его же ключе (`Keys::card_of`).
+    ///
+    /// Нечитаемость ставится каталогом на месте файла: чтение такого пути
+    /// отвечает ошибкой, не «файла нет», — то есть ровно тем, чем отвечает
+    /// занятый или испорченный правами файл в жизни.
+    #[tokio::test]
+    async fn keys_that_cannot_be_read_are_our_trouble_not_the_callers() {
+        let stand = Stand::one_card().await;
+        let key = stand.keys.issue(&stand.card("Buh")).unwrap();
+        let path = stand.state.join("agentkey.toml");
+        std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        std::fs::create_dir(&path).unwrap();
+
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 503, "{raw}");
+        assert!(raw.contains(super::NOT_SURE), "{raw}");
+        no_latin(&raw);
+    }
+
+    /// **Потолок «только чтение» действует и на этой дороге** (проверка 3
+    /// спеки). Своего ослабления у неё нет: поток приносит потолок ТОЙ стороны,
+    /// а той стороны здесь нет вовсе — значит действует потолок машины, и
+    /// ребёнку он уезжает ключом `--access` при сборке команды.
+    ///
+    /// Сверяется сама команда, а не признак рядом с ней: признак мог бы
+    /// совпасть, а ключ до ребёнка не доехать — и потолок остался бы словом в
+    /// настройках.
+    #[test]
+    fn the_read_only_ceiling_reaches_the_child_of_this_road_too() {
+        let kit = common::kit::Kit::at(std::path::Path::new("."));
+        for (access, want) in [("read_only", "read_only"), ("read_write", "read_write")] {
+            let cfg = crate::cfg::filled_for_test().with_access(access);
+            // То же, что делает `Serve::serve` с потоком агентского клиента.
+            let tightened = crate::session::tightened(&cfg, crate::session::agent_client_ceiling());
+            let cmd = crate::bridge::mcp_command(&tightened, &kit);
+            let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert!(argv.windows(2).any(|w| w == ["--access", want]), "{access}: {argv:?}");
+        }
+    }
+
+    /// **Срок простоя сметает ребёнка БЕЗ единого запроса** — находка 4 ревью
+    /// задачи 3. Уборка звалась только из `pipe_for`, то есть на запрос, а
+    /// случай её ровно обратный: человек ушёл, клиент закрыт, запросов больше
+    /// не будет. `mcp-1c` и сеанс 1С под ним жили бы тогда до выключения
+    /// доступа, держа единственную лицензию файловой базы.
+    ///
+    /// Часы здесь — рантайма (`start_paused`): ждать настоящие полчаса тест не
+    /// может, а подменять сам срок значило бы проверять не то правило, которое
+    /// работает в бою.
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_deadline_sweeps_a_child_with_no_request_at_all() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+        assert_eq!(stand.children.live(), 1);
+
+        tokio::time::sleep(super::IDLE + super::SWEEP_EVERY * 2).await;
+        assert_eq!(stand.children.live(), 0, "уборка нашла простоявшего сама, без запроса");
+    }
+
+    /// **`ANSWER_WAIT` обязан быть КОРОЧЕ `IDLE`** (мелочь 4 ревью задачи 3).
+    /// Инвариант этот держит `BUSY_KEY`: разговор по трубе длится до
+    /// `ANSWER_WAIT`, а уборка снимает запись после `IDLE` молчания. Поменяй их
+    /// местами — и уборка вымела бы запись карточки, пока по её трубе идёт
+    /// разговор; следующий запрос поднял бы ВТОРОГО ребёнка на тот же ключ, а
+    /// `BUSY_KEY` (замок той самой трубы) молча перестал бы стеречь, потому что
+    /// стерёг бы уже чужую.
+    #[test]
+    fn the_idle_deadline_outlives_the_wait_for_one_answer() {
+        assert!(
+            super::ANSWER_WAIT < super::IDLE,
+            "срок одного ответа ({:?}) обязан быть короче срока простоя ({:?})",
+            super::ANSWER_WAIT,
+            super::IDLE
+        );
+    }
+
     /// Второй одновременный клиент по тому же ключу — отказ СЛОВАМИ, а не
     /// чужой ответ (спека, 1.2; пункт 1 «на что смотреть ревьюеру»).
     ///
@@ -634,7 +939,13 @@ mod tests {
         let key = stand.keys.issue(&card).unwrap();
         let (pipe, _) = stand.children.pipe_for(&card, &crate::agentkey::fingerprint_of(&key), &stand.serve);
         let busy = pipe.lock().await;
-        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        // Срок — чтобы поломка КРАСНЕЛА, а не вешала прогон (находка ревью
+        // задачи 3). Сними `try_lock`, и сервер стал бы ждать замок, который
+        // тест отпускает только после `assert`: тест без срока висел бы
+        // навсегда, а висящий тест не говорит, что он сломан.
+        let (code, raw) = tokio::time::timeout(Duration::from_secs(10), ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+            .await
+            .expect("занятая труба обязана отвечать СРАЗУ и словами, а не ждать замка");
         assert_eq!(code, 409, "{raw}");
         assert!(raw.contains(super::BUSY_KEY), "{raw}");
         no_latin(&raw);

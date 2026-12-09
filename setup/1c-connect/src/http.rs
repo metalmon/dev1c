@@ -24,8 +24,8 @@ use http_body_util::BodyExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::time::Instant;
 
 /// Единственный путь этой дороги. Иные — 404 без тела (спека, 1.1).
 const PATH: &str = "/mcp";
@@ -296,7 +296,6 @@ impl Children {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(card.clone(), child);
         theirs
     }
-
 }
 
 /// Номер сообщения JSON-RPC, если он есть. Нет номера — это уведомление,
@@ -444,8 +443,9 @@ async fn answer(
 ///
 /// **Адресов несколько, а слушатель один.** Петля — это ДВА семейства (спека,
 /// 1.1: иначе логический порт заберёт сосед), и собирает их
-/// `listen::bind_loopback_all` — единственный в крейте ответ на вопрос «что
-/// значит занять петлю». Отсюда и список вместо одного адреса: ответ «в сети»
+/// `listen::bind_loopback_all` по единственному в крейте списку адресов петли
+/// (`listen::LOOPBACK`) — тому же, по которому мерит занятость проба подбора
+/// третьего порта. Отсюда и список вместо одного адреса: ответ «в сети»
 /// (задача 5) принесёт сюда адрес сегмента тем же списком.
 ///
 /// Останавливается по `stop` — тому же, которым останавливается весь сеанс:
@@ -961,9 +961,10 @@ mod tests {
         // задачи 3). Сними `try_lock`, и сервер стал бы ждать замок, который
         // тест отпускает только после `assert`: тест без срока висел бы
         // навсегда, а висящий тест не говорит, что он сломан.
-        let (code, raw) = tokio::time::timeout(Duration::from_secs(10), ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
-            .await
-            .expect("занятая труба обязана отвечать СРАЗУ и словами, а не ждать замка");
+        let (code, raw) =
+            tokio::time::timeout(Duration::from_secs(10), ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
+                .await
+                .expect("занятая труба обязана отвечать СРАЗУ и словами, а не ждать замка");
         assert_eq!(code, 409, "{raw}");
         assert!(raw.contains(super::BUSY_KEY), "{raw}");
         no_latin(&raw);

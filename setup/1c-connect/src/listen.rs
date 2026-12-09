@@ -178,8 +178,9 @@ async fn bind_loopback(port: u16) -> anyhow::Result<(TcpListener, Option<TcpList
 /// принятое не парой `select!`, а перечислением (`http::serve_http`).
 ///
 /// Своей меры «что значит петля» здесь нет: список собирается из
-/// `bind_loopback` выше, то есть из единственного в крейте ответа на этот
-/// вопрос. Второй ответ рядом значил бы, что третий порт однажды займёт одно
+/// `bind_loopback` выше, а тот — из `LOOPBACK`, единственного в крейте ответа
+/// на этот вопрос (его же читает проба занятости, `busy_for_agent_port`).
+/// Второй ответ рядом значил бы, что третий порт однажды займёт одно
 /// семейство, а пара — два, и логический порт слушателя достанется соседу
 /// (ровно случай со стенда 26.10, см. докстроку `bind_loopback`).
 pub(crate) async fn bind_loopback_all(port: u16) -> anyhow::Result<Vec<TcpListener>> {
@@ -610,7 +611,9 @@ mod tests {
         let (on_event, events) = recording_sink();
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), move |e| on_event(e), stop_rx).await });
+        let task = tokio::spawn(async move {
+            run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), move |e| on_event(e), stop_rx).await
+        });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
         for _ in 0..50 {
@@ -829,9 +832,7 @@ mod tests {
         let agent = AgentListener::default();
         let task = {
             let agent = agent.clone();
-            tokio::spawn(
-                async move { run(serve, ports, Toward::Channel(channel), Ok(keys), agent, move |e| on_event(e), stop_rx).await },
-            )
+            tokio::spawn(async move { run(serve, ports, Toward::Channel(channel), Ok(keys), agent, move |e| on_event(e), stop_rx).await })
         };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
@@ -917,7 +918,10 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await });
+        let task =
+            tokio::spawn(
+                async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await },
+            );
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", mcp_port)).await {
@@ -956,7 +960,10 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await });
+        let task =
+            tokio::spawn(
+                async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await },
+            );
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", vrunner_port)).await {

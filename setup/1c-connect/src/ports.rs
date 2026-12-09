@@ -578,7 +578,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(AGENT_FILE), format!("{remembered}\n")).unwrap();
         assert_eq!(agent_port(&dir, &|p| p == remembered), Ok(HTTP_BASE), "занятое брошено, подбор пошёл от основания");
-        assert_eq!(std::fs::read_to_string(dir.join(AGENT_FILE)).unwrap().trim(), HTTP_BASE.to_string(), "новый выбор запомнен, а не забыт");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(AGENT_FILE)).unwrap().trim(),
+            HTTP_BASE.to_string(),
+            "новый выбор запомнен, а не забыт"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

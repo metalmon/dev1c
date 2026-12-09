@@ -426,9 +426,9 @@ pub fn mcp_ports_fact(p: crate::cfg::Ports, busy: &[(u16, String)], ports: PortU
     // дорога агента по stdio и по петле), а занятый третий — не беда (см.
     // докстроку). Номер третьего совпадает с парой только при испорченных
     // настройках, и тогда он считается портом ПАРЫ: о беде пары молчать нельзя.
-    let pair = |port: u16| port == p.mcp || port == p.vrunner;
-    let (pair_busy, agent_busy): (Vec<&(u16, String)>, Vec<&(u16, String)>) =
-        busy.iter().partition(|(port, _)| pair(*port) || *port != p.agent);
+    let of_the_pair = |port: u16| port == p.mcp || port == p.vrunner || port != p.agent;
+    let pair_busy: Vec<&(u16, String)> = busy.iter().filter(|(port, _)| of_the_pair(*port)).collect();
+    let agent_busy: Vec<&(u16, String)> = busy.iter().filter(|(port, _)| !of_the_pair(*port)).collect();
     if matches!(ports, PortUse::WeListen) {
         if pair_busy.is_empty() {
             // Занят только третий: пара свободна, дорога агента по петле цела,
@@ -457,11 +457,7 @@ pub fn mcp_ports_fact(p: crate::cfg::Ports, busy: &[(u16, String)], ports: PortU
         // (`gui::toggle_link`) — совет исполним.
         return Check::fail(
             MCP_PORTS,
-            format!(
-                "порт(ы) {} заняты: {}",
-                pair_busy.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>().join(", "),
-                who.join(", ")
-            ),
+            format!("порт(ы) {} заняты: {}", pair_busy.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>().join(", "), who.join(", ")),
             format!("закройте {} и включите {SUBJECT} снова", who.join(" и ")),
         );
     }

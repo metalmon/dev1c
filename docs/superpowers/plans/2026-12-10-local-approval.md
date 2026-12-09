@@ -55,13 +55,13 @@ Keys::revoke(&self, print: &str) -> Result<bool, String>
 agentkey::Knock { Unknown, Invited(CardId), Approved(Client) }
 ```
 
-- [ ] **Шаг 1. Красный тест** `an_invitation_dies_after_a_day_but_an_approved_client_does_not`: выдать ключ, сдвинуть время на `ticket::LIFETIME + 1`, `knocking` отдаёт `Unknown`; второй ключ одобрить и проверить, что тот же сдвиг его не трогает.
-- [ ] **Шаг 2.** Прогон — падает.
-- [ ] **Шаг 3.** Строка приглашения хранится запечатанной (`secrets`), одобренный клиент — только отпечатком. Время берётся параметром, а не `SystemTime::now()` внутри: иначе тест пришлось бы ждать сутки.
-- [ ] **Шаг 4.** Тест `a_new_key_kills_pending_invitations_and_spares_approved_clients` — довод в докстроке: нажимают это, когда старая строка утекла.
-- [ ] **Шаг 5.** Тест `the_invitation_string_leaves_the_disk_when_it_becomes_a_credential`: после `approve` запечатанной строки в файле нет, отпечаток есть.
-- [ ] **Шаг 6.** Тест `several_clients_live_on_one_card_at_once` — три ключа одной карточки, все три узнаются своими.
-- [ ] **Шаг 7.** Прогон, фиксация.
+- [x] **Шаг 1. Красный тест** `an_invitation_dies_after_a_day_but_an_approved_client_does_not`: выдать ключ, сдвинуть время на `ticket::LIFETIME + 1`, `knocking` отдаёт `Unknown`; второй ключ одобрить и проверить, что тот же сдвиг его не трогает.
+- [x] **Шаг 2.** Прогон — падает.
+- [x] **Шаг 3.** Строка приглашения хранится запечатанной (`secrets`), одобренный клиент — только отпечатком. Время берётся параметром, а не `SystemTime::now()` внутри: иначе тест пришлось бы ждать сутки.
+- [x] **Шаг 4.** Тест `a_new_key_kills_pending_invitations_and_spares_approved_clients` — довод в докстроке: нажимают это, когда старая строка утекла.
+- [x] **Шаг 5.** Тест `the_invitation_string_leaves_the_disk_when_it_becomes_a_credential`: после `approve` запечатанной строки в файле нет, отпечаток есть.
+- [x] **Шаг 6.** Тест `several_clients_live_on_one_card_at_once` — три ключа одной карточки, все три узнаются своими.
+- [x] **Шаг 7.** Прогон, фиксация.
 
 ## Задача 2: заявка знает двух просителей, а не одного
 

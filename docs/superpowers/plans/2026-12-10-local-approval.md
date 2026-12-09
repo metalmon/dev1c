@@ -27,7 +27,7 @@
 
 Пять мест, которые спека подразумевает, а тесты задач сами по себе не трогают. У каждого названа задача, где тест обязан появиться.
 
-1. **Приглашение протухло, а клиент пришёл** — отказ теми же словами, что «ключ не наш» (задача 1).
+1. **Приглашение протухло, а клиент пришёл** — отказ теми же словами, что «ключ не наш». Задача 1 закрыла это ВАРИАНТОМ (`Knock::Unknown`) — одна мера, и она верна; на уровне самого отказа теста нет, а ветвь эту делит стук, поэтому побайтовое сравнение — шаг 10 задачи 3.
 2. **Человек не ответил за срок, а клиент ждёт** — отказ словами, и запись в книге не появляется (задача 3).
 3. **Карточку переключили, пока клиент ждёт ответа** — заявка не должна одобрить доступ к базе, которой уже не обслуживают (задача 3).
 4. **Одобренный клиент пришёл после перезапуска программы** — проходит без стука: его держит список, а не память процесса (задача 3).
@@ -46,14 +46,18 @@
 
 ```rust
 agentkey::Client { print: String, card: CardId, says_name: String, since: u64 }  // одобренный
-Keys::issue(&self, card: &CardId) -> Result<String, String>   // гасит прежние ПРИГЛАШЕНИЯ этой карточки
-Keys::pending(&self, card: &CardId) -> Result<Option<String>, String>  // строку приглашения — для поля
-Keys::knocking(&self, presented: &str) -> Result<Knock, String>
-Keys::approve(&self, presented: &str, says_name: &str) -> Result<(), String>
+agentkey::Pending { key: String, .. }         // строка приглашения ВМЕСТЕ со сроком; `alive(now)` — одна мера на показ и такт
+Keys::issue(&self, card: &CardId) -> Result<Pending, String>   // гасит прежние ПРИГЛАШЕНИЯ этой карточки
+Keys::pending(&self, card: &CardId, now: SystemTime) -> Result<Option<Pending>, String>  // для поля; протухшее убирает, новое рождает
+Keys::knocking(&self, presented: &str, now: SystemTime) -> Result<Knock, String>
+Keys::approve(&self, presented: &str, says_name: &str, now: SystemTime) -> Result<(), String>
 Keys::clients(&self, card: &CardId) -> Result<Vec<Client>, String>
 Keys::revoke(&self, print: &str) -> Result<bool, String>
+Keys::known(&self, card: &CardId, now: SystemTime) -> Result<bool, String>   // есть ли дорога (задача 5)
 agentkey::Knock { Unknown, Invited(CardId), Approved(Client) }
 ```
+
+`now` параметром у всех, кто спрашивает о СРОКЕ: иначе тест на протухание шёл бы сутки. Отметку выдачи это не трогает — её ставят свои часы (`fresh_invitation`), и источник у неё один.
 
 - [x] **Шаг 1. Красный тест** `an_invitation_dies_after_a_day_but_an_approved_client_does_not`: выдать ключ, сдвинуть время на `ticket::LIFETIME + 1`, `knocking` отдаёт `Unknown`; второй ключ одобрить и проверить, что тот же сдвиг его не трогает.
 - [x] **Шаг 2.** Прогон — падает.
@@ -105,7 +109,9 @@ Who::print(&self) -> String                           // короткая стр
 - [ ] **Шаг 7.** Ребёнок на КЛИЕНТА: `Children` ключуется отпечатком одобренного клиента, а не карточкой. Тест `two_approved_clients_get_their_own_children`.
 - [ ] **Шаг 8.** Сеанс MCP (`Mcp-Session-Id`) — маршрутизация: выдаётся в ответе на `initialize`, по нему запрос находит своего ребёнка. Тест `a_restarted_client_keeps_its_permission_and_gets_a_new_session`.
 - [ ] **Шаг 9.** Снять правило «этим ключом уже работают» вместе с `BUSY_KEY` и его тестом: оно было следствием «ребёнок на карточку».
-- [ ] **Шаг 10.** Прогон, фиксация.
+- [ ] **Шаг 10.** Тест `an_expired_invitation_and_a_stranger_string_are_refused_byte_for_byte_alike` — пункт 1 «на что смотреть»: сегодня эти два случая сведены ВАРИАНТОМ (`Knock::Unknown`), и это верная одна мера, но на уровне ОТКАЗА теста нет, а эту ветвь делит стук. Сверять побайтово: код ответа и тело.
+- [ ] **Шаг 11.** Одобрение правит снимок окна САМО (`Ui::agent_key` в `None` у этой карточки), а не ждёт такта: `Keys::approve` зовётся из главного потока окна (`gui::save::answer_request` → `enroll::Taken::apply`), строка с диска уходит в тот же миг, и держать её в поле нельзя — поле держало бы удостоверение одобренного клиента, что спека (часть 5) запрещает прямо. Образец рядом — `panel::new_agent_key`. Тест: после ответа «Разрешить» поле карточки пусто, а клиент в списке.
+- [ ] **Шаг 12.** Прогон, фиксация.
 
 ## Задача 4: карточка — поле приглашения и список клиентов с отзывом
 

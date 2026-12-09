@@ -1456,7 +1456,7 @@ mod tests {
         let (live, stop) = match &cfg {
             Some(cfg) => {
                 let live = Live::new(cfg.clone());
-                let ports = Ports { mcp: 0, vrunner: 0, http: 0 };
+                let ports = Ports { mcp: 0, vrunner: 0, agent: 0 };
                 let serve = Serve::shared(live.clone(), &Kit::at(&dir), Arc::new(|_| {}), ports, Arc::new(AtomicBool::new(true)));
                 let (stop, stop_rx) = tokio::sync::watch::channel(false);
                 serving.put(Arc::new(serve), stop_rx);

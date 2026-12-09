@@ -86,10 +86,89 @@ struct Row {
     child_started: Option<u64>,
 }
 
+/// Что остаётся на диске от ОДОБРЕННОГО клиента: отпечаток, его карточка,
+/// самоназвание и миг одобрения.
+///
+/// Строки здесь нет и быть не может — и это не то же «нет», что у `Row`
+/// (спека, 2.3). Приглашение лежит запечатанным, пока его не предъявили;
+/// одобренный клиент хранит свою строку сам, нам она не нужна больше ни для
+/// чего: предъявленное узнаётся отпечатком.
+///
+/// **Срока у этой записи нет.** Срок — свойство приглашения (`Row::issued` и
+/// `alive`); одобренный клиент стоит в списке разрешённых, как зачисленная
+/// сторона канала, и уходит только по «Отозвать разрешение» (`revoke`).
+///
+/// `says_name` — ЧУЖИЕ слова: клиент говорит их о себе сам
+/// (`clientInfo.name` рукопожатия MCP), и проверить их нечем. Поэтому на
+/// экране они идут в кавычках и ВТОРЫМИ, после отпечатка (спека, 2.5); закон
+/// этого показа — задача 2, не здесь. Не прислал — пустая строка, и выдумывать
+/// имя нечем.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ClientRow {
+    card: CardId,
+    fingerprint: String,
+    says_name: String,
+    since: u64,
+}
+
+impl ClientRow {
+    fn client(&self) -> Client {
+        Client { print: self.fingerprint.clone(), card: self.card.clone(), says_name: self.says_name.clone(), since: self.since }
+    }
+}
+
+/// Одобренный клиент местной дороги — то, что показывают человеку в списке
+/// «Кому разрешено» (задача 4) и чем называется проситель на экране вопроса
+/// (задача 2).
+///
+/// `print` — ПОЛНЫЙ отпечаток (`enrolled::fingerprint`), а не короткий: это
+/// имя записи, по нему же её отзывают (`revoke`). Укорачивает его экран, и
+/// укорачивает в одном месте — там, где показывает (задача 2, `Who::print`);
+/// два вида отпечатка в хранилище были бы двумя мерами на вопрос «кто это».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    pub print: String,
+    pub card: CardId,
+    pub says_name: String,
+    pub since: u64,
+}
+
+/// Что вышло из предъявленного ключа — ЕДИНСТВЕННАЯ мера на вопрос «пускать
+/// ли предъявившего» (`knocking`).
+///
+/// Три случая, и третьего способа их различить в крейте нет: прежде тот же
+/// вопрос отвечался «чья это карточка» (`card_of`), и ответ «наш ключ» значил
+/// «заходи». С шестой редакцией спеки (2.5) он значит «стучись», и разница
+/// между стуком и допуском живёт здесь, а не у каждого спрашивающего.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Knock {
+    /// Ничей: такого не выдавали, его перевыпустили или приглашение протухло.
+    /// Различить эти снаружи нечем нарочно — слова отказа у них одни (спека,
+    /// 2.4).
+    Unknown,
+    /// Приглашение этой карточки, живое. Это НЕ допуск: по нему стучатся
+    /// (задача 3 поднимает экран вопроса и ждёт ответа человека).
+    Invited(CardId),
+    /// Клиент уже одобрен — проходит без вопроса.
+    Approved(Client),
+}
+
+/// Слова отказа, когда одобрять уже нечего: приглашение протухло или его
+/// перевыпустили, пока человек думал (срок ответа — пять минут,
+/// `enroll::DECISION`, а срок приглашения — сутки, так что случай редкий, но
+/// возможный).
+///
+/// Константой, а не строкой по месту: текст отказа — предмет, который правят,
+/// и два писателя одного текста разошлись бы на первой же правке (тот же
+/// довод, что у `enrolled::UNKNOWN_TICKET`).
+pub const NOT_INVITED: &str = "Приглашение не дожило до ответа.\nВыдайте новый ключ для агента и подключите клиент заново.";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct KeysFile {
     #[serde(default)]
     keys: Vec<Row>,
+    #[serde(default)]
+    clients: Vec<ClientRow>,
 }
 
 /// Один `Keys` на процесс и на каталог состояния — и это ЕДИНСТВЕННЫЙ автор
@@ -290,7 +369,8 @@ impl Keys {
     /// совпадения с соседним процессом значило бы лгать человеку о состоянии
     /// его карточки.
     pub fn known(&self, card: &CardId) -> Result<bool, String> {
-        Ok(self.read()?.keys.iter().any(|r| &r.card == card))
+        let data = self.read()?;
+        Ok(data.keys.iter().any(|r| &r.card == card) || data.clients.iter().any(|r| &r.card == card))
     }
 
     /// Чей это предъявленный ключ. `None` — ничей: либо такого не выдавали,
@@ -316,6 +396,108 @@ impl Keys {
         let want = fingerprint(presented.trim());
         let data = self.read()?;
         Ok(data.keys.iter().find(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)).map(|r| r.card.clone()))
+    }
+
+    /// Кто пришёл с этой строкой — приглашение, одобренный клиент или никто.
+    ///
+    /// **Одна мера на вопрос «пускать ли предъявившего»** (`Knock`): разницу
+    /// между стуком и допуском решает эта функция, а не каждый спрашивающий.
+    ///
+    /// Читает диск под замком, а не снимок: решение о допуске по снимку не
+    /// принимается никогда (`enrolled::Book::enrolled_to`). Пробелы по краям
+    /// снимаются здесь — в алфавите записи (base64url) их нет, значит отрезать
+    /// их безвредно, а приезжают они из поля, куда человек вставил строку из
+    /// буфера обмена.
+    ///
+    /// Сравнение отпечатков — за постоянное время (`enrolled::constant_time_eq`).
+    ///
+    /// `Result<Knock, ..>`, а не `Knock`: «книга не прочиталась» — НАША беда, и
+    /// сворачивать её в `Unknown` нельзя (тот же довод, что у
+    /// `enrolled::Book::verdict`). Разобрать их обратно по тексту отказа
+    /// переживало бы ровно до первой правки формулировки.
+    ///
+    /// **`now` параметром, а не часами внутри**: срок приглашения — сутки, и
+    /// тест на протухание иначе пришлось бы ждать сутки. Тем же приёмом берут
+    /// время соседи (`codes::Codes::live`, `ticket::Ticket::alive`).
+    pub fn knocking(&self, presented: &str, now: SystemTime) -> Result<Knock, String> {
+        let want = fingerprint(presented.trim());
+        let data = self.read()?;
+        if let Some(row) = data.clients.iter().find(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) {
+            return Ok(Knock::Approved(row.client()));
+        }
+        // Срока у приглашения ещё нет — его заводит шаг 3 задачи 1, и до него
+        // `now` здесь ни на что не влияет.
+        let _ = now;
+        match data.keys.iter().find(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) {
+            Some(row) => Ok(Knock::Invited(row.card.clone())),
+            None => Ok(Knock::Unknown),
+        }
+    }
+
+    /// Человек разрешил — приглашение становится удостоверением клиента.
+    ///
+    /// **Одной записью**, а не «погасить приглашение, потом зачислить» (тот же
+    /// довод, что у `issue` и `enrolled::Book::reissue`): между двумя записями
+    /// может оборваться питание, и клиент остался бы либо без удостоверения,
+    /// либо с живым приглашением рядом с ним — то есть строка, уже ставшая
+    /// удостоверением, лежала бы на диске запечатанной ещё сутки.
+    ///
+    /// Одобрять нечего — отказ СЛОВАМИ (`NOT_INVITED`): приглашение могло
+    /// протухнуть или быть перевыпущено, пока человек думал. Сказать «ладно»
+    /// в этом случае значило бы зачислить то, чего нет.
+    ///
+    /// Этот клиент уже одобрен — не беда и не отказ: менять нечего. Самоназвание
+    /// при этом НЕ переписывается — оно взято из того рукопожатия, которое
+    /// человек видел на экране, когда отвечал.
+    ///
+    /// **Звать её обязана задача 3** — ответ «Разрешить» на экране вопроса
+    /// (`http::verdict`, случай `Knocking`); сегодня вызывающего у неё нет
+    /// нарочно, временного ради «чтобы не висело» не заводим.
+    pub fn approve(&self, presented: &str, says_name: &str, now: SystemTime) -> Result<(), String> {
+        let want = fingerprint(presented.trim());
+        let since = secs_of(now);
+        let says_name = says_name.to_string();
+        self.mutate(move |data| {
+            if data.clients.iter().any(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) {
+                return Ok(());
+            }
+            let Some(at) = data.keys.iter().position(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) else {
+                return Err(NOT_INVITED.to_string());
+            };
+            let row = data.keys.remove(at);
+            data.clients.push(ClientRow { card: row.card, fingerprint: row.fingerprint, says_name, since });
+            Ok(())
+        })?
+    }
+
+    /// Одобренные клиенты карточки — для списка «Кому разрешено».
+    ///
+    /// **Звать её обязана задача 4**: список карточки показывает местных
+    /// клиентов там же, где стороны канала, и той же кнопкой «Отозвать
+    /// разрешение». Сегодня вызывающего у неё нет нарочно.
+    pub fn clients(&self, card: &CardId) -> Result<Vec<Client>, String> {
+        Ok(self.read()?.clients.iter().filter(|r| &r.card == card).map(ClientRow::client).collect())
+    }
+
+    /// «Отозвать разрешение» — клиент уходит из списка по своему отпечатку
+    /// (`Client::print`). `false` — отзывать было нечего: его отозвали раньше
+    /// или карточку удалили.
+    ///
+    /// **Приглашений не трогает.** Отзыв — про РАЗРЕШЕНИЯ, а невостребованное
+    /// приглашение разрешением ещё не стало; гасит их «Выдать новый ключ»
+    /// (`issue`), и путать два действия нельзя — у них разные кнопки и разные
+    /// слова.
+    ///
+    /// **Звать её обязана задача 4** (кнопка в списке), и она же рвёт живого
+    /// ребёнка отозванного (`http::Children`). Сегодня вызывающего у неё нет
+    /// нарочно.
+    pub fn revoke(&self, print: &str) -> Result<bool, String> {
+        let want = print.trim().to_string();
+        self.mutate(move |data| {
+            let before = data.clients.len();
+            data.clients.retain(|r| !crate::enrolled::constant_time_eq(&r.fingerprint, &want));
+            before != data.clients.len()
+        })
     }
 
     /// Отмечает, что по ключу этой карточки ПОДНЯЛИ `mcp-1c`.
@@ -359,7 +541,10 @@ impl Keys {
         // держала бы файл и просила память.
         let mut mine = self.remembered();
         let owner = card.clone();
-        self.mutate(move |data| data.keys.retain(|r| r.card != owner))?;
+        self.mutate(move |data| {
+            data.keys.retain(|r| r.card != owner);
+            data.clients.retain(|r| r.card != owner);
+        })?;
         if let Some(mut gone) = mine.remove(card) {
             use zeroize::Zeroize;
             gone.zeroize();
@@ -408,7 +593,17 @@ impl Keys {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs()
+    secs_of(SystemTime::now())
+}
+
+/// Миг в unix-секунды — ОДНО место перевода на весь файл, та же точность, с
+/// какой время хранит книга зачислений (`enrolled::IssuedTicket::until`).
+///
+/// Время приходит сюда параметром отовсюду, где решается срок приглашения
+/// (`pending`, `knocking`, `approve`): иначе тест на протухание пришлось бы
+/// ждать сутки.
+fn secs_of(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs()
 }
 
 /// sha256 от выданной строки — то, что лежит в файле вместо самой строки
@@ -553,6 +748,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// **Срок — у приглашения, а не у разрешения** (спека, 2.1): невостребованный
+    /// ключ живёт сутки (`ticket::LIFETIME`, то же число, что у кода
+    /// подключения) и протухает сам, а одобренного клиента срок не касается —
+    /// он в списке разрешённых, как зачисленная сторона канала.
+    ///
+    /// Протухшее приглашение отвечается ровно теми же словами, что «ключ не
+    /// наш» (`Knock::Unknown`, спека 2.4): различать их снаружи значило бы
+    /// рассказывать предъявившему, что он угадал.
+    ///
+    /// Сутки тут сдвигаются ПАРАМЕТРОМ, а не ожиданием: время приходит снаружи
+    /// (`knocking`), иначе этот тест шёл бы сутки.
+    #[test]
+    fn an_invitation_dies_after_a_day_but_an_approved_client_does_not() {
+        let d = tmp();
+        let keys = Keys::open(&d).unwrap();
+        let card: CardId = "b1".into();
+        let now = SystemTime::now();
+        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+
+        let invitation = keys.issue(&card).unwrap();
+        assert_eq!(
+            keys.knocking(&invitation, now).unwrap(),
+            Knock::Invited(card.clone()),
+            "свежее приглашение узнаётся своим — и это стук, а не допуск"
+        );
+        assert_eq!(
+            keys.knocking(&invitation, tomorrow).unwrap(),
+            Knock::Unknown,
+            "через сутки оно протухло, и слова у него те же, что у чужой строки"
+        );
+
+        let second = keys.issue(&card).unwrap();
+        keys.approve(&second, "Клиент владельца", now).unwrap();
+        assert_eq!(
+            keys.knocking(&second, tomorrow).unwrap(),
+            Knock::Approved(Client {
+                print: fingerprint(&second),
+                card: card.clone(),
+                says_name: "Клиент владельца".into(),
+                since: secs_of(now)
+            }),
+            "одобренного клиента сутки не трогают: срок был у приглашения"
+        );
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Перевыпуск И ЕСТЬ отзыв (спека, 2.1): прежняя строка умирает в тот же

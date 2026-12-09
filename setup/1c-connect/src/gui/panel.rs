@@ -1429,6 +1429,27 @@ pub const REISSUE_KEY: &str = "Выдать новый ключ";
 /// (`Button::why`, закон окна 7).
 pub const REISSUE_KEY_PRICE: &str = "Прежний ключ перестанет работать сразу: клиент, который им пользуется, отключится.";
 
+/// Подсказка значка копирования, когда копировать нечего, — ОДНА на все три
+/// поля группы «Код»: факт у них один и редакций у него не бывает.
+///
+/// Говорит про ДЕЙСТВИЕ, а не про пустоту поля: пустое поле говорит о себе
+/// само (закон окна 5), и объяснять его словами запрещено прямо
+/// («Пустого поля ключа словами не объясняют», раздел «Группа „Код“»). А
+/// недостающее для действия назвать обязано сама кнопка — закон окна 7, тем же
+/// органом, которым главная кнопка подвала называет незаполненное.
+pub const COPY_NOTHING: &str = "Копировать нечего";
+
+/// Что ляжет в буфер по щелчку значка. `None` — ничего: поле пусто, и обещать
+/// удачу нечем (находка 1 ревью задачи 4, довод у `Panel::copy_icon`).
+///
+/// Края снимаются здесь: в алфавите и ключа, и кода пробелов нет, а дорога на
+/// другом конце снимает их сама (`agentkey::Keys::card_of`) — значит строка,
+/// уехавшая в буфер с пробелом, отличалась бы от принятой ни на что.
+fn copied(value: &str) -> Option<&str> {
+    let text = value.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Строка агента в списке разрешений — своего места гость не заводит (решение владельца 7.12: «ты хочешь изобрести велосипед?»).
 ///
 /// Имени у него нет и взять его негде: самоназвания протокол гостя не несёт вовсе, а поле ввода в диалоге разрешения было бы новым
@@ -4541,6 +4562,23 @@ impl Panel {
     /// журнала об удаче; самой скопированной строки в ней нет и быть не может,
     /// журнал видно через плечо.
     ///
+    /// **Пустое поле — щелчок молчит, а подсказка называет недостающее**
+    /// (находка 1 ревью задачи 4). Пустой ключ — состояние ЗАКОННОЕ: после
+    /// перезапуска отпечаток на диске есть, а строки нет (спека, 2.3), — и
+    /// прежняя сборка в этом случае писала в журнал «Ключ скопирован» над
+    /// пустым буфером. Человек вставлял в клиент пустоту, получал отказ дороги
+    /// (`http::NO_KEY`) и искал беду в клиенте.
+    ///
+    /// Прятать значок нельзя (закон окна 7: кнопка живая, не запирается), и
+    /// отказ в журнал нести нельзя тоже (закон окна, «Журнал»: отказа, который
+    /// можно показать на месте действия, там не бывает). Поэтому орган у этих
+    /// слов один — подсказка самой кнопки, и говорит она про ДЕЙСТВИЕ
+    /// («копировать нечего»), а не про пустоту поля: пустое говорит о себе само
+    /// (закон окна 5).
+    ///
+    /// Что копировать и копировать ли вообще — ОДИН ответчик (`copied`), и
+    /// подсказка с щелчком спрашивают его же: разойдись они, подсказка обещала
+    /// бы одно, а щелчок делал другое.
     fn copy_icon(
         id: &'static str,
         from: &Entity<InputState>,
@@ -4549,14 +4587,21 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> KitButton {
         let (label, _) = pick_face();
+        let nothing = copied(&from.read(cx).value()).is_none();
         let from = from.clone();
-        KitButton::new(id).outline().when_some(label, |b, l| b.label(l)).icon(Icon::default().data(COPY_SVG)).tooltip(tooltip).on_click(
-            cx.listener(move |_, _, _, cx| {
-                let text = from.read(cx).value().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+        KitButton::new(id)
+            .outline()
+            .when_some(label, |b, l| b.label(l))
+            .icon(Icon::default().data(COPY_SVG))
+            .tooltip(if nothing { COPY_NOTHING } else { tooltip })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                let value = from.read(cx).value().to_string();
+                // Копировать нечего — и сказать об удаче нечем: ни буфера, ни строки журнала. Слова об этом человек прочёл
+                // подсказкой до щелчка.
+                let Some(text) = copied(&value) else { return };
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                 gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: said.into() });
-            }),
-        )
+            }))
     }
 
     fn row(label: &str, caption: Hsla, accent: Hsla, input: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement {
@@ -5632,14 +5677,14 @@ mod tests {
     }
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
-        can_save, card, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
+        can_save, card, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
         folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, question_arming, question_shown_for, reason, resolve_selected, row_marks, save_hint, shown_base_url,
         shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line,
         window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY,
-        BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK,
-        REISSUE, REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
+        BOOK_UNREAD_NOTE, COPY_NOTHING, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD,
+        ONBOARDING_ASK, REISSUE, REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7930,6 +7975,31 @@ mod tests {
         assert_eq!(said.kind, Kind::Ok);
         assert!(!said.text.contains(&second), "строки ключа в журнале быть не может: {}", said.text);
         assert!(said.text.contains("Ромашка"), "строка называет карточку, у которой ключ сменился: {}", said.text);
+    }
+
+    /// **Значок копирования не рапортует об удаче, которой не было** (находка
+    /// 1 ревью задачи 4).
+    ///
+    /// Пустое поле ключа — состояние законное: после перезапуска отпечаток на
+    /// диске есть, а строки нет (спека, 2.3). Прежняя сборка писала в журнал
+    /// «Ключ скопирован» и над пустым буфером, человек вставлял в клиент
+    /// пустоту, получал отказ дороги и искал беду в клиенте.
+    ///
+    /// Проверяется ответчик (`copied`) и то, что подсказка с щелчком
+    /// спрашивают ЕГО, а не каждый своё: разойдись они — подсказка обещала бы
+    /// одно, а щелчок делал другое.
+    #[test]
+    fn the_copy_icon_does_not_report_a_success_it_did_not_have() {
+        assert_eq!(copied("abc"), Some("abc"));
+        assert_eq!(copied(" abc\n"), Some("abc"), "в буфер уезжает строка без краёв — с ними её не узнает дорога");
+        assert_eq!(copied(""), None, "пустое поле копировать нечем, и обещать удачу нечем тоже");
+        assert_eq!(copied("   "), None, "пробелы — это тоже «нечего»");
+        // Сборка значка живым окном не проверяется (головного стенда GPUI в дереве нет), поэтому здесь — устройством: и
+        // подсказка, и щелчок проходят через того же ответчика, и слова о недостающем у значка свои (`COPY_NOTHING`).
+        let body = fn_body("fn copy_icon");
+        assert_eq!(body.matches("copied(").count(), 2, "подсказку и щелчок решает один ответчик: {body}");
+        assert!(body.contains("COPY_NOTHING"), "недостающее называет подсказка самой кнопки: {body}");
+        assert!(!COPY_NOTHING.to_lowercase().contains("пуст"), "про пустоту поля словами не говорят (закон окна 5): {COPY_NOTHING}");
     }
 
     /// **Слова на экране — слова словаря** (закон окна, «Словарь: одно

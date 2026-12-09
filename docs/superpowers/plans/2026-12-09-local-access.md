@@ -38,7 +38,7 @@
 - Правка: `setup/1c-connect/src/cfg.rs` — `Ports { mcp, vrunner, http }`, `Cfg::ports()`
 - Тесты: там же, рядом с существующими
 
-**Отдаёт дальше:** `cfg::Ports::http` — номер, на котором слушает задача 3 и который показывает задача 4.
+**Отдаёт дальше:** `cfg::Ports::agent` — номер, на котором слушает задача 3 и который показывает задача 4. Имя поля `agent`, а не `http`: порт публикации 1С в том же дереве тоже `http` (`Chosen::http`, `Cfg::http_port()`), оба `u16`.
 
 - [ ] **Шаг 1. Красный тест:** `the_http_port_does_not_move_the_pair` — занятость `HTTP_BASE` уводит третий номер и НЕ трогает `mcp`/`vrunner`.
 - [ ] **Шаг 2.** Прогнать, убедиться, что падает: поля `http` ещё нет.
@@ -51,7 +51,7 @@
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/agentkey.rs`
-- Правка: `setup/1c-connect/src/lib.rs` (модуль), `setup/1c-connect/src/gui/mod.rs` (чтение для окна)
+- Правка: `setup/1c-connect/src/lib.rs` (модуль). *Сделано: `gui/mod.rs` в правку не вошёл — `Keys` для окна берут задачи 3 и 4, здесь он был лишним. Зато в бой вошла `forget`: ключ уходит вместе с удалённой карточкой, рядом с чисткой книги допуска (`gui::save::access_follows_delete`).*
 
 **Отдаёт дальше:** `agentkey::Keys::issue(card) -> String`, `Keys::card_of(presented) -> Option<CardId>`, `Keys::known(card) -> bool`.
 
@@ -89,11 +89,11 @@
 - Правка: `setup/1c-connect/src/gui/panel.rs` (`Accepting`, `accepting_block`, отрисовка группы «Код»)
 - Правка: `docs/superpowers/specs/interface-blocks.md` (две строки словаря, «Группа „Код"»)
 
-**Берёт у соседей:** `cfg::Ports::http`, `agentkey::Keys`.
+**Берёт у соседей:** `cfg::Ports::agent`, `agentkey::Keys::of`/`issue`/`known` (подписи — в отчёте задачи 2: все отдают `Result`, занятый замок это «не знаю», а не «нет»).
 
 - [ ] **Шаг 1. Красный тест:** `the_address_and_key_are_shown_only_where_they_work` — у текущей карточки с базой здесь при включённом доступе они есть; у нетекущей, у карточки без базы и при выключенном доступе их нет.
 - [ ] **Шаг 2.** Прогон — падает.
-- [ ] **Шаг 3.** `Accepting` получает `address: Option<String>` и `key: Option<String>`; собираются из `Ports::http` и `Keys`.
+- [ ] **Шаг 3.** `Accepting` получает `address: Option<String>` и `key: Option<String>`; собираются из `Ports::agent` и `Keys`.
 - [ ] **Шаг 4.** Отрисовка: два поля со значком «копировать» (конструктор `parts::field_icon`) и кнопка «Выдать новый ключ» во всю ширину под ними.
 - [ ] **Шаг 5.** Тест `the_words_on_screen_are_the_dictionary_ones` — подписи ровно «Адрес для агента» и «Ключ для агента», слова «токен» нет нигде.
 - [ ] **Шаг 6.** Две строки в словарь закона, раздел «Группа „Код"» дополняется новым видом.

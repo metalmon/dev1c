@@ -357,7 +357,9 @@ pub enum PortUse {
     WeFailed,
 }
 
-/// Порты моста (777N/778N). `busy` — занятые **не нами** порты вместе с
+/// Порты рабочего места — ВСЕ ТРИ: пара моста (777N/778N) и третий, на
+/// котором коннектор слушает агентского клиента по адресу (`Ports::agent`).
+/// `busy` — занятые **не нами** порты вместе с
 /// описанием держателя, как его называет `holder::of_port`
 /// («`1c-connect (pid 812)`»); свободные и занятые этим же процессом в список
 /// не попадают.
@@ -375,7 +377,17 @@ pub enum PortUse {
 /// пользователя этой же машины — таким же «посторонним», как чужая
 /// программа, с точки зрения этого факта. Важно единственное: занимаем ли
 /// порты мы сами.
-pub fn mcp_ports_fact(mcp: u16, vrunner: u16, busy: &[(u16, String)], ports: PortUse) -> Check {
+///
+/// **Третий порт — здесь же, а не вторым фактом рядом** (шаг 7б задачи 3
+/// локального доступа). Вопрос у всех трёх один — «доберётся ли агент до нас
+/// по порту», — и два факта на один вопрос разошлись бы однажды в вердикте.
+/// Пока третьего здесь не было, «проверка» говорила, что с портами всё
+/// хорошо, при не поднявшемся слушателе агентского клиента.
+///
+/// `p` целиком, а не три `u16` подряд: три одинаковых довода рядом — готовая
+/// путаница порядка, а `Ports` у вызывающего уже есть.
+pub fn mcp_ports_fact(p: crate::cfg::Ports, busy: &[(u16, String)], ports: PortUse) -> Check {
+    let all = format!("{}, {} и {}", p.mcp, p.vrunner, p.agent);
     // Свой провал захвата — раньше всего остального: мы знаем это о себе
     // точно, а про держателя можем не узнать ничего. Молчать об этом нельзя
     // даже тогда, когда порты выглядят свободными: не слушаем мы — значит
@@ -388,12 +400,12 @@ pub fn mcp_ports_fact(mcp: u16, vrunner: u16, busy: &[(u16, String)], ports: Por
         };
         return Check::fail(
             MCP_PORTS,
-            format!("{mcp} и {vrunner}: занять не вышло{who} — агент до нас не дойдёт"),
+            format!("{all}: занять не вышло{who} — агент до нас не дойдёт"),
             format!("закройте вторую копию программы (или выключите {SUBJECT} на той машине) и включите снова"),
         );
     }
     if busy.is_empty() {
-        return Check::pass(MCP_PORTS, format!("{mcp} и {vrunner}: свободны либо заняты этим же процессом"));
+        return Check::pass(MCP_PORTS, format!("{all}: свободны либо заняты этим же процессом"));
     }
     match ports {
         // Тому, кто сам собирался занять эти порты, занятый порт и правда
@@ -1225,11 +1237,15 @@ pub fn cheap(ctx: &Ctx, ports: PortUse, sessions: usize) -> Vec<Check> {
         // `127.0.0.1` и проброс SSH с машины человека на `::1` — оба
         // показали зелёное, а к какой базе попадёт агент, решал порядок
         // в резолвере.
-        let busy_ports: Vec<(u16, String)> = [p.mcp, p.vrunner]
+        //
+        // Третий порт спрашивается здесь же: без него факт молчал бы о
+        // половине дороги — о той, по которой приходит агентский клиент по
+        // адресу (шаг 7б задачи 3 локального доступа).
+        let busy_ports: Vec<(u16, String)> = [p.mcp, p.vrunner, p.agent]
             .into_iter()
             .flat_map(|port| crate::holder::others_of_port(port, me).into_iter().map(move |who| (port, who)))
             .collect();
-        mcp_ports_fact(p.mcp, p.vrunner, &busy_ports, ports)
+        mcp_ports_fact(p, &busy_ports, ports)
     });
     // Последний страж: канал к агенту может быть готов (факт выше), а инструментов 1С у него не быть — если записей MCP у агента нет (решение владельца 29.10). Читаем диск здесь же, тем же `Setup::look`, что и подменю трея, и проходим по всему реестру `editors::AGENTS`, а не по двум именам руками: реестр для этого и завели, а факт, знающий двоих из четырёх, красил красным человека, настроившего только Claude Code (находка ревью 30.10).
     //
@@ -1486,6 +1502,14 @@ mod tests {
     use super::*;
     use common::check::Outcome;
 
+    /// Тройка портов для теста факта по паре: третий берётся основанием
+    /// (`ports::HTTP_BASE`) — тестам, которые проверяют правила о ПАРЕ, он
+    /// безразличен, а подставлять его литералом в каждом значило бы однажды
+    /// разойтись с константой.
+    fn triple(mcp: u16, vrunner: u16) -> crate::cfg::Ports {
+        crate::cfg::Ports { mcp, vrunner, agent: crate::ports::HTTP_BASE }
+    }
+
     /// Каждая чистая фактовая функция модуля (без `Ctx`, диска и сети) один
     /// раз, с заведомо плохими или граничными аргументами. Общая выборка для
     /// теста на «не проверено» (читает текст каждого факта) и для
@@ -1511,7 +1535,7 @@ mod tests {
             extension_fact(Some(&Reach::Version("0.4.8".into())), None, "auto"),
             descriptor_fact(Descriptor::Differs),
             runner_fact(&RunnerState::Idle),
-            mcp_ports_fact(7773, 7783, &[(7783, "nginx (pid 500)".to_string())], PortUse::WeListen),
+            mcp_ports_fact(triple(7773, 7783), &[(7783, "nginx (pid 500)".to_string())], PortUse::WeListen),
             // Important 5 ревью задачи: факт выпадал из этого образца, и
             // ровно поэтому пустой `hint` не ловился тестом на совет.
             editor_mcp_fact(),
@@ -1881,7 +1905,7 @@ mod tests {
     #[test]
     fn a_busy_port_is_only_a_note_for_a_command_that_does_not_listen() {
         let busy = [(7773, "1c-connect (pid 812)".to_string()), (7783, "1c-connect (pid 812)".to_string())];
-        let c = mcp_ports_fact(7773, 7783, &busy, PortUse::WeDont);
+        let c = mcp_ports_fact(triple(7773, 7783), &busy, PortUse::WeDont);
         assert!(c.ok && c.info, "сведение, а не провал: {c:?}");
         assert!(c.detail.contains("1c-connect (pid 812)"), "держателя надо назвать: {c:?}");
         assert!(c.detail.contains("порты разовой команде не нужны"), "{c:?}");
@@ -1895,14 +1919,14 @@ mod tests {
     #[test]
     fn a_busy_port_fails_whoever_needs_to_listen_and_says_what_to_do() {
         let busy = [(7783, "nginx (pid 500)".to_string())];
-        let c = mcp_ports_fact(7773, 7783, &busy, PortUse::WeListen);
+        let c = mcp_ports_fact(triple(7773, 7783), &busy, PortUse::WeListen);
         assert!(!c.ok && !c.info, "{c:?}");
         assert!(c.detail.contains("7783") && c.detail.contains("nginx (pid 500)"), "держателя надо назвать: {c:?}");
         assert_eq!(c.hint, format!("закройте nginx (pid 500) и включите {} снова", SUBJECT), "{c:?}");
 
         // Один держатель на оба порта — в совете он один раз, а не дважды.
         let both = [(7773, "1c-connect (pid 812)".to_string()), (7783, "1c-connect (pid 812)".to_string())];
-        let c = mcp_ports_fact(7773, 7783, &both, PortUse::WeListen);
+        let c = mcp_ports_fact(triple(7773, 7783), &both, PortUse::WeListen);
         assert_eq!(c.hint, format!("закройте 1c-connect (pid 812) и включите {} снова", SUBJECT), "{c:?}");
     }
 
@@ -1911,7 +1935,7 @@ mod tests {
     #[test]
     fn a_free_port_passes_either_way() {
         for ports in [PortUse::WeListen, PortUse::WeDont] {
-            let c = mcp_ports_fact(7773, 7783, &[], ports);
+            let c = mcp_ports_fact(triple(7773, 7783), &[], ports);
             assert!(c.ok && !c.info, "{ports:?}: {c:?}");
         }
     }
@@ -1924,13 +1948,42 @@ mod tests {
     /// до нас не дойдёт, и набор обязан это сказать.
     #[test]
     fn our_own_failed_bind_is_red_even_with_no_visible_holder() {
-        let c = mcp_ports_fact(7771, 7781, &[], PortUse::WeFailed);
+        let c = mcp_ports_fact(triple(7771, 7781), &[], PortUse::WeFailed);
         assert_eq!(c.outcome(), Outcome::Bad, "{c:?}");
         assert!(c.detail.contains("7771") && c.detail.contains("агент"), "{c:?}");
         assert!(c.hint.contains("включите снова"), "{c:?}");
 
         let who = [(7771u16, "1c-connect (pid 812)".to_string())];
-        assert!(mcp_ports_fact(7771, 7781, &who, PortUse::WeFailed).detail.contains("pid 812"));
+        assert!(mcp_ports_fact(triple(7771, 7781), &who, PortUse::WeFailed).detail.contains("pid 812"));
+    }
+
+    /// Третий порт — в ТОМ ЖЕ факте, что пара, а не вторым фактом рядом.
+    ///
+    /// **Зачем.** Факт звал человеку номера пары и держателя занятого порта, а
+    /// третьего не называл вовсе — и когда слушатель агентского клиента не
+    /// поднялся, «проверка» говорила, что с портами всё хорошо. Отчёт
+    /// поддержки, молчащий о половине дороги, хуже отсутствующего: человек
+    /// показывает его и слышит «у вас всё в порядке».
+    ///
+    /// **Одним фактом, а не двумя** — по тому же доводу, по которому пара тоже
+    /// один факт: вопрос у них один («доберётся ли агент до нас по порту»), и
+    /// два факта на один вопрос разошлись бы однажды в вердикте.
+    #[test]
+    fn the_support_report_names_the_agent_port_too() {
+        let p = crate::cfg::Ports { mcp: 7771, vrunner: 7781, agent: 7841 };
+        // Всё свободно — названы ТРИ номера, а не два.
+        let free = mcp_ports_fact(p, &[], PortUse::WeListen);
+        assert!(free.ok && free.detail.contains("7841"), "{free:?}");
+        // Третий занят чужим — факт это говорит, а не молчит.
+        let busy = mcp_ports_fact(p, &[(7841, "nginx (pid 500)".to_string())], PortUse::WeListen);
+        assert_eq!(busy.outcome(), Outcome::Bad, "{busy:?}");
+        assert!(busy.detail.contains("7841") && busy.detail.contains("nginx (pid 500)"), "{busy:?}");
+        // И при провале СВОЕГО захвата третий назван вместе с парой.
+        let failed = mcp_ports_fact(p, &[], PortUse::WeFailed);
+        assert!(failed.detail.contains("7841"), "{failed:?}");
+        // Разовой команде занятый третий — сведение, как и занятая пара.
+        let note = mcp_ports_fact(p, &[(7841, "nginx (pid 500)".to_string())], PortUse::WeDont);
+        assert!(note.ok && note.info, "{note:?}");
     }
 
     /// В режиме `auto` адрес, который реально слушает мост, — `Cfg::base_url()`
@@ -2513,10 +2566,10 @@ mod tests {
     fn the_ports_fact_speaks_of_the_subject_not_of_a_workstation() {
         let busy = [(7783u16, "nginx (pid 500)".to_string())];
         for c in [
-            mcp_ports_fact(7771, 7781, &[], PortUse::WeListen),
-            mcp_ports_fact(7771, 7781, &[], PortUse::WeFailed),
-            mcp_ports_fact(7771, 7781, &busy, PortUse::WeListen),
-            mcp_ports_fact(7771, 7781, &busy, PortUse::WeDont),
+            mcp_ports_fact(triple(7771, 7781), &[], PortUse::WeListen),
+            mcp_ports_fact(triple(7771, 7781), &[], PortUse::WeFailed),
+            mcp_ports_fact(triple(7771, 7781), &busy, PortUse::WeListen),
+            mcp_ports_fact(triple(7771, 7781), &busy, PortUse::WeDont),
         ] {
             assert_eq!(c.what, MCP_PORTS, "{c:?}");
             assert!(!format!("{} {}", c.detail, c.hint).contains("рабоч"), "{c:?}");

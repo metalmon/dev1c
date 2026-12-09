@@ -128,6 +128,17 @@ pub(crate) enum Verdict {
 /// **Оба способа принимаются** (спека, 2.2): замерено по клиенту владельца —
 /// он везёт `Authorization: Bearer`; строка запроса `?k=` остаётся тем
 /// клиентам, у которых отдельного поля нет вовсе.
+///
+/// **Строка запроса раскодируется по правилам URL** (мелочь 2 ревью задачи 3).
+/// Выданный ключ — base64url, и кодировать в нём нечего; но клиент, который
+/// кодирует значения не глядя (`%41` вместо `A` — так делают многие), получал
+/// бы «ключ не подошёл» и ни следа, почему. Раскодировать нечего — строка
+/// остаётся собой, так что второго поведения это не заводит. `+` пробелом НЕ
+/// считаем: в алфавите ключа его нет, а значит и обратного преобразования для
+/// него быть не может.
+///
+/// Не-UTF-8 после раскодировки — не наш ключ (алфавит ключа весь в ASCII), и
+/// дальше про него скажет `Keys::card_of` теми же словами, что про любой чужой.
 pub(crate) fn key_of(auth: Option<&str>, query: Option<&str>) -> Option<String> {
     if let Some(bearer) = auth.and_then(|a| a.trim().strip_prefix("Bearer ")) {
         let bearer = bearer.trim();
@@ -135,7 +146,12 @@ pub(crate) fn key_of(auth: Option<&str>, query: Option<&str>) -> Option<String> 
             return Some(bearer.to_string());
         }
     }
-    query?.split('&').filter_map(|p| p.strip_prefix("k=")).map(|v| v.trim().to_string()).find(|v| !v.is_empty())
+    query?
+        .split('&')
+        .filter_map(|p| p.strip_prefix("k="))
+        .filter_map(|v| percent_encoding::percent_decode_str(v).decode_utf8().ok())
+        .map(|v| v.trim().to_string())
+        .find(|v| !v.is_empty())
 }
 
 /// Разбор запроса в решение. Проверки — по порядку спеки (2.4), и каждый
@@ -314,9 +330,11 @@ async fn talk(
     let want = id_of(&msg).cloned();
     let (pipe, raised) = children.pipe_for(card, fingerprint, serve);
     if raised {
-        // Приход клиента — в дневник ключа. Отказывать человеку из-за того, что
-        // отметка не легла, не за что: разговор от неё не зависит.
-        let _ = keys.seen(card);
+        // Подъём ребёнка — в дневник ключа, и отметка названа тем, что она есть
+        // (`Keys::child_started`): на каждый ЗАПРОС тут не пишется ничего —
+        // читателя у той секунды нет ни одного. Отказывать человеку из-за того,
+        // что отметка не легла, не за что: разговор от неё не зависит.
+        let _ = keys.child_started(card);
     }
     // `try_lock`, а не ожидание: второй одновременный клиент получает отказ
     // СЛОВАМИ (`BUSY_KEY`) — довод в его докстроке.
@@ -1013,5 +1031,13 @@ mod tests {
         assert_eq!(super::key_of(Some("Bearer    "), None), None);
         assert_eq!(super::key_of(None, Some("k=")), None);
         assert_eq!(super::key_of(None, None), None);
+        // Закодированное по правилам URL раскодируется (мелочь 2 ревью задачи
+        // 3): клиент, кодирующий значения не глядя, иначе получал бы «ключ не
+        // подошёл» без следа почему.
+        assert_eq!(super::key_of(None, Some("k=%41-%5Fz")).as_deref(), Some("A-_z"));
+        assert_eq!(super::key_of(None, Some("k=%D0%BA%D0%BB%D1%8E%D1%87")).as_deref(), Some("ключ"));
+        // А кодировать в base64url нечего, и такая строка остаётся собой —
+        // второго поведения раскодировка не заводит.
+        assert_eq!(super::key_of(None, Some("k=aB9-_x")).as_deref(), Some("aB9-_x"));
     }
 }

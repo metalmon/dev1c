@@ -124,6 +124,25 @@ impl Keys {
     /// который угадывается, нельзя, а отката на время-и-счётчик здесь быть не
     /// может — это секрет, в отличие от ключа карточки.
     pub fn issue(&self, card: &CardId) -> Result<String, String> {
+        let mut mine = self.remembered();
+        self.write_fresh_key(card, &mut mine, false).map(|key| key.expect("замена ключа не отказывается: `only_if_absent` здесь ложь"))
+    }
+
+    /// Общее тело выдачи для `issue` и `of`: замок берётся ОДИН раз, и под
+    /// ним происходит и решение, и запись.
+    ///
+    /// `only_if_absent` — чем эти два вызывающих и различаются: `issue`
+    /// заменяет ключ всегда, `of` только рождает первый. Ответ `None` значит
+    /// «ключ на диске уже есть, и он не наш» — его `of` превращает в «нечего
+    /// показать».
+    ///
+    /// **Память этого запуска держится на всё время работы**, а не берётся
+    /// дважды: иначе два спроса `of` на карточку без ключа (окно и второй
+    /// процесс, задача 4) оба увидели бы «не выдан» и оба выдали бы. На диске
+    /// остался бы второй, в памяти первый, и человек скопировал бы строку,
+    /// которую слушатель отвергает. Проверка без удержания — это проверка
+    /// прошлого, а не решение (находка 2 ревью задачи 2).
+    fn write_fresh_key(&self, card: &CardId, mine: &mut HashMap<CardId, String>, only_if_absent: bool) -> Result<Option<String>, String> {
         use aes_gcm::aead::Generate;
         use zeroize::Zeroize;
         let mut bytes: [u8; 32] = Generate::try_generate().map_err(|e| format!("не удалось получить случайный ключ для агента: {e}"))?;
@@ -132,12 +151,24 @@ impl Keys {
         let fingerprint = fingerprint(&key);
         let issued = now_secs();
         let owner = card.clone();
-        self.mutate(move |data| {
+        let written = self.mutate(move |data| {
+            if only_if_absent && data.keys.iter().any(|r| r.card == owner) {
+                return false;
+            }
             data.keys.retain(|r| r.card != owner);
             data.keys.push(Row { card: owner, fingerprint, issued, seen: None });
+            true
         })?;
-        self.remembered().insert(card.clone(), key.clone());
-        Ok(key)
+        if !written {
+            return Ok(None);
+        }
+        // Прежняя строка этой карточки затирается, а не роняется: она тот же
+        // секрет, что и новая, и `ticket::issue` держит свой в `Zeroizing` по
+        // тому же доводу (находка 5 ревью задачи 2).
+        if let Some(mut old) = mine.insert(card.clone(), key.clone()) {
+            old.zeroize();
+        }
+        Ok(Some(key))
     }
 
     /// Ключ карточки для показа — и рождение первого, если его не было никогда.
@@ -165,13 +196,11 @@ impl Keys {
     /// спрашивает диск, а не память: карточка, которой ключ выдал ДРУГОЙ
     /// процесс (окно, пока подкоманда спит), не должна получить второй.
     pub fn of(&self, card: &CardId) -> Result<Option<String>, String> {
-        if let Some(key) = self.remembered().get(card) {
+        let mut mine = self.remembered();
+        if let Some(key) = mine.get(card) {
             return Ok(Some(key.clone()));
         }
-        if self.known(card)? {
-            return Ok(None);
-        }
-        self.issue(card).map(Some)
+        self.write_fresh_key(card, &mut mine, true)
     }
 
     /// Выдан ли карточке ключ — то есть лежит ли на диске его отпечаток.
@@ -245,13 +274,25 @@ impl Keys {
     /// довод, что у `enrolled::Book::forget`). Нет записи — не беда, забывать
     /// нечего.
     pub fn forget(&self, card: &CardId) -> Result<(), String> {
+        // Память — ПЕРВОЙ, замок файла второй: порядок один на все дороги
+        // (`of`, `issue`, здесь). Обратный порядок и был здесь до 9.12, а два
+        // порядка на два замка — это взаимный захват, который ждёт только
+        // второго потока: одна дорога держала бы память и просила файл, другая
+        // держала бы файл и просила память.
+        let mut mine = self.remembered();
         let owner = card.clone();
         self.mutate(move |data| data.keys.retain(|r| r.card != owner))?;
-        self.remembered().remove(card);
+        if let Some(mut gone) = mine.remove(card) {
+            use zeroize::Zeroize;
+            gone.zeroize();
+        }
         Ok(())
     }
 
-    /// Строки этого запуска. Отравленный замок — беда настолько своя, что
+    /// Строки этого запуска. **Берётся ВСЕГДА раньше замка файла** — один
+    /// порядок на все дороги, иначе взаимный захват (см. `forget`).
+    ///
+    /// Отравленный замок — беда настолько своя, что
     /// отказывать по ней человеку не за что (тот же приём, что у
     /// `enroll::claim`): данные берутся из паники, и хуже уже не станет.
     fn remembered(&self) -> std::sync::MutexGuard<'_, HashMap<CardId, String>> {
@@ -282,20 +323,20 @@ fn now_secs() -> u64 {
 }
 
 /// sha256 от выданной строки — то, что лежит в файле вместо самой строки
-/// (докстрока модуля). Hex: тот же вид, что у отпечатка кода подключения, и
-/// читается в разборе беды без расшифровщика.
+/// (докстрока модуля).
 ///
-/// **Считается от СТРОКИ, а не от байтов**, в отличие от
-/// `enrolled::fingerprint`: там секрет — тридцать два байта, а печатная
-/// запись лишь его вид; здесь секрет — сама строка, которую человек копирует
-/// и клиент присылает заголовком. Хэш от того, что предъявляют, не требует
-/// разбирать предъявленное обратно в байты — то есть у негодной строки нет
-/// второго, разборного, пути внутрь.
+/// Сам алгоритм — НЕ здесь: он один на оба хранилища секретов
+/// (`enrolled::fingerprint`, находка 1 ревью задачи 2). Своё тело рядом было
+/// побайтово тем же, и смена вида отпечатка в одном месте оставила бы второе
+/// на старом — предъявленный ключ перестал бы узнаваться молча.
+///
+/// Здесь остаётся только политика: хэшируем САМУ СТРОКУ, а не байты, из
+/// которых она сделана. У зачисления наоборот — секрет там тридцать два
+/// байта, а печатная запись лишь его вид. Хэш от того, что предъявляют, не
+/// требует разбирать предъявленное обратно в байты, то есть у негодной
+/// строки нет второго, разборного, пути внутрь.
 fn fingerprint(key: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(key.as_bytes());
-    crate::secrets::hex::encode(h.finalize().as_slice())
+    crate::enrolled::fingerprint(key.as_bytes())
 }
 
 fn write_keys(path: &Path, data: &KeysFile) -> Result<(), String> {
@@ -517,6 +558,48 @@ mod tests {
         assert!(keys.known(&card).unwrap(), "и остаётся выданным");
         assert_eq!(keys.card_of(&born).unwrap(), Some(card.clone()), "и работает сразу же");
         assert_eq!(keys.of(&card).unwrap(), Some(born), "второй спрос рождает не второй ключ, а тот же");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **Рождение не затирает ключ, выданный за нашей спиной.** Решение «есть
+    /// ли ключ» и запись живут под ОДНИМ замком (`write_fresh_key`), а прежде
+    /// `of` спрашивал `known`, отпускал замок и выдавал: два спроса на
+    /// карточку без ключа — окно и второй процесс — оба получили бы «не
+    /// выдан» и оба выдали бы. На диске остался бы второй ключ, в памяти
+    /// первый, и человек скопировал бы строку, которую слушатель отвергает.
+    ///
+    /// Второй процесс здесь изображён честно: отдельный `Keys` на тот же
+    /// каталог, как и бывает у окна с подкомандой.
+    #[test]
+    fn a_key_written_behind_our_back_is_not_overwritten_by_a_birth() {
+        let d = tmp();
+        let card: CardId = "race".into();
+        let theirs = Keys::open(&d).unwrap();
+        let ours = Keys::open(&d).unwrap();
+
+        let written = theirs.issue(&card).unwrap();
+        assert_eq!(ours.of(&card).unwrap(), None, "чужой ключ есть на диске — показывать нечего, а рождать нельзя");
+        assert_eq!(ours.card_of(&written).unwrap(), Some(card.clone()), "и чужой ключ остался рабочим");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Удаление карточки уносит ключ и с диска, и из памяти ЭТОГО запуска.
+    /// Память важна не меньше: строку держит живой процесс, и `of` после
+    /// удаления вернул бы её карточке, которой нет.
+    #[test]
+    fn forgetting_a_card_clears_the_key_from_disk_and_from_memory() {
+        let d = tmp();
+        let keys = Keys::open(&d).unwrap();
+        let card: CardId = "gone".into();
+        let key = keys.issue(&card).unwrap();
+
+        keys.forget(&card).unwrap();
+        assert!(!keys.known(&card).unwrap(), "с диска ушёл");
+        assert_eq!(keys.card_of(&key).unwrap(), None, "и больше никого не называет");
+        let after = keys.of(&card).unwrap().expect("спрос на удалённую карточку рождает новый ключ, а не достаёт прежний");
+        assert_ne!(after, key, "из памяти запуска прежняя строка тоже ушла");
 
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -257,7 +257,7 @@ impl Book {
             return Err("Этот тикет уже просрочен — выдавать его некому.".to_string());
         }
         let card = card.clone();
-        let fingerprint = fingerprint(&ticket.secret);
+        let fingerprint = fingerprint(&ticket.secret[..]);
         self.mutate(move |data| {
             if douse_old {
                 data.tickets.retain(|t| t.card != card);
@@ -798,7 +798,7 @@ fn now_secs() -> u64 {
 /// кому нужен не текст, а различие (`verdict`), пришлось бы разбирать текст
 /// обратно.
 fn locate(data: &BookFile, secret: &[u8; 32]) -> Found {
-    let want = fingerprint(secret);
+    let want = fingerprint(&secret[..]);
     let now = now_secs();
     match data.tickets.iter().position(|t| constant_time_eq(&t.fingerprint, &want)) {
         None => Found::Unknown,
@@ -848,7 +848,18 @@ fn prune_expired(data: &mut BookFile) -> bool {
 /// sha256 от секрета — то, что лежит в файле вместо самого секрета (см.
 /// докстроку `IssuedTicket`). Hex, а не сырые байты: тот же вид, что у
 /// остального в этом toml, читается в журнале разбора беды без расшифровщика.
-fn fingerprint(secret: &[u8; 32]) -> String {
+///
+/// **Один алгоритм на оба хранилища секретов** (`pub(crate)`, находка 1
+/// ревью задачи 2): ключ агента хранится тем же отпечатком
+/// (`agentkey::Keys`), и до этой правки рядом стоял второй побайтово такой
+/// же `fingerprint`. Разошлись бы они на первой же смене вида — hex на
+/// base64url, sha256 на другой хэш, — и предъявленный ключ перестал бы
+/// узнаваться молча: тесты сверяют каждое хранилище само с собой.
+///
+/// Вход `&[u8]`, а не `&[u8; 32]`: у зачисления секрет — тридцать два байта,
+/// у ключа агента — печатная строка, и ЧТО хэшировать решает вызывающий.
+/// Это его политика, а не свойство алгоритма.
+pub(crate) fn fingerprint(secret: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(secret);
@@ -1537,7 +1548,7 @@ mod tests {
             !bytes.windows(32).any(|w| w == &ticket.secret[..]),
             "сырые байты секрета не должны обнаружиться в файле ни на одной границе"
         );
-        assert!(text.contains(&fingerprint(&ticket.secret)), "а отпечаток там быть обязан — иначе check/spend нечем сверять: {text}");
+        assert!(text.contains(&fingerprint(&ticket.secret[..])), "а отпечаток там быть обязан — иначе check/spend нечем сверять: {text}");
     }
 
     /// Замечание безопасности, требование «просроченный тикет исчезает из
@@ -1550,7 +1561,7 @@ mod tests {
     fn an_expired_ticket_is_pruned_on_read_and_on_write() {
         let d = dir("prune");
         std::fs::create_dir_all(&d).unwrap();
-        let stale_fp = fingerprint(&[0x11u8; 32]);
+        let stale_fp = fingerprint(&[0x11u8; 32][..]);
         let hand_written = format!("[[tickets]]\ncard = \"buh\"\nfingerprint = \"{stale_fp}\"\nuntil = 1\n");
         std::fs::write(d.join(FILE), &hand_written).unwrap();
 

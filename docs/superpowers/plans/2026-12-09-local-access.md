@@ -53,7 +53,21 @@
 - Создать: `setup/1c-connect/src/agentkey.rs`
 - Правка: `setup/1c-connect/src/lib.rs` (модуль). *Сделано: `gui/mod.rs` в правку не вошёл — `Keys` для окна берут задачи 3 и 4, здесь он был лишним. Зато в бой вошла `forget`: ключ уходит вместе с удалённой карточкой, рядом с чисткой книги допуска (`gui::save::access_follows_delete`).*
 
-**Отдаёт дальше:** `agentkey::Keys::issue(card) -> String`, `Keys::card_of(presented) -> Option<CardId>`, `Keys::known(card) -> bool`.
+**Отдаёт дальше** (подписи по правде кода, задача 2 сделана):
+
+```rust
+Keys::open(state_dir: &Path) -> Result<Keys, String>
+Keys::issue(&self, card: &CardId) -> Result<String, String>              // выдача = отзыв прежнего
+Keys::of(&self, card: &CardId) -> Result<Option<String>, String>         // что показать; рождает первый; None = выдан прежним запуском
+Keys::known(&self, card: &CardId) -> Result<bool, String>                // выдан ли (задача 5)
+Keys::card_of(&self, presented: &str) -> Result<Option<CardId>, String>  // чей ключ (задача 3)
+Keys::seen(&self, card: &CardId) -> Result<(), String>                   // пришёл клиент (задача 3, при подъёме ребёнка)
+Keys::forget(&self, card: &CardId) -> Result<(), String>                 // уже в бою, `gui::save::access_follows_delete`
+```
+
+Все отдают `Result`, в том числе `known` и `card_of`: занятый замок — это «не знаю», а не «нет» (иначе полсекунды совпадения с соседним процессом читались бы как «ключа у карточки нет»). Замки берутся в одном порядке — память запуска раньше замка файла.
+
+**Задаче 3 отдельно:** общий `Arc<Keys>` на процесс заводит она, и тогда `forget` при удалении карточки обязана идти через него — однодневка из `access_follows_delete` чистит диск, но не память живого слушателя.
 
 - [ ] **Шаг 1. Красный тест:** `a_reissued_key_kills_the_previous_one` — выдали, проверили, выдали новый: прежний больше не узнаётся.
 - [ ] **Шаг 2.** Прогон — падает.

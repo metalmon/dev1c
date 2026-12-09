@@ -2398,7 +2398,7 @@ fn a_freed_name_taken_by_a_new_card_does_not_inherit_its_enrolments() {
     assert_eq!(ui.cfg.by_name("Ромашка").unwrap().id(), old_id, "переименованная карточка при своём ключе");
 }
 
-/// Удалённая карточка уносит с собой и допуск, и партнёра — теперь ПО КЛЮЧУ.
+/// Удалённая карточка уносит с собой и допуск, и партнёра, и ключ для агента — ПО КЛЮЧУ.
 ///
 /// Падало так: `delete_connection` не трогала ни одного из двух файлов, а
 /// `Partners::forget` в продукте не звалась НИ РАЗУ. Удалили зовущую карточку —
@@ -2411,6 +2411,7 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
     with_params_file(&ui);
     let id = ui.cfg.by_name("Buh").unwrap().id();
     let (_, ticket) = access_of(&ui, "Buh");
+    let agent_key = crate::agentkey::Keys::open(ui.kit.state()).unwrap().issue(&id).unwrap();
 
     delete_connection(&mut ui, "Buh").unwrap();
 
@@ -2426,6 +2427,13 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
         "партнёр ушёл вместе с карточкой — иначе программа звонит призраком при следующем запуске"
     );
     assert!(ui.partners.is_empty(), "снимок окна перечитан: {:?}", ui.partners);
+
+    // Третья память, ключёванная карточкой. Без этой проверки строку чистки в
+    // `access_follows_delete` сняли бы при следующей правке функции, и ничего
+    // бы не покраснело (находка 3 ревью задачи 2).
+    let keys = crate::agentkey::Keys::open(ui.kit.state()).unwrap();
+    assert!(!keys.known(&id).unwrap(), "ключ для агента ушёл вместе с карточкой");
+    assert_eq!(keys.card_of(&agent_key).unwrap(), None, "и предъявившему его больше не называет карточку, которой нет");
 }
 
 /// Задача 4 плана «Карточка публикации и удаление»: `set_keys` — общее ядро,

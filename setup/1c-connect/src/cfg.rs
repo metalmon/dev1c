@@ -2304,10 +2304,12 @@ impl Cfg {
         }
     }
 
-    /// Порты моста для МЕСТНОЙ работы: `mcp`/`vrunner`/`web` — основания
-    /// (`ports::BRIDGE`, те же `7771`/`7781`/`7791`) плюс сдвиг, доставшийся
-    /// этой УЧЁТНОЙ ЗАПИСИ (`resolved_bridge_shift`). Имя рабочего места их
-    /// не считает: оно ушло вместе с полем.
+    /// Порты моста для МЕСТНОЙ работы: пара `mcp`/`vrunner` — основания
+    /// (`ports::BRIDGE`, те же `7771`/`7781`) плюс сдвиг, доставшийся этой
+    /// УЧЁТНОЙ ЗАПИСИ (`resolved_bridge_shift`). Имя рабочего места их не
+    /// считает: оно ушло вместе с полем. Третьего, `web`, здесь больше нет —
+    /// труба к веб-клиенту снята 9.12 (`session::Served`); нынешний третий,
+    /// `http`, со сдвигом пары не связан вовсе (см. ниже).
     ///
     /// Первая учётка на машине получает сдвиг 0, то есть прежние числа, и это
     /// не случайность, а требование: `mcp` и `vrunner` человек своей рукой
@@ -3764,18 +3766,27 @@ EOF
     #[test]
     fn the_agent_port_is_chosen_apart_from_the_pair() {
         let mut c = Cfg::default();
-        assert_eq!(c.ports().http, crate::ports::HTTP_BASE, "не проставлен — основание");
+        // Число ЛИТЕРАЛОМ, а не `ports::HTTP_BASE`: сверка константы с самой
+        // собой зелена всегда, а этот номер человек вписывает в правило
+        // брандмауэра и видит в спеке — сменить его молча нельзя.
+        assert_eq!(c.ports().http, 7841, "не проставлен — основание");
         c.resolved_bridge_shift = Some(2);
-        assert_eq!(c.ports().http, crate::ports::HTTP_BASE, "сдвиг пары третьего не касается");
-        c.resolved_agent_port = Some(crate::ports::HTTP_BASE + 3);
+        assert_eq!(c.ports().http, 7841, "сдвиг пары третьего не касается");
+        c.resolved_agent_port = Some(7844);
         assert_eq!((c.ports().mcp, c.ports().vrunner), (7773, 7783), "а выбор третьего не касается пары");
-        assert_eq!(c.ports().http, crate::ports::HTTP_BASE + 3, "выбор доехал");
+        assert_eq!(c.ports().http, 7844, "выбор доехал");
     }
 
+    /// Числа без улаживания — те, что человек уже вписал руками: в настройки
+    /// своего агента (пара), в правило брандмауэра (третий) и в адрес
+    /// публикации. Четырёх портов здесь не было уже давно (прежнее имя теста
+    /// врало про них), а стережёт он одно: ни один из этих номеров не меняется
+    /// молча, поэтому все они прибиты литералами.
     #[test]
-    fn the_four_preferred_ports_keep_the_numbers_an_empty_workstation_used_to_give() {
+    fn the_numbers_a_person_wrote_down_are_what_an_unsettled_cfg_gives() {
         let p = Cfg::default().ports();
         assert_eq!((p.mcp, p.vrunner), (7771, 7781));
+        assert_eq!(p.http, 7841, "третий — за полосой пары, см. `ports::HTTP_BASE`");
         assert_eq!(derived_http_port(), 8081);
     }
 

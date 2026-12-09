@@ -103,6 +103,22 @@ pub struct Fields {
     /// (`run_link_act`) сразу после удачи. В настройки это поле не попадает той же причиной, что `code` выше, и даже прямее: код
     /// одноразовый, живёт сутки и не хранится нигде вовсе.
     pub issued: Entity<InputState>,
+    /// Адрес, по которому на эту машину зовут агентский клиент, — в поле, а не
+    /// строкой на экране, и по тому же доводу, что код выше: его копируют, а
+    /// строку показа мышью не выделить.
+    ///
+    /// В настройки не попадает и в обходе полей не числится (`field_states`):
+    /// это не ответ человека, а наш собственный — номер занял слушатель
+    /// (`session::Session::agent_port`), и правка поля руками не сдвинула бы
+    /// его никуда. Наполняет поле отрисовка (`sync_for_agent`).
+    pub agent_address: Entity<InputState>,
+    /// Ключ карточки для агентского клиента. Не в настройках и не в обходе
+    /// полей — тем же доводом, и ещё прямее: секрета в `1c-connect.toml` быть
+    /// не должно, на диске от ключа остаётся только отпечаток (спека, 2.3).
+    ///
+    /// Пустое поле — законный случай: после перезапуска строку восстановить
+    /// нечем, и рядом стоит «Выдать новый ключ».
+    pub agent_key: Entity<InputState>,
 }
 
 pub struct Panel {
@@ -2112,6 +2128,18 @@ pub enum LinkAct {
     /// строка, которую человек мог уже кому-то переслать, никому не
     /// годится, и подпись обязана это называть.
     NewCode,
+    /// Перевыпуск КЛЮЧА ДЛЯ АГЕНТА той же карточки — и этим же отзыв прежнего
+    /// (спека локального доступа, 2.1).
+    ///
+    /// Отдельное действие, а не `NewCode` с меняющимся смыслом: предметов в
+    /// группе «Код» два, и перевыпуск каждого убивает СВОЮ строку. Сложи их в
+    /// одно — и человек, нажавший «Выдать новый ключ», оборвал бы вторую
+    /// машину, а нажавший «Выдать новый код» — живой агентский клиент.
+    ///
+    /// Кнопка стоит в карточке под полями, а не в подвале и не в меню: у
+    /// группы «Код» это законная форма (закон окна, там же стоит «Выдать новый
+    /// код»), а правый слот подвала занят действиями карточки.
+    NewAgentKey,
     /// Ответить на висящую заявку — открыть диалог разрешения
     /// (`save::ask_permission`). Только у главной кнопки: в меню его нет,
     /// потому что заявка либо есть и тогда она главное действие предмета,
@@ -2243,6 +2271,36 @@ fn issue_code(ui: &mut Ui, card: &str, fresh: bool) -> Result<String, String> {
         gui::note_line(ui, Line { kind: Kind::Warn, text });
     }
     Ok(issued.code)
+}
+
+/// Выдать карточке новый ключ для агента — и этим же отозвать прежний.
+///
+/// **Живой клиент на прежнем ключе отвалится, и это не побочный вред, а
+/// смысл** (спека, 2.1): перевыпуск и есть отзыв. Ребёнка прежнего ключа рвёт
+/// сам слушатель — он узнаёт перевыпуск по отпечатку в своей записи
+/// (`http::Children`), и второго места, где это решалось бы, здесь не
+/// появляется.
+///
+/// Общий на процесс `Keys` (`agentkey::shared`), а не свой экземпляр: строка
+/// живёт в памяти того, кто её выдал, и выдай её здесь второй — слушатель не
+/// узнал бы её, а человек скопировал бы строку, которую отвергают.
+///
+/// Слов «ключ выдан, вот он» в журнале нет: сама строка — секрет, журнал видно
+/// через плечо и он уезжает в отчёты поддержки (спека, часть 5). Строка
+/// говорит, что ключ новый и где он.
+fn new_agent_key(ui: &mut Ui, card: &str) {
+    let issued = key_of(ui, card)
+        // Карточки с таким именем в настройках нет: человек правил файл руками под открытым окном либо карточку удалили. Выдумывать
+        // ключ нельзя — по выдуманному слушатель пустил бы к чужой базе.
+        .ok_or_else(|| format!("Карточки «{card}» в настройках больше нет — ключ выдавать некому."))
+        .and_then(|id| crate::agentkey::shared(ui.kit.state()).and_then(|keys| keys.issue(&id)));
+    let line = match issued {
+        Ok(_) => Line {
+            kind: Kind::Ok, text: format!("Выдан новый ключ для агента в карточке «{card}» — прежний больше не работает")
+        },
+        Err(why) => Line { kind: Kind::Fail, text: why },
+    };
+    gui::note_line(ui, line);
 }
 
 /// Позвонить зовущей карточкой: код — в поток узла, слово — человеку.
@@ -2439,7 +2497,11 @@ fn deed_of(act: LinkAct) -> Option<crate::need::Deed> {
         // замок: приём открывает дверь, а не обслуживание, и гость, которого впустили в пустую карточку, получит отказ словами на
         // первом же потоке (`guest::Shut`). Запирать «Пустить агента» за незаполненный пароль базы значило бы не дать человеку
         // даже начать договариваться с тем, кого он пускает.
-        LinkAct::Save | LinkAct::Rename | LinkAct::LetAgentIn | LinkAct::Delete => None,
+        // Перевыпуск ключа для агента полей базы не спрашивает, и спрашивать их тут нечем: кнопка стоит ТОЛЬКО там, где дорога уже
+        // работает (`local_access` — текущая карточка, база здесь, живой слушатель), а слушателя без укомплектованного дела не
+        // бывает вовсе. Второй вопрос «а всё ли заполнено» был бы второй мерой того же — и соврал бы первым, потому что меряет
+        // другое.
+        LinkAct::Save | LinkAct::Rename | LinkAct::LetAgentIn | LinkAct::NewAgentKey | LinkAct::Delete => None,
     }
 }
 
@@ -2652,6 +2714,13 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 Err(e) => Line { kind: Kind::Fail, text: e },
             };
             gui::note_line(cx.global_mut::<Ui>(), line);
+            cx.refresh_windows();
+        }
+        // **Выдать новый ключ для агента**: сама выдача и слова — в `new_agent_key` (она же проверяется прогоном), здесь только
+        // проводка. Поле ключа наполнит отрисовка (`sync_for_agent`), тем же путём, каким это делает поле кода: править поля из
+        // обработчика кнопки в карточке нельзя — панель в этот миг занята.
+        LinkAct::NewAgentKey => {
+            new_agent_key(cx.global_mut::<Ui>(), subject);
             cx.refresh_windows();
         }
         // **Пустить агента**: приём открывает поток узла (`Peer::let_agent_in`), а окно говорит словами и переводит поле кода на
@@ -3391,6 +3460,11 @@ impl Panel {
             base_url: field("http://localhost/Buh", shown_base_url(&host), false, window, cx),
             code: field("", "", false, window, cx),
             issued: field("", "", false, window, cx),
+            // Подсказок формата у этих двух нет: их значения не человек
+            // набирает, а программа кладёт (`sync_for_agent`), и выдуманный
+            // образец читался бы как уже готовый адрес.
+            agent_address: field("", "", false, window, cx),
+            agent_key: field("", "", false, window, cx),
         };
         let original = host.clone();
         // Клавиатура сразу у панели: Esc прячет окно и до того, как щёлкнули
@@ -3642,6 +3716,36 @@ impl Panel {
             return Dirty::NameOnly;
         }
         Dirty::No
+    }
+
+    /// Адрес и ключ для агента — в их поля ОТКРЫТОЙ карточки. Зовётся
+    /// отрисовкой, рядом с `sync_issued` и по тому же доводу: обработчик кнопки
+    /// в карточке держит панель занятой, и правка полей оттуда роняет окно.
+    ///
+    /// Источник один — тот же ответчик, по которому решается и показ самих
+    /// полей (`local_access` через `agents_now`). Спроси здесь что-нибудь
+    /// другое, и в поле легла бы строка, которой на экране быть не должно.
+    ///
+    /// Пусто — полей на экране нет вовсе, и чистить их всё равно обязательно:
+    /// иначе в поле остался бы адрес или ключ ПРЕЖДЕ открытой карточки и
+    /// всплыл бы на следующей, у которой дорога работает.
+    ///
+    /// Сравнение перед записью не украшение: без него каждая отрисовка писала
+    /// бы в поле и будила следующую.
+    fn sync_for_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (address, key) = {
+            let ui = cx.global::<Ui>();
+            let c = resolve_selected(&ui.cfg, &self.selected);
+            match agents_now(ui, c).local {
+                Some(local) => (local.address, local.key.unwrap_or_default()),
+                None => (String::new(), String::new()),
+            }
+        };
+        for (state, text) in [(self.fields.agent_address.clone(), address), (self.fields.agent_key.clone(), key)] {
+            if state.read(cx).value() != text.as_str() {
+                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            }
+        }
     }
 
     /// Живой код ОТКРЫТОЙ карточки — в её поле. Зовётся отрисовкой, а не обработчиком кнопки.
@@ -4161,21 +4265,7 @@ impl Panel {
                         // документов» (`pick` выше): готовый образец, не новая кнопка. Подписи у него нет — она была нужна, пока рядом лежала
                         // простыня, и место под неё отнимало ширину у самого кода.
                         col = col.child(Self::scroll_anchor(&self.link_scroll));
-                        let copy = {
-                            let (label, _) = pick_face();
-                            KitButton::new("copy-code")
-                                .outline()
-                                .when_some(label, |b, l| b.label(l))
-                                .icon(Icon::default().data(COPY_SVG))
-                                .tooltip("Скопировать код")
-                                // Копируется то, что в ПОЛЕ, а не второй экземпляр кода рядом: поле и значок говорят об одной строке, и
-                                // разойтись им негде.
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let code = this.fields.issued.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(code));
-                                    gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: "Код скопирован".into() });
-                                }))
-                        };
+                        let copy = Self::copy_icon("copy-code", &self.fields.issued, "Скопировать код", "Код скопирован", cx);
                         // Ряд собирает КОНСТРУКТОР — тот же, что ряды «База» и «Папка» (`parts::field_icon`). Своя сборка жила здесь и
                         // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
                         // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
@@ -4204,6 +4294,41 @@ impl Panel {
                         col = col.child(
                             parts::button_wide("new-code", label)
                                 .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewCode, &card))),
+                        );
+                    }
+                    // **Адрес и ключ для агента — в этой же группе** (решение владельца 9.12: «адрес и ключ — в группе „Код“,
+                    // вместо кода»). У карточки «всё на одной машине» они занимают место кода подключения, которого у неё не
+                    // бывает; у принимающей с базой здесь стоят рядом с ним, и каждое поле названо своим видом.
+                    //
+                    // Показывать ли их — решено ОДНИМ ответчиком (`local_access`), и здесь только виджеты: вторая мера на экране
+                    // была бы той самой парой ответчиков одного вопроса, которой это дерево болеет. Значения в поля кладёт
+                    // отрисовка (`sync_for_agent`), как и код выше: правка полей из обработчика кнопки роняет окно.
+                    if block.local.is_some() {
+                        let address =
+                            Self::copy_icon("copy-agent-address", &self.fields.agent_address, "Скопировать адрес", "Адрес скопирован", cx);
+                        col = col.child(parts::field_icon(
+                            caption,
+                            AGENT_ADDRESS,
+                            Self::input(&self.fields.agent_address, accent, window, cx),
+                            address,
+                        ));
+                        // Поле ключа стоит и ПУСТЫМ: после перезапуска строку восстановить нечем (спека, 2.3), а пустое поле
+                        // говорит о себе само (закон окна 5) — слов об этом здесь не бывает, у группы кода пояснений нет.
+                        let key = Self::copy_icon("copy-agent-key", &self.fields.agent_key, "Скопировать ключ", "Ключ скопирован", cx);
+                        col =
+                            col.child(parts::field_icon(caption, AGENT_KEY, Self::input(&self.fields.agent_key, accent, window, cx), key));
+                        let card = card_name.clone();
+                        // Кнопка во всю ширину под полями — та же законная форма, что у «Выдать новый код» выше (закон окна,
+                        // «Кнопки в карточке: ровно две формы»; спека, 2.1). Правый слот подвала она не занимает: он занят
+                        // действиями карточки.
+                        //
+                        // **Цена нажатия сказана ДО щелчка — подсказкой самой кнопки** (`REISSUE_KEY_PRICE`): перевыпуск и есть
+                        // отзыв, и живой клиент на прежнем ключе отвалится. Второго органа — вопроса или диалога — закон окна не
+                        // допускает, а у группы кода не бывает и пояснений строкой.
+                        col = col.child(
+                            parts::button_wide("new-agent-key", REISSUE_KEY)
+                                .tooltip(REISSUE_KEY_PRICE)
+                                .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewAgentKey, &card))),
                         );
                     }
                     if !block.enrolled.is_empty() {
@@ -4355,6 +4480,37 @@ impl Panel {
             .when(focused, |d| d.child(div().absolute().bottom_0().left_1().right_1().h(px(2.)).rounded_b_sm().bg(accent)))
     }
 
+    /// Значок «копировать» справа от поля — ОДНА сборка на все три поля группы
+    /// «Код»: код, адрес для агента, ключ для агента.
+    ///
+    /// Своей сборки у каждого поля быть не должно, и это не чистота ради
+    /// чистоты: копия этого ряда уже трижды расходилась с конструктором за один
+    /// день 6.12 (зазор между полем и кнопкой у кода остался, у папки ушёл), и
+    /// каждая молчала ровно до снимка. Вид, подпись и место решены здесь, а
+    /// рядом с полем его ставит `parts::field_icon`.
+    ///
+    /// Копируется то, что в ПОЛЕ (`from`), а не второй экземпляр строки рядом:
+    /// поле и значок говорят об одном, и разойтись им негде. `said` — строка
+    /// журнала об удаче; самой скопированной строки в ней нет и быть не может,
+    /// журнал видно через плечо.
+    fn copy_icon(
+        id: &'static str,
+        from: &Entity<InputState>,
+        tooltip: &'static str,
+        said: &'static str,
+        cx: &mut Context<Self>,
+    ) -> KitButton {
+        let (label, _) = pick_face();
+        let from = from.clone();
+        KitButton::new(id).outline().when_some(label, |b, l| b.label(l)).icon(Icon::default().data(COPY_SVG)).tooltip(tooltip).on_click(
+            cx.listener(move |_, _, _, cx| {
+                let text = from.read(cx).value().to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: said.into() });
+            }),
+        )
+    }
+
     fn row(label: &str, caption: Hsla, accent: Hsla, input: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement {
         v_flex()
             .gap_1()
@@ -4368,6 +4524,8 @@ impl Render for Panel {
         // Код выданный — в поле карточки. Здесь, а не в обработчике кнопки: обработчик карточки держит панель занятой, и правка полей
         // оттуда роняет окно.
         self.sync_issued(window, cx);
+        // Адрес и ключ для агента — тем же путём и в том же месте: поля наполняет отрисовка, а не обработчик кнопки.
+        self.sync_for_agent(window, cx);
         let t = cx.theme();
         let (bg, border, fg, accent) = (t.background, t.border, t.foreground, t.primary);
         let (success, warning, danger, window_border) = (t.success, t.warning, t.danger, t.window_border);
@@ -5424,12 +5582,13 @@ mod tests {
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
-        folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, nothing_to_show,
-        op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows, publication_switch_label,
-        question_arming, question_shown_for, reason, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields,
-        skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, window_radius,
-        AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES,
-        DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
+        folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, new_agent_key,
+        nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
+        publication_switch_label, question_arming, question_shown_for, reason, resolve_selected, row_marks, save_hint, shown_base_url,
+        shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line,
+        window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY,
+        BOOK_UNREAD_NOTE, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK,
+        REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7630,6 +7789,62 @@ mod tests {
             c.clone()
         };
         assert_eq!(local_access(&ui, &there, Some(PORT)), None, "база на другом компьютере — ни адреса, ни ключа у такой карточки");
+    }
+
+    /// **«Выдать новый ключ» и есть отзыв прежнего** (спека, 2.1), и сама
+    /// строка не уезжает никуда, кроме поля карточки.
+    ///
+    /// Проверяется последствием, а не словами кнопки: прежний ключ обязан
+    /// перестать узнаваться той же мерой, которой слушатель узнаёт
+    /// пришедшего (`Keys::card_of`) — иначе кнопка обещала бы отзыв, а живой
+    /// клиент продолжал бы работать.
+    #[test]
+    fn the_new_key_button_replaces_the_key_and_keeps_it_out_of_the_log() {
+        const PORT: u16 = 7841;
+        let mut ui = Ui::for_test();
+        ui.cfg = cfg_with(&["Ромашка"]);
+        ui.cfg.current_mut().mode = "local".into();
+        let card = ui.cfg.current().clone();
+        let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT)).expect("дорога работает").key;
+        let first = key_now(&ui).expect("первый ключ рождается сам");
+
+        new_agent_key(&mut ui, "Ромашка");
+
+        let second = key_now(&ui).expect("перевыпуск отдаёт строку сразу");
+        assert_ne!(first, second, "перевыпуск обязан дать ДРУГУЮ строку — иначе он ничего не отозвал");
+        let keys = crate::agentkey::shared(ui.kit.state()).expect("ключи этого каталога открыты");
+        assert_eq!(keys.card_of(&first).expect("замок свободен"), None, "прежний ключ умирает в тот же миг");
+        assert_eq!(keys.card_of(&second).expect("замок свободен"), Some(card.id()), "а новый узнаётся");
+
+        // Журнал говорит, что ключ новый и где он, и НЕ говорит самого ключа: журнал видно через плечо и он уезжает в отчёты
+        // поддержки (спека, часть 5).
+        let said = &ui.log.last().expect("молча кнопка не кончается").line;
+        assert_eq!(said.kind, Kind::Ok);
+        assert!(!said.text.contains(&second), "строки ключа в журнале быть не может: {}", said.text);
+        assert!(said.text.contains("Ромашка"), "строка называет карточку, у которой ключ сменился: {}", said.text);
+    }
+
+    /// **Слова на экране — слова словаря** (закон окна, «Словарь: одно
+    /// понятие — одно слово»).
+    ///
+    /// Два предмета в нём новые — «адрес для агента» и «ключ для агента», — и
+    /// слова «токен» в продукте нет ни одного (решение владельца 9.12).
+    ///
+    /// Сторожится здесь и то, что отказ дороги зовёт поле ТЕМИ ЖЕ словами:
+    /// `http::NO_KEY` велит человеку скопировать строку «Ключ для агента» из
+    /// карточки, и разойдись две записи — совет послал бы к полю, которого в
+    /// карточке нет.
+    #[test]
+    fn the_words_on_screen_are_the_dictionary_ones() {
+        assert_eq!(AGENT_ADDRESS, "Адрес для агента");
+        assert_eq!(AGENT_KEY, "Ключ для агента");
+        assert_eq!(REISSUE_KEY, "Выдать новый ключ");
+        assert!(crate::http::NO_KEY.contains(AGENT_KEY), "отказ дороги зовёт поле иначе, чем карточка: {}", crate::http::NO_KEY);
+        // Цена перевыпуска названа ДО щелчка и названа предметом: что умрёт — прежний ключ.
+        assert!(REISSUE_KEY_PRICE.contains("Прежний ключ"), "подсказка обязана назвать, что умрёт: {REISSUE_KEY_PRICE}");
+        for word in [AGENT_ADDRESS, AGENT_KEY, REISSUE_KEY, REISSUE_KEY_PRICE, crate::http::NO_KEY] {
+            assert!(!word.to_lowercase().contains("токен"), "слова «токен» в продукте нет: {word}");
+        }
     }
 
     /// Право зачисленной стороны в карточке ДЕЙСТВУЮЩЕЕ, а не замороженное в

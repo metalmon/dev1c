@@ -136,13 +136,14 @@ struct Invitation {
 /// Что остаётся на диске от ОДОБРЕННОГО клиента: отпечаток, его карточка,
 /// самоназвание и миг одобрения.
 ///
-/// Строки здесь нет и быть не может — и это не то же «нет», что у `Row`
+/// Строки здесь нет и быть не может — и это не то же «нет», что у `Invitation`
 /// (спека, 2.3). Приглашение лежит запечатанным, пока его не предъявили;
 /// одобренный клиент хранит свою строку сам, нам она не нужна больше ни для
 /// чего: предъявленное узнаётся отпечатком.
 ///
-/// **Срока у этой записи нет.** Срок — свойство приглашения (`Row::issued` и
-/// `alive`); одобренный клиент стоит в списке разрешённых, как зачисленная
+/// **Срока у этой записи нет.** Срок — свойство приглашения
+/// (`Invitation::issued` и `alive`); одобренный клиент стоит в списке
+/// разрешённых, как зачисленная
 /// сторона канала, и уходит только по «Отозвать разрешение» (`revoke`).
 ///
 /// `says_name` — ЧУЖИЕ слова: клиент говорит их о себе сам
@@ -161,6 +162,57 @@ struct ClientRow {
 impl ClientRow {
     fn client(&self) -> Client {
         Client { print: self.fingerprint.clone(), card: self.card.clone(), says_name: self.says_name.clone(), since: self.since }
+    }
+}
+
+/// Невостребованное приглашение, как его видит ОКНО: строка для поля и миг, до
+/// которого она жива.
+///
+/// **Срок едет вместе со строкой нарочно** (главная находка ревью задачи 1).
+/// Снимок окна (`gui::Ui::agent_key`) держит ответ этого спроса такт и дольше,
+/// а отвечать на вопрос «жива ли ещё показанная строка» обязан ОДИН — диск.
+/// Прежде снимок срока не носил вовсе, и такт, увидев в нём ответ про текущую
+/// карточку, к диску не шёл больше никогда: окно, открытое дольше суток,
+/// показывало строку со значком копирования, которой слушатель уже отказывал.
+/// Человек копировал из поля мёртвое.
+///
+/// **Своего правила «сколько живёт приглашение» у окна поэтому нет.** `until`
+/// привезён с диска (`until_secs`, там же, где срок решается для стука), а
+/// окно только сравнивает с ним — одним сравнением на показ и такт (`alive`
+/// ниже).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// Строка приглашения — её человек копирует в агентский клиент.
+    pub key: String,
+    /// До какой unix-секунды она жива. Считает это число ОДНО место
+    /// (`until_secs`), и закрыто оно затем, чтобы снаружи его нельзя было ни
+    /// назначить своё, ни сравнить по-своему: сравнение одно — `alive`.
+    until: u64,
+}
+
+impl Pending {
+    /// Жива ли показанная строка — ЕДИНСТВЕННОЕ сравнение со сроком вне этого
+    /// файла.
+    ///
+    /// Спрашивают его двое, и каждый про своё: показ
+    /// (`gui::panel::local_access`) — что стоит в поле, такт окна
+    /// (`gui::save::refresh_agent_key_on_tick`) — пора ли переспросить диск.
+    /// Мера у них одна, и число в ней одно; разойдись они — поле показывало бы
+    /// строку, которой слушатель отказывает.
+    pub fn alive(&self, now: SystemTime) -> bool {
+        self.until >= secs_of(now)
+    }
+
+    /// Приглашение с ВЫШЕДШИМ сроком — только для прогона.
+    ///
+    /// Окну такое кладёт сама жизнь: окно открыто дольше суток, а строка в
+    /// снимке с утра. Собрать его в тесте иначе нечем — срок приезжает с диска
+    /// и своего назначить снаружи нельзя, в том и смысл (`until`). Прогон
+    /// такта без него проверял бы только живое, то есть ровно не ту ветвь,
+    /// ради которой срок здесь и завёлся.
+    #[cfg(test)]
+    pub fn expired(key: &str) -> Pending {
+        Pending { key: key.to_string(), until: 0 }
     }
 }
 
@@ -311,13 +363,24 @@ impl Keys {
     /// у СПРОСА о сроке (`alive`, `pending`, `knocking`): сдвигать в тесте надо
     /// «сейчас» того, кто спрашивает, а не миг выдачи. Два источника времени
     /// на одну отметку были бы двумя мерами на вопрос «который час».
-    pub fn issue(&self, card: &CardId) -> Result<String, String> {
-        let issued = now_secs();
+    ///
+    /// **Правило это одно на все отметки выдачи** (находка 2 ревью задачи 1):
+    /// ставит её `fresh_invitation`, своими часами, и рождение первого
+    /// приглашения (`pending`) идёт той же дорогой. Прежде отметку ставили
+    /// двое — здесь по часам машины, а в рождении по ПАРАМЕТРУ спрашивающего, —
+    /// и эта докстрока отрицала то, что делалось строкой ниже: первый же
+    /// зовущий со сдвинутым временем записал бы на диск выдуманный миг выдачи.
+    /// **Отдаёт `Pending`, а не строку** (главная находка ревью задачи 1):
+    /// кнопка кладёт выданное в снимок окна САМА (`gui::panel::new_agent_key`,
+    /// довод там: перечитывание берёт замок, который может быть занят), а
+    /// снимок обязан нести срок вместе со строкой. Выведи окно срок само — у
+    /// вопроса «жив ли ключ» стало бы два ответчика.
+    pub fn issue(&self, card: &CardId) -> Result<Pending, String> {
         self.mutate(|data| {
-            let (row, key) = self.fresh_invitation(card, issued)?;
+            let (row, shown) = self.fresh_invitation(card)?;
             data.invitations.retain(|r| &r.card != card);
             data.invitations.push(row);
-            Ok(key)
+            Ok(shown)
         })?
     }
 
@@ -325,56 +388,93 @@ impl Keys {
     ///
     /// Пишет не само — запись за `mutate`, под одним замком с решением, нужна
     /// ли она вовсе (`issue` и `pending`).
-    fn fresh_invitation(&self, card: &CardId, issued: u64) -> Result<(Invitation, String), String> {
+    ///
+    /// **Отметку выдачи ставит ЗДЕСЬ и только здесь** — своими часами
+    /// (`now_secs`), сколько бы мест приглашение ни рождало: и кнопка
+    /// (`issue`), и саморождение (`pending`) приходят сюда. Параметром её не
+    /// принимаем нарочно: у спрашивающих время своё, параметрами они сдвигают
+    /// СПРОС о сроке, а два источника на одну отметку были бы двумя мерами на
+    /// вопрос «который час» (находка 2 ревью задачи 1).
+    fn fresh_invitation(&self, card: &CardId) -> Result<(Invitation, Pending), String> {
         use aes_gcm::aead::Generate;
         use zeroize::Zeroize;
         let mut bytes: [u8; 32] = Generate::try_generate().map_err(|e| format!("не удалось получить случайный ключ для агента: {e}"))?;
         let key = crate::ticket::b64::encode(&bytes);
         bytes.zeroize();
         let sealed = self.store.seal(SEALED, &key).map_err(|e| format!("ключ для агента не запечатался: {e}"))?;
-        Ok((Invitation { card: card.clone(), fingerprint: fingerprint(&key), issued, sealed, child_started: None }, key))
+        let row = Invitation { card: card.clone(), fingerprint: fingerprint(&key), issued: now_secs(), sealed, child_started: None };
+        let shown = Pending { key, until: until_secs(&row) };
+        Ok((row, shown))
     }
 
-    /// Невостребованное приглашение карточки — строкой для поля «Ключ для
-    /// агента», — и рождение первого, если у карточки не было ещё ничего.
+    /// Невостребованное приглашение карточки — для поля «Ключ для агента», — и
+    /// рождение нового, если живой дороги у карточки нет.
+    ///
+    /// Отдаёт `Pending`: строку ВМЕСТЕ с мигом, до которого она жива, — иначе
+    /// снимок окна отвечал бы на «жив ли ключ» вторым ответчиком (довод целиком
+    /// у `Pending`).
     ///
     /// **Один вход на вопрос «какую строку показать»**, а не «спросить, есть
     /// ли, и выдать, если нет» на каждой поверхности: два таких места однажды
     /// разошлись бы, и карточка рождала бы второй ключ там, где кнопка выдала
     /// первый (главный разряд дефектов этого дерева).
     ///
-    /// Четыре ответа, и все четыре верные:
+    /// Три ответа, и все три верные:
     ///
     /// - живое приглашение — распечатываем и показываем; **перезапуск
     ///   программы его не теряет** (спека, 2.3), и это главное, что шестая
     ///   редакция принесла взамен прежнего «после перезапуска поле пусто»;
-    /// - новорождённое — у карточки нет ни приглашения, ни одобренного
-    ///   клиента, то есть дороги у неё нет вовсе; первый ключ появляется САМ,
-    ///   без действия человека (спека, 2.1: «человеку не надо просить то, без
-    ///   чего дорога не работает»);
-    /// - `None` потому, что показывать нечего: приглашение протухло либо его
-    ///   уже предъявили и одобрили. **Одобренные клиенты в поле не показываются
-    ///   вовсе** — они в списке «Кому разрешено» (задача 4), и второго ключа им
-    ///   на замену здесь не рождается: иначе живой прогон видел бы в поле
-    ///   строку, которой никто не просил, а поле обязано быть пустым (спека,
-    ///   часть 5);
-    /// - отказ словами — наша беда: занятый замок, нечитаемый файл, сломанное
+    /// - новорождённое — живого приглашения у карточки нет и одобренного
+    ///   клиента тоже, то есть дороги у неё нет вовсе; ключ появляется САМ, без
+    ///   действия человека (спека, 2.1: «человеку не надо просить то, без чего
+    ///   дорога не работает»);
+    /// - `None` потому, что показывать нечего: все выданные строки предъявлены
+    ///   и одобрены. **Одобренные клиенты в поле не показываются вовсе** — они
+    ///   в списке «Кому разрешено» (задача 4), и второго ключа им на замену
+    ///   здесь не рождается: иначе живой прогон видел бы в поле строку,
+    ///   которой никто не просил, а поле обязано быть пустым (спека, часть 5);
+    /// - и отказ словами — наша беда: занятый замок, нечитаемый файл, сломанное
     ///   хранилище секретов.
+    ///
+    /// **Протухшее приглашение уходит с диска ЗДЕСЬ** (находка 3 ревью задачи
+    /// 1). Прежде его не убирал никто: ни этот спрос, ни стук, ни одобрение, —
+    /// и запечатанный секрет лежал дальше, хотя спека (2.3) обещает «секрет
+    /// лежит ровно пока он приглашение». Место ему именно здесь: замок уже
+    /// взят, а решение «жив ли» всё равно принимается в этой строке.
+    ///
+    /// **И на его место рождается новое — то же саморождение, что у первого.**
+    /// Решено это нарочно (та же находка: прежде протухшая запись саморождение
+    /// просто БЛОКИРОВАЛА, и карточка молча теряла дорогу — `known` отдавал
+    /// `false`, поле пустело, а объяснения человеку не бывает: пояснений у
+    /// группы «Код» закон окна не знает). Довод:
+    ///
+    /// - условие саморождения от этого становится ОДНИМ — «живой дороги у
+    ///   карточки нет», — а не двумя разными для «ключа не выдавали» и
+    ///   «выданный протух»;
+    /// - срок приглашения от этого не исчезает: сутки — срок СТРОКИ, и всякая
+    ///   выданная строка умирает через сутки, как и обещано (`alive`,
+    ///   `knocking` ей отказывает). Новая — другая строка, и утёкшая старая ею
+    ///   не оживает;
+    /// - человеку это и обещано спекой (2.1 и часть 5): у обслуживаемой
+    ///   карточки в поле всегда есть что показать, кроме одного случая —
+    ///   все ключи уже предъявлены, и клиенты стоят в списке рядом.
     ///
     /// **Рождение спрашивает ДИСК под тем же замком, под которым пишет**:
     /// карточка, которой ключ выдал другой процесс, не должна получить второй.
-    pub fn pending(&self, card: &CardId, now: SystemTime) -> Result<Option<String>, String> {
+    pub fn pending(&self, card: &CardId, now: SystemTime) -> Result<Option<Pending>, String> {
         let secs = secs_of(now);
         self.mutate(|data| {
-            if let Some(invitation) = data.invitations.iter().find(|r| &r.card == card) {
-                return if alive(invitation, secs) { self.unseal(invitation) } else { Ok(None) };
+            if let Some(invitation) = data.invitations.iter().find(|r| &r.card == card && alive(r, secs)) {
+                let until = until_secs(invitation);
+                return Ok(self.unseal(invitation)?.map(|key| Pending { key, until }));
             }
+            data.invitations.retain(|r| &r.card != card);
             if data.clients.iter().any(|r| &r.card == card) {
                 return Ok(None);
             }
-            let (row, key) = self.fresh_invitation(card, secs)?;
+            let (row, shown) = self.fresh_invitation(card)?;
             data.invitations.push(row);
-            Ok(Some(key))
+            Ok(Some(shown))
         })?
     }
 
@@ -481,6 +581,15 @@ impl Keys {
     /// **Звать её обязана задача 3** — ответ «Разрешить» на экране вопроса
     /// (`http::verdict`, случай `Knocking`); сегодня вызывающего у неё нет
     /// нарочно, временного ради «чтобы не висело» не заводим.
+    ///
+    /// **И она же обязана погасить снимок окна** (`gui::Ui::agent_key` у этой
+    /// карточки), как это делает сама за себя выдача (`gui::panel::new_agent_key`,
+    /// довод там): строка уходит с диска в тот же миг, а снимок держит ответ,
+    /// пока ему не вышел срок, — то есть поле показывало бы удостоверение
+    /// одобренного клиента ещё сутки, ровно то, что спека (часть 5) запрещает.
+    /// Зовётся одобрение из главного потока окна (`gui::save::answer_request`
+    /// → `enroll::Taken::apply`), так что править снимок ему есть чем. Шаг этот
+    /// записан задаче 3 в плане; здесь его исполнить нечем — вызывающего нет.
     pub fn approve(&self, presented: &str, says_name: &str, now: SystemTime) -> Result<(), String> {
         let want = fingerprint(presented.trim());
         let since = secs_of(now);
@@ -623,7 +732,18 @@ impl Keys {
 /// отнимать у человека выданную минуту назад строку из-за поправки часов не за
 /// что, а подделать `issued` снаружи нечем (файл наш).
 fn alive(invitation: &Invitation, now: u64) -> bool {
-    invitation.issued.saturating_add(crate::ticket::LIFETIME.as_secs()) >= now
+    until_secs(invitation) >= now
+}
+
+/// До какой unix-секунды живо приглашение — ЕДИНСТВЕННОЕ место, где срок
+/// СЧИТАЕТСЯ (сравнивает с ним `alive` выше, и он же уезжает в окно
+/// `Pending::until`).
+///
+/// Отдельно от `alive` затем, что окно держит ответ снимком и сравнивает
+/// позже: число обязано быть тем же, а не выведенным там заново из своего
+/// представления о сутках (главная находка ревью задачи 1).
+fn until_secs(invitation: &Invitation) -> u64 {
+    invitation.issued.saturating_add(crate::ticket::LIFETIME.as_secs())
 }
 
 fn now_secs() -> u64 {
@@ -790,6 +910,15 @@ mod tests {
         d
     }
 
+    /// Что показало бы ПОЛЕ: строка приглашения, пока она жива в этот миг.
+    ///
+    /// Дорога та же, какой её берёт окно (`gui::panel::local_access`): спрос у
+    /// диска, а показ — за `Pending::alive`. Своего сравнения со сроком у
+    /// тестов отсюда нет нарочно: мера одна на показ, такт и прогон.
+    fn shown(keys: &Keys, card: &CardId, now: SystemTime) -> Option<String> {
+        keys.pending(card, now).unwrap().filter(|p| p.alive(now)).map(|p| p.key)
+    }
+
     /// **Срок — у приглашения, а не у разрешения** (спека, 2.1): невостребованный
     /// ключ живёт сутки (`ticket::LIFETIME`, то же число, что у кода
     /// подключения) и протухает сам, а одобренного клиента срок не касается —
@@ -809,7 +938,7 @@ mod tests {
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
 
-        let invitation = keys.issue(&card).unwrap();
+        let invitation = keys.issue(&card).unwrap().key;
         assert_eq!(
             keys.knocking(&invitation, now).unwrap(),
             Knock::Invited(card.clone()),
@@ -821,7 +950,7 @@ mod tests {
             "через сутки оно протухло, и слова у него те же, что у чужой строки"
         );
 
-        let second = keys.issue(&card).unwrap();
+        let second = keys.issue(&card).unwrap().key;
         keys.approve(&second, "Клиент владельца", now).unwrap();
         assert_eq!(
             keys.knocking(&second, tomorrow).unwrap(),
@@ -855,11 +984,11 @@ mod tests {
         let card: CardId = "b1".into();
         let now = SystemTime::now();
 
-        let working = keys.issue(&card).unwrap();
+        let working = keys.issue(&card).unwrap().key;
         keys.approve(&working, "Первый", now).unwrap();
 
-        let leaked = keys.issue(&card).unwrap();
-        let fresh = keys.issue(&card).unwrap();
+        let leaked = keys.issue(&card).unwrap().key;
+        let fresh = keys.issue(&card).unwrap().key;
         assert_ne!(leaked, fresh, "новое приглашение — другая строка");
         assert_eq!(keys.knocking(&leaked, now).unwrap(), Knock::Unknown, "прежнее приглашение умирает в тот же миг, а не доживает сутки");
         assert_eq!(keys.knocking(&fresh, now).unwrap(), Knock::Invited(card.clone()), "а новое стучится");
@@ -879,8 +1008,8 @@ mod tests {
         let (one, two): (CardId, CardId) = ("b1".into(), "b2".into());
         let now = SystemTime::now();
 
-        let first = keys.issue(&one).unwrap();
-        let second = keys.issue(&two).unwrap();
+        let first = keys.issue(&one).unwrap().key;
+        let second = keys.issue(&two).unwrap().key;
         assert_eq!(keys.knocking(&first, now).unwrap(), Knock::Invited(one.clone()));
         assert_eq!(keys.knocking(&second, now).unwrap(), Knock::Invited(two.clone()));
 
@@ -902,8 +1031,8 @@ mod tests {
         let d = tmp();
         let keys = Keys::open(&d).unwrap();
         let (one, two): (CardId, CardId) = ("b1".into(), "b2".into());
-        let first = keys.issue(&one).unwrap();
-        let second = keys.issue(&two).unwrap();
+        let first = keys.issue(&one).unwrap().key;
+        let second = keys.issue(&two).unwrap().key;
         keys.child_started(&one).unwrap();
 
         let text = std::fs::read_to_string(d.join(FILE)).unwrap();
@@ -928,7 +1057,7 @@ mod tests {
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let key = keys.issue(&card).unwrap();
+        let key = keys.issue(&card).unwrap().key;
 
         let sealed = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(sealed.contains(crate::secrets::PREFIX), "пока это приглашение — шифртекст на диске есть");
@@ -938,7 +1067,7 @@ mod tests {
         let after = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(!after.contains(crate::secrets::PREFIX), "а у удостоверения строки нет вовсе, даже запечатанной:\n{after}");
         assert!(after.contains(&fingerprint(&key)), "отпечаток остался — им клиент и узнаётся");
-        assert_eq!(keys.pending(&card, now).unwrap(), None, "и поле карточки одобренного клиента не показывает");
+        assert_eq!(shown(&keys, &card, now), None, "и поле карточки одобренного клиента не показывает");
 
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -955,15 +1084,11 @@ mod tests {
         let d = tmp();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let key = Keys::open(&d).unwrap().issue(&card).unwrap();
+        let key = Keys::open(&d).unwrap().issue(&card).unwrap().key;
 
         // Перезапуск: та же папка, другой объект.
         let again = Keys::open(&d).unwrap();
-        assert_eq!(
-            again.pending(&card, now).unwrap(),
-            Some(key.clone()),
-            "строку приглашения обязано быть чем показать и после перезапуска"
-        );
+        assert_eq!(shown(&again, &card, now), Some(key.clone()), "строку приглашения обязано быть чем показать и после перезапуска");
         assert_eq!(again.knocking(&key, now).unwrap(), Knock::Invited(card.clone()), "и стучаться ею тоже");
         assert!(again.known(&card, now).unwrap(), "дорога у карточки есть");
 
@@ -984,30 +1109,57 @@ mod tests {
         let now = SystemTime::now();
         assert!(!keys.known(&card, now).unwrap(), "у новой карточки дороги ещё нет");
 
-        let born = keys.pending(&card, now).unwrap().expect("первое приглашение рождается при первом спросе");
+        let born = shown(&keys, &card, now).expect("первое приглашение рождается при первом спросе");
         assert!(keys.known(&card, now).unwrap(), "и остаётся выданным");
         assert_eq!(keys.knocking(&born, now).unwrap(), Knock::Invited(card.clone()), "и стучаться им можно сразу же");
-        assert_eq!(keys.pending(&card, now).unwrap(), Some(born), "второй спрос рождает не второе приглашение, а то же");
+        assert_eq!(shown(&keys, &card, now), Some(born), "второй спрос рождает не второе приглашение, а то же");
 
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// **Протухшее приглашение второго само не рождает.** Поле пустеет, и
-    /// новую строку даёт только «Выдать новый ключ»: иначе приглашение
-    /// переставало бы иметь срок вовсе — окно рождало бы его заново на каждом
-    /// такте, и «живёт сутки» (спека, 2.1) стало бы «живёт всегда».
+    /// **Протухшее приглашение уходит с диска, и на его место рождается новое**
+    /// (находка 3 ревью задачи 1).
+    ///
+    /// Два обещания спеки разом: секрет лежит ровно пока он приглашение (2.3) —
+    /// значит шифртекст протухшего в файле не остаётся; и у обслуживаемой
+    /// карточки дорога есть всегда (2.1) — значит молча потерять её из-за
+    /// прошедших суток карточка не может.
+    ///
+    /// Старая строка при этом МЕРТВА: срок — свойство строки, и новая её не
+    /// оживляет.
+    ///
+    /// **И отметка выдачи у новорождённого — по часам машины, а не по
+    /// параметру спрашивающего** (находка 2 того же ревью): параметром
+    /// сдвигается СПРОС о сроке, а не миг выдачи. Проверяется прямо полем
+    /// `issued`: спрос пришёл «из завтра», а записана на диск нынешняя
+    /// секунда.
     #[test]
-    fn an_expired_invitation_is_not_reborn_by_itself() {
+    fn an_expired_invitation_leaves_the_disk_and_a_fresh_one_takes_its_place() {
         let d = tmp();
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
 
-        keys.issue(&card).unwrap();
-        assert_eq!(keys.pending(&card, tomorrow).unwrap(), None, "протухшее показывать нечем");
-        assert_eq!(keys.pending(&card, tomorrow).unwrap(), None, "и второй спрос не рождает ему замену");
-        assert!(!keys.known(&card, tomorrow).unwrap(), "дороги у карточки больше нет: по протухшему никто не войдёт");
+        let expired = keys.issue(&card).unwrap().key;
+        // Строка берётся у самого спроса, а не через `shown`: спрос пришёл «из
+        // завтра», и показ по тем же завтрашним часам новорождённое скрыл бы —
+        // отметка-то у него нынешняя. В продукте этих часов двое не бывает:
+        // и показ, и такт зовут спрос с `SystemTime::now()`, то есть ровно с
+        // теми часами, которыми ставится отметка (`fresh_invitation`).
+        let born = keys.pending(&card, tomorrow).unwrap().expect("протухшему приглашению рождается замена").key;
+        assert_ne!(born, expired, "замена — другая строка: протухшая мертва, и оживлять её нечем");
+        assert_eq!(keys.knocking(&expired, now).unwrap(), Knock::Unknown, "и стучаться ею больше нельзя даже нынешними часами");
+        assert_eq!(keys.knocking(&born, now).unwrap(), Knock::Invited(card.clone()), "а новой можно сразу");
+        assert!(keys.known(&card, now).unwrap(), "дорога у карточки снова есть");
+
+        let data = keys.read().unwrap();
+        assert_eq!(data.invitations.len(), 1, "и запись в файле одна — протухшая ушла, а не легла рядом: {data:?}");
+        assert!(
+            data.invitations[0].issued.abs_diff(secs_of(now)) < 60,
+            "отметка выдачи ставится своими часами, а не параметром спроса: {:?}",
+            data.invitations[0]
+        );
 
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1029,7 +1181,7 @@ mod tests {
         let path = d.join(FILE);
         let now = SystemTime::now();
         // Приглашение на диске есть — ровно как после перезапуска программы.
-        let key = Keys::open(&d).unwrap().issue(&card).unwrap();
+        let key = Keys::open(&d).unwrap().issue(&card).unwrap().key;
         let again = Keys::open(&d).unwrap();
 
         let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -1037,7 +1189,7 @@ mod tests {
         f.set_times(std::fs::FileTimes::new().set_modified(past)).unwrap();
         drop(f);
 
-        assert_eq!(again.pending(&card, now).unwrap(), Some(key), "показывать есть что — и менять в файле нечего");
+        assert_eq!(shown(&again, &card, now), Some(key), "показывать есть что — и менять в файле нечего");
         let touched = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(touched, past, "файл переписан там, где менять в нём было нечего");
 
@@ -1065,12 +1217,8 @@ mod tests {
         let ours = Keys::open(&d).unwrap();
         let now = SystemTime::now();
 
-        let written = theirs.issue(&card).unwrap();
-        assert_eq!(
-            ours.pending(&card, now).unwrap(),
-            Some(written.clone()),
-            "второй экземпляр показывает то же приглашение, а не рождает своё"
-        );
+        let written = theirs.issue(&card).unwrap().key;
+        assert_eq!(shown(&ours, &card, now), Some(written.clone()), "второй экземпляр показывает то же приглашение, а не рождает своё");
         assert_eq!(ours.knocking(&written, now).unwrap(), Knock::Invited(card.clone()), "и оно осталось рабочим");
 
         let _ = std::fs::remove_dir_all(&d);
@@ -1091,12 +1239,12 @@ mod tests {
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "vanished".into();
         let now = SystemTime::now();
-        let first = keys.issue(&card).unwrap();
-        assert_eq!(keys.pending(&card, now).unwrap(), Some(first.clone()), "пока файл на месте — строка живая");
+        let first = keys.issue(&card).unwrap().key;
+        assert_eq!(shown(&keys, &card, now), Some(first.clone()), "пока файл на месте — строка живая");
 
         std::fs::remove_file(d.join(FILE)).unwrap();
 
-        let after = keys.pending(&card, now).unwrap().expect("записи на диске нет — приглашение рождается заново");
+        let after = shown(&keys, &card, now).expect("записи на диске нет — приглашение рождается заново");
         assert_ne!(after, first, "прежняя строка мертва и показываться больше не должна");
         assert_eq!(keys.knocking(&first, now).unwrap(), Knock::Unknown, "и слушатель её не узнаёт — он читает тот же диск");
         assert_eq!(keys.knocking(&after, now).unwrap(), Knock::Invited(card), "а новая работает сразу");
@@ -1117,7 +1265,7 @@ mod tests {
 
         let mut theirs = Vec::new();
         for name in ["Первый", "Второй", "Третий"] {
-            let key = keys.issue(&card).unwrap();
+            let key = keys.issue(&card).unwrap().key;
             keys.approve(&key, name, now).unwrap();
             theirs.push((key, name));
         }
@@ -1149,7 +1297,7 @@ mod tests {
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
-        let key = keys.issue(&card).unwrap();
+        let key = keys.issue(&card).unwrap().key;
 
         assert_eq!(keys.approve(&key, "Клиент", tomorrow), Err(NOT_INVITED.to_string()), "протухшее приглашение одобрить нельзя");
         assert_eq!(keys.approve("чужая-строка", "Клиент", now), Err(NOT_INVITED.to_string()), "и чужую строку тоже");
@@ -1173,9 +1321,9 @@ mod tests {
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "gone".into();
         let now = SystemTime::now();
-        let client = keys.issue(&card).unwrap();
+        let client = keys.issue(&card).unwrap().key;
         keys.approve(&client, "Клиент", now).unwrap();
-        let invitation = keys.issue(&card).unwrap();
+        let invitation = keys.issue(&card).unwrap().key;
 
         keys.forget(&card).unwrap();
         assert!(!keys.known(&card, now).unwrap(), "дороги у удалённой карточки не осталось");
@@ -1186,17 +1334,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// **Срок едет из файла ВМЕСТЕ со строкой** (главная находка ревью задачи
+    /// 1): своего правила «сколько живёт приглашение» у окна нет, оно только
+    /// спрашивает `Pending::alive` — и спрашивает тот же миг, по которому
+    /// отказывает слушатель.
+    ///
+    /// Разойдись эти двое, человек копировал бы из поля строку, которой дорога
+    /// уже отказывает; ровно это и случалось, пока снимок окна срока не носил.
+    #[test]
+    fn the_shown_invitation_carries_its_own_deadline() {
+        let d = tmp();
+        let keys = Keys::open(&d).unwrap();
+        let card: CardId = "b1".into();
+        let now = SystemTime::now();
+        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+
+        keys.issue(&card).unwrap();
+        let in_the_field = keys.pending(&card, now).unwrap().expect("живое приглашение показывается");
+        assert!(in_the_field.alive(now), "сейчас показанная строка жива");
+        assert!(!in_the_field.alive(tomorrow), "а через сутки мертва — и поле её больше не покажет");
+        assert_eq!(
+            keys.knocking(&in_the_field.key, tomorrow).unwrap(),
+            Knock::Unknown,
+            "ровно в тот же миг её перестаёт узнавать и слушатель: мера одна"
+        );
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Чужая строка — ничья, и пустая тоже. Слова отказа одни на оба случая
     /// (спека, 2.4): отказ не должен становиться способом перебирать чужие
     /// строки.
+    ///
+    /// **Живое приглашение рядом ПРЕДЪЯВЛЯЕТСЯ** (мелочь ревью задачи 1):
+    /// прежде выданный ключ тут лежал не спрошенным, и тест зеленел бы и на
+    /// пустом хранилище — то есть «ничья» мог означать «тут вообще ничего нет».
+    /// Теперь он означает ровно то, что сказано: своё узнаётся, чужое нет.
     #[test]
     fn a_stranger_string_knocks_as_nobody() {
         let d = tmp();
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        keys.issue(&card).unwrap();
+        let mine = keys.issue(&card).unwrap().key;
 
+        assert_eq!(keys.knocking(&mine, now).unwrap(), Knock::Invited(card), "своё приглашение узнаётся — хранилище не пустое");
         assert_eq!(keys.knocking("", now).unwrap(), Knock::Unknown, "пустая строка — ничья");
         assert_eq!(keys.knocking("не-ключ-вовсе", now).unwrap(), Knock::Unknown, "чужая строка — ничья");
 
@@ -1215,7 +1397,7 @@ mod tests {
         let d = tmp();
         let keys = Keys::open(&d).unwrap();
         let card: CardId = "b1".into();
-        let key = keys.issue(&card).unwrap();
+        let key = keys.issue(&card).unwrap().key;
 
         let (took, held) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();

@@ -590,7 +590,11 @@ pub fn live_code(ui: &Ui, card: &str, now: SystemTime) -> Option<String> {
 /// **Докстрока эта однажды солгала, и ровно так это выглядит** (главная находка ревью задачи 4): она утверждала «оба синхронные и
 /// дешёвые», когда рядом уже стоял пятый вопрос, бравший межпроцессный замок файла ключей и вправе писавший его — три-четыре раза за
 /// кадр. Снимок завёлся затем, чтобы утверждение стало правдой, а не затем, чтобы его переписать.
-pub fn agents_now(ui: &Ui, c: &Connection) -> Agents {
+/// `now` — для срока показанного ключа, и ничего больше (`local_access`, там
+/// довод): диском этот вопрос уже отвечен, а здесь остаётся сравнение с
+/// привезённым мигом. Тем же приёмом и по тому же доводу берёт время живой код
+/// карточки (`live_code`).
+pub fn agents_now(ui: &Ui, c: &Connection, now: SystemTime) -> Agents {
     let door = ui.peer.as_ref().and_then(crate::peer::Peer::door);
     Agents {
         // Строку кода собирает САМА дверь (`guest::Door::agent_code`) — каноническим тикетом iroh, потому что читает его чужой
@@ -612,7 +616,7 @@ pub fn agents_now(ui: &Ui, c: &Connection) -> Agents {
         // улаженного номера подбора (`Cfg::ports().agent`): тот отвечает на другой вопрос — «какой номер мы попробуем занять», —
         // и между подбором и `bind` номер может достаться соседу. Показать адрес, которого никто не слушает, — прямая анти-цель
         // спеки, и ревью задачи 3 брало нас за это дважды.
-        local: local_access(ui, c, ui.session.as_ref().and_then(crate::session::Session::agent_port)),
+        local: local_access(ui, c, ui.session.as_ref().and_then(crate::session::Session::agent_port), now),
     }
 }
 
@@ -628,10 +632,14 @@ pub struct LocalAccess {
     /// которая по нему отвечает (`http::address`), — второй сборки в продукте
     /// нет.
     pub address: String,
-    /// Ключ карточки. `None` — показать нечего: отпечаток на диске есть, а
-    /// строку выдал прежний запуск программы, и восстановить её нечем (спека,
-    /// 2.3). Поле тогда пусто, и это не беда — рядом стоит «Выдать новый
-    /// ключ».
+    /// Ключ карточки. `None` — показать нечего: все выданные приглашения
+    /// предъявлены и одобрены, и одобренные клиенты стоят в списке «Кому
+    /// разрешено», а не в поле — строки от них у нас нет вовсе (спека, 2.3).
+    /// Поле тогда пусто, и это не беда — рядом стоит «Выдать новый ключ».
+    ///
+    /// Прежде здесь было сказано «строку выдал прежний запуск программы, и
+    /// восстановить её нечем»: это отменило запечатывание приглашения (спека,
+    /// 2.3 шестой редакции) — перезапуск строку больше не теряет.
     pub key: Option<String>,
 }
 
@@ -662,10 +670,16 @@ pub struct LocalAccess {
 ///
 /// Пустой ключ при живом адресе — случай законный: все выданные приглашения
 /// уже предъявлены и одобрены (одобренные клиенты стоят в списке, а не в поле —
-/// спека, 2.3), либо невостребованное протухло. Поле тогда пусто, и пустое
-/// говорит о себе само (закон окна 5); рядом стоит «Выдать новый ключ», и
-/// нажимают его столько раз, сколько заводят клиентов.
-pub fn local_access(ui: &Ui, c: &Connection, listening: Option<u16>) -> Option<LocalAccess> {
+/// спека, 2.3). Поле тогда пусто, и пустое говорит о себе само (закон окна 5);
+/// рядом стоит «Выдать новый ключ», и нажимают его столько раз, сколько заводят
+/// клиентов.
+///
+/// **`now` — чтобы не показать строку, которой вышел срок** (главная находка
+/// ревью задачи 1). Срок приезжает в снимок вместе со строкой
+/// (`agentkey::Pending`), и спрашивается он ЕГО мерой (`Pending::alive`):
+/// своего правила «сколько живёт приглашение» в окне нет. Тем же приёмом и по
+/// тому же доводу берёт время сосед — живой код карточки (`live_code`).
+pub fn local_access(ui: &Ui, c: &Connection, listening: Option<u16>, now: SystemTime) -> Option<LocalAccess> {
     if !agent_belongs_to(ui, &c.name) {
         return None;
     }
@@ -677,7 +691,9 @@ pub fn local_access(ui: &Ui, c: &Connection, listening: Option<u16>) -> Option<L
     // нечего» выглядят одинаково — пустым полем, — а различать их нужно не
     // ему, а такту (`save::refresh_agent_key_on_tick`).
     let key = match &ui.agent_key {
-        Some((card, key)) if *card == id => key.clone(),
+        // Срок — у самой показанной строки, и мёртвую поле не держит: значок
+        // копирования рядом с ней означал бы, что её можно унести в клиент.
+        Some((card, shown)) if *card == id => shown.as_ref().filter(|p| p.alive(now)).map(|p| p.key.clone()),
         _ => None,
     };
     Some(LocalAccess { address: crate::http::address(port), key })
@@ -687,7 +703,7 @@ pub fn local_access(ui: &Ui, c: &Connection, listening: Option<u16>) -> Option<L
 /// и наполнение самого поля (`Panel::sync_issued`) спрашивают здесь, иначе подпись называла бы один вид, а в поле лежал бы другой.
 pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
     let code = live_code(ui, &c.name, now);
-    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui, c))?.code
+    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui, c, now))?.code
 }
 
 /// Главная кнопка «Связи»: ровно один предмет (решение владельца 3.11) —
@@ -2373,7 +2389,11 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
     //
     // Спрашивать диск о том, что сам только что записал, — вторая мера на
     // вопрос, ответ на который у нас уже есть.
-    let mut issued_now: Option<(crate::cfg::CardId, String)> = None;
+    //
+    // В снимок едет `agentkey::Pending` — строка ВМЕСТЕ со своим сроком
+    // (главная находка ревью задачи 1): вывести срок здесь самим значило бы
+    // завести в окне второе правило «сколько живёт приглашение».
+    let mut issued_now: Option<(crate::cfg::CardId, crate::agentkey::Pending)> = None;
     let line = match key_of(ui, card) {
         // Карточки с таким именем в настройках нет: человек правил файл руками под открытым окном либо карточку удалили. Выдумывать
         // ключ нельзя — по выдуманному слушатель пустил бы к чужой базе.
@@ -2381,8 +2401,8 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
             kind: Kind::Fail, text: format!("Карточки «{card}» в настройках больше нет — ключ выдавать некому.")
         },
         Some(id) => match crate::agentkey::shared(ui.kit.state()).and_then(|keys| keys.issue(&id)) {
-            Ok(key) => {
-                issued_now = Some((id, key));
+            Ok(shown) => {
+                issued_now = Some((id, shown));
                 // Слова про «прежний» — про невостребованную строку, что
                 // стояла в поле: одобренных клиентов кнопка не трогает (спека,
                 // 2.1). Сами слова правит задача 4 плана
@@ -2403,7 +2423,7 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
     gui::note_line(ui, line);
     match issued_now {
         // Удача: ответ известен точно, и диск о нём не спрашивают.
-        Some((id, key)) => ui.agent_key = Some((id, Some(key))),
+        Some((id, shown)) => ui.agent_key = Some((id, Some(shown))),
         // Отказ: что в карточке на самом деле — неизвестно, и это как раз
         // повод спросить заново.
         None => gui::reread_agent_key(ui),
@@ -3852,7 +3872,7 @@ impl Panel {
     fn sync_for_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (address, key) = {
             let ui = cx.global::<Ui>();
-            match agents_now(ui, &self.original).local {
+            match agents_now(ui, &self.original, SystemTime::now()).local {
                 Some(local) => (local.address, local.key.unwrap_or_default()),
                 None => (String::new(), String::new()),
             }
@@ -4224,11 +4244,14 @@ impl Panel {
             let ui = cx.global::<Ui>();
             // Только ЖИВОЙ код (`live_code`): мёртвую строку показывать и
             // предлагать передать на ту сторону нельзя (Important 1 ревью).
-            let code = live_code(ui, &card_name, SystemTime::now());
+            // Миг один на всё, что в этом кадре спрашивают о сроках: и код
+            // карточки, и ключ для агента.
+            let now = SystemTime::now();
+            let code = live_code(ui, &card_name, now);
             // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
             // `accepting_block` говорит про такой случай своими словами.
             let parties = ui.book.as_ref().map(|b| b.of(&c.id()));
-            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui, &c))
+            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui, &c, now))
         };
         let dialling = {
             let ui = cx.global::<Ui>();
@@ -5744,7 +5767,7 @@ mod tests {
     use common::check::Check;
     use common::Phase;
     use gpui_kit::px;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     /// Тело функции окна из собственного исходника — для сторожей УСТРОЙСТВА
     /// там, где поведения не проверить: головного стенда GPUI в дереве нет, и
@@ -7944,22 +7967,29 @@ mod tests {
         let other = ui.cfg.by_name("Лютик").expect("вторая карточка в списке").clone();
         // Ключ приезжает в окно той же дорогой, какой его туда кладёт живая программа, — снимком (`reread_agent_key`): на
         // отрисовке его не спрашивают вовсе, там диск под межпроцессным замком.
-        assert_eq!(local_access(&ui, &current, Some(PORT)).and_then(|l| l.key), None, "до снимка показывать нечего");
+        let now = SystemTime::now();
+        assert_eq!(local_access(&ui, &current, Some(PORT), now).and_then(|l| l.key), None, "до снимка показывать нечего");
         crate::gui::reread_agent_key(&mut ui);
 
-        let shown = local_access(&ui, &current, Some(PORT)).expect("у текущей карточки с базой здесь они работают");
+        let shown = local_access(&ui, &current, Some(PORT), now).expect("у текущей карточки с базой здесь они работают");
         assert_eq!(shown.address, crate::http::address(PORT), "адрес собирает та же дорога, которая по нему и отвечает");
         assert!(shown.address.contains(&PORT.to_string()), "и называет номер, который ЗАНЯЛ слушатель: {}", shown.address);
         assert!(shown.key.is_some_and(|k| !k.trim().is_empty()), "первый ключ рождается сам, без действия человека");
 
-        assert_eq!(local_access(&ui, &other, Some(PORT)), None, "нетекущую карточку машина не обслуживает: её вызовы получают отказ");
-        assert_eq!(local_access(&ui, &current, None), None, "слушателя нет — доступ к 1С выключен, и называть нечего");
+        assert_eq!(local_access(&ui, &other, Some(PORT), now), None, "нетекущую карточку машина не обслуживает: её вызовы получают отказ");
+        assert_eq!(local_access(&ui, &current, None, now), None, "слушателя нет — доступ к 1С выключен, и называть нечего");
         // И это НЕ только переданный рукой `None`: у окна без сеанса слушателя нет на самом деле, и проводка молчит сама.
         assert!(ui.session.is_none(), "у окна теста сеанса нет — значит и слушателя");
-        assert_eq!(agents_now(&ui, &current).local, None, "без слушателя адрес и ключ не появляются и через проводку");
+        assert_eq!(agents_now(&ui, &current, now).local, None, "без слушателя адрес и ключ не появляются и через проводку");
+
+        // **Строку, которой вышел срок, поле не показывает** (главная находка ревью задачи 1): снимок тот же, а миг спроса — за
+        // сутками, и значка копирования над мёртвой строкой человек не увидит.
+        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+        let stale = local_access(&ui, &current, Some(PORT), tomorrow).expect("адрес работает и завтра");
+        assert_eq!(stale.key, None, "протухшее приглашение в поле не стоит: слушатель ему уже отказывает");
 
         // Блок карточки ПЕРЕНОСИТ решение ответчика, а не решает заново.
-        let decided = local_access(&ui, &current, Some(PORT));
+        let decided = local_access(&ui, &current, Some(PORT), now);
         let agents = Agents { local: decided.clone(), ..Default::default() };
         let block = accepting_block(&ui.cfg, &current, None, Some(&[]), &agents).expect("у карточки с базой здесь блок есть");
         assert_eq!(block.local, decided, "блок несёт то, что решил ответчик, и своей меры «показывать ли» не заводит");
@@ -7967,7 +7997,7 @@ mod tests {
         // Поля и виджеты спрашивают ОДНУ карточку, и наполняет поля сама отрисовка. Живьём это не проверить — щелчки и кадры
         // окна прогону недоступны, — поэтому устройством: тем же приёмом стоят сторожа в `gui::parts` и `journal`.
         let sync = fn_body("fn sync_for_agent");
-        assert!(sync.contains("agents_now(ui, &self.original)"), "поле спрашивает ту же карточку, что и виджеты: {sync}");
+        assert!(sync.contains("agents_now(ui, &self.original,"), "поле спрашивает ту же карточку, что и виджеты: {sync}");
         assert!(!sync.contains("resolve_selected"), "второй ответчик «какая это карточка» вернулся в наполнение поля: {sync}");
         let render = fn_body("fn render(&mut self");
         assert!(render.contains("self.sync_for_agent("), "поля наполняет отрисовка — выброси её зов, и поля останутся пустыми");
@@ -7985,7 +8015,7 @@ mod tests {
             c.base_here = false;
             c.clone()
         };
-        assert_eq!(local_access(&ui, &there, Some(PORT)), None, "база на другом компьютере — ни адреса, ни ключа у такой карточки");
+        assert_eq!(local_access(&ui, &there, Some(PORT), now), None, "база на другом компьютере — ни адреса, ни ключа у такой карточки");
         // И снимок у такой карточки не держится вовсе: ключ есть только там, где дорога работает.
         crate::gui::reread_agent_key(&mut ui);
         assert_eq!(ui.agent_key, None, "у карточки с базой на том компьютере ключа не бывает");
@@ -8009,7 +8039,7 @@ mod tests {
         ui.cfg = cfg_with(&["Ромашка"]);
         ui.cfg.current_mut().mode = "local".into();
         let card = ui.cfg.current().clone();
-        let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT)).expect("дорога работает").key;
+        let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT), SystemTime::now()).expect("дорога работает").key;
         // Первый ключ рождается на той же дороге, которой окно держит снимок, — не на отрисовке (находка 2 ревью задачи 4).
         crate::gui::reread_agent_key(&mut ui);
         let first = key_now(&ui).expect("первый ключ рождается сам");
@@ -8044,15 +8074,16 @@ mod tests {
         // На живой машине оно падало — замки там правда спорят, — и тогда журнал говорил «выдан новый ключ», а поле оставалось
         // пустым, причём НАВСЕГДА: такт не трогает карточку, ответ про которую у него формально есть.
         let body = fn_body("fn new_agent_key");
-        assert!(body.contains("ui.agent_key = Some((id, Some(key)))"), "удача обязана класть строку в снимок сама: {body}");
+        assert!(body.contains("ui.agent_key = Some((id, Some(shown)))"), "удача обязана класть строку в снимок сама: {body}");
         assert!(body.contains("None => gui::reread_agent_key(ui)"), "а перечитывание остаётся только для отказа: {body}");
     }
 
     /// **Значок копирования не рапортует об удаче, которой не было** (находка
     /// 1 ревью задачи 4).
     ///
-    /// Пустое поле ключа — состояние законное: после перезапуска отпечаток на
-    /// диске есть, а строки нет (спека, 2.3). Прежняя сборка писала в журнал
+    /// Пустое поле ключа — состояние законное: все выданные приглашения
+    /// предъявлены и одобрены, и клиенты стоят в списке «Кому разрешено», а
+    /// строки от них у нас нет вовсе (спека, 2.3). Прежняя сборка писала в журнал
     /// «Ключ скопирован» и над пустым буфером, человек вставлял в клиент
     /// пустоту, получал отказ дороги и искал беду в клиенте.
     ///
@@ -8533,7 +8564,7 @@ mod tests {
         assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
         assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
         assert!(asking_now(&there).is_none(), "и вопроса на экране не будет: к чужой базе агента не пускают");
-        assert!(agents_now(&there, there.cfg.current()).waiting.is_none(), "и строки стука в её карточке нет");
+        assert!(agents_now(&there, there.cfg.current(), SystemTime::now()).waiting.is_none(), "и строки стука в её карточке нет");
 
         // Нетекущая карточка с базой здесь — тоже не её дело: гость ходит к базе, которая открыта СЕЙЧАС.
         let mut two = Ui::for_test();

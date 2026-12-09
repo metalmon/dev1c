@@ -731,7 +731,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_of_a_card_that_is_not_current_is_refused_in_words() {
         let stand = Stand::with(&["Buh", "Zup"]).await;
-        let theirs = stand.keys.issue(&stand.card("Zup")).unwrap();
+        let theirs = stand.keys.issue(&stand.card("Zup")).unwrap().key;
         let (code, raw) = ask(stand.port, Some(&theirs), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
         assert_eq!(code, 401, "{raw}");
         assert!(raw.contains(super::NO_KEY), "{raw}");
@@ -806,7 +806,7 @@ mod tests {
     async fn a_whole_conversation_reaches_the_bridge_and_the_answer_comes_back() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         // Красиво напечатанный JSON — ровно то, что пришлёт клиент, которому
@@ -835,7 +835,7 @@ mod tests {
     async fn the_same_answer_goes_as_one_event_when_the_client_asks_for_a_stream() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         let head = format!("Authorization: Bearer {key}\r\nAccept: text/event-stream\r\n");
@@ -854,7 +854,7 @@ mod tests {
     async fn a_notification_is_taken_without_an_answer() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await;
@@ -874,7 +874,7 @@ mod tests {
     async fn a_body_that_is_not_one_message_is_refused_in_words() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         for body in ["", "не json вовсе", r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#, "42"] {
@@ -892,7 +892,7 @@ mod tests {
     async fn a_bridge_that_falls_silent_is_answered_in_words_and_its_pipe_forgotten() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         // Второй конец трубы роняется сразу: для `talk` это конец потока.
         drop(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
         assert_eq!(stand.children.live(), 1);
@@ -915,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn keys_that_cannot_be_read_are_our_trouble_not_the_callers() {
         let stand = Stand::one_card().await;
-        let key = stand.keys.issue(&stand.card("Buh")).unwrap();
+        let key = stand.keys.issue(&stand.card("Buh")).unwrap().key;
         let path = stand.state.join("agentkey.toml");
         std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         std::fs::create_dir(&path).unwrap();
@@ -960,7 +960,7 @@ mod tests {
     async fn the_idle_deadline_sweeps_a_child_with_no_request_at_all() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
         assert_eq!(stand.children.live(), 1);
 
@@ -999,7 +999,7 @@ mod tests {
     async fn a_second_client_on_the_same_key_is_refused_in_words() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap();
+        let key = stand.keys.issue(&card).unwrap().key;
         let (pipe, _) = stand.children.pipe_for(&card, &crate::agentkey::fingerprint_of(&key), &stand.serve);
         let busy = pipe.lock().await;
         // Срок — чтобы поломка КРАСНЕЛА, а не вешала прогон (находка ревью
@@ -1027,7 +1027,7 @@ mod tests {
     async fn switching_the_current_card_drops_the_child() {
         let stand = Stand::with(&["Buh", "Zup"]).await;
         let buh = stand.card("Buh");
-        let key = stand.keys.issue(&buh).unwrap();
+        let key = stand.keys.issue(&buh).unwrap().key;
         let fingerprint = crate::agentkey::fingerprint_of(&key);
         let (_, raised) = stand.children.pipe_for(&buh, &fingerprint, &stand.serve);
         assert!(raised, "первый спрос поднимает мост");
@@ -1040,7 +1040,7 @@ mod tests {
 
         stand.make_current("Zup");
         let zup = stand.card("Zup");
-        let zup_key = stand.keys.issue(&zup).unwrap();
+        let zup_key = stand.keys.issue(&zup).unwrap().key;
         stand.children.pipe_for(&zup, &crate::agentkey::fingerprint_of(&zup_key), &stand.serve);
         assert_eq!(stand.children.live(), 1, "ребёнок прежней карточки ушёл, а не остался вторым");
     }
@@ -1051,11 +1051,11 @@ mod tests {
     async fn a_reissued_key_drops_the_child_of_the_previous_one() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let first = stand.keys.issue(&card).unwrap();
+        let first = stand.keys.issue(&card).unwrap().key;
         let before = crate::agentkey::fingerprint_of(&first);
         stand.children.pipe_for(&card, &before, &stand.serve);
         assert_eq!(stand.children.live(), 1);
-        let second = stand.keys.issue(&card).unwrap();
+        let second = stand.keys.issue(&card).unwrap().key;
         let after = crate::agentkey::fingerprint_of(&second);
         assert_ne!(before, after, "новый ключ — новый отпечаток");
         let (_, raised) = stand.children.pipe_for(&card, &after, &stand.serve);

@@ -2277,7 +2277,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let live_cfg = crate::session::Live::new(cfg.clone());
         let log: Sink = Arc::new(|_: Event| {});
-        let ports = crate::cfg::Ports { mcp: 0, vrunner: 0 };
+        let ports = crate::cfg::Ports { mcp: 0, vrunner: 0, http: 0 };
         let serve = Serve::shared(live_cfg.clone(), &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
         let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let serving = Serving::default();

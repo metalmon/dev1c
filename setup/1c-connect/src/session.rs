@@ -769,7 +769,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("onec-serving-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let live = Live::new(cfg.clone());
-        let ports = Ports { mcp: 0, vrunner: 0 };
+        let ports = Ports { mcp: 0, vrunner: 0, http: 0 };
         let log: Sink = Arc::new(|_: Event| {});
         let serve = Serve::shared(live.clone(), &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
         let (_stop_tx, stop_rx) = watch::channel(false);
@@ -793,7 +793,7 @@ mod tests {
     /// и у остальных тестов этого файла (`filled_for_test`).
     /// Свободная тройка портов для сеанса в тесте.
     fn test_ports() -> Ports {
-        Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port() }
+        Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port(), http: crate::ports::test_port() }
     }
 
     fn filled() -> Cfg {

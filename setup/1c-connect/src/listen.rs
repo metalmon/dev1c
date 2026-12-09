@@ -369,8 +369,14 @@ mod tests {
     ///
     /// `Ports` не `Clone` — `Serve` и `run()` каждый берут свой экземпляр,
     /// построенный из одних и тех же чисел.
-    fn test_ports() -> (u16, u16) {
-        (crate::ports::test_port(), crate::ports::test_port())
+    ///
+    /// Третий порт этим тестам пока безразличен (слушателя на нём ставит
+    /// задача 3 плана локального доступа), но число ему даётся из того же
+    /// счётчика и ОДНО на `Serve` и `run()` одного теста: разойдись они — и
+    /// первый же читатель `Ports::http` искал бы слушателя не там, где его
+    /// подняли.
+    fn test_ports() -> (u16, u16, u16) {
+        (crate::ports::test_port(), crate::ports::test_port(), crate::ports::test_port())
     }
 
     /// `Kit` без настоящего комплекта: бинарей mcp-1c/vrunner в нём нет —
@@ -393,14 +399,14 @@ mod tests {
     #[tokio::test]
     async fn both_listeners_come_up_and_a_connection_reaches_the_bridge() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port) = test_ports();
+        let (mcp_port, vrunner_port, http_port) = test_ports();
         let (kit, dir) = fake_kit();
         let (bridge_log, bridge_seen) = recording_sink();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, bridge_log, serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, move |e| on_event(e), stop_rx).await });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
@@ -472,14 +478,14 @@ mod tests {
     #[tokio::test]
     async fn a_busy_port_fails_the_whole_session_and_frees_the_first_listener() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port) = test_ports();
+        let (mcp_port, vrunner_port, http_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let busy = std::net::TcpListener::bind(("127.0.0.1", vrunner_port)).unwrap();
         let (_stop_tx, stop_rx) = watch::channel(false);
 
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let r = run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await;
         let err = r.unwrap_err().to_string();
         assert!(err.contains(&vrunner_port.to_string()), "{err}");
@@ -523,12 +529,12 @@ mod tests {
     #[tokio::test]
     async fn stop_closes_accepted_connections() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port) = test_ports();
+        let (mcp_port, vrunner_port, http_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
@@ -561,12 +567,12 @@ mod tests {
     #[tokio::test]
     async fn a_broken_kit_answers_every_request_with_a_refusal_and_keeps_the_connection_open() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port) = test_ports();
+        let (mcp_port, vrunner_port, http_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, http: http_port };
         let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
 
         let mut client = loop {

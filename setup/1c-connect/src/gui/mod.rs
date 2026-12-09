@@ -3115,7 +3115,8 @@ fn doomed_session(ui: &Ui) -> crate::session::Session {
 #[cfg(test)]
 fn busy_ports() -> crate::cfg::Ports {
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let ports = crate::cfg::Ports { mcp: busy.local_addr().unwrap().port(), vrunner: crate::ports::test_port() };
+    let ports =
+        crate::cfg::Ports { mcp: busy.local_addr().unwrap().port(), vrunner: crate::ports::test_port(), http: crate::ports::test_port() };
     std::mem::forget(busy);
     ports
 }
@@ -3160,7 +3161,11 @@ fn live_session(ui: &Ui) -> (crate::session::Session, std::net::TcpListener) {
             ui.enabled.clone(),
             session::Wiring {
                 serving: ui.serving.clone(),
-                ports: Some(crate::cfg::Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port() }),
+                ports: Some(crate::cfg::Ports {
+                    mcp: crate::ports::test_port(),
+                    vrunner: crate::ports::test_port(),
+                    http: crate::ports::test_port(),
+                }),
                 ..Default::default()
             },
             |_| {},

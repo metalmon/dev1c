@@ -669,6 +669,17 @@ pub struct Cfg {
     /// досталось учётке на машине, и в toml этому места нет.
     #[serde(skip)]
     pub resolved_bridge_shift: Option<u16>,
+    /// Порт для агентского клиента, выбранный в этом сеансе
+    /// (`ports::http_port`), — `None`, пока его никто не проставил, и тогда
+    /// `ports()` отдаёт основание `ports::HTTP_BASE`. `#[serde(skip)]` по тому
+    /// же доводу, что у соседей выше.
+    ///
+    /// Имя не `resolved_http_port`: то занято портом ПУБЛИКАЦИИ, и путать их
+    /// нельзя (докстрока `ports::Chosen` говорит об этом прямо). «Агентский»
+    /// — потому что порт один на одного потребителя: клиента агента, который
+    /// человек запускает своей рукой.
+    #[serde(skip)]
+    pub resolved_agent_port: Option<u16>,
 }
 
 /// Пароль, который при чтении не открылся: ЧЕЙ и КАКОЙ. До задачи 10 это был
@@ -860,6 +871,7 @@ impl TryFrom<CfgFile> for Cfg {
             read_notes,
             resolved_http_port: None,
             resolved_bridge_shift: None,
+            resolved_agent_port: None,
         })
     }
 }
@@ -882,6 +894,7 @@ impl std::fmt::Debug for Cfg {
             .field("undecryptable", &self.undecryptable)
             .field("resolved_http_port", &self.resolved_http_port)
             .field("resolved_bridge_shift", &self.resolved_bridge_shift)
+            .field("resolved_agent_port", &self.resolved_agent_port)
             .finish()
     }
 }
@@ -1405,6 +1418,11 @@ pub fn cfg_with(names: &[&str]) -> Cfg {
 pub struct Ports {
     pub mcp: u16,
     pub vrunner: u16,
+    /// Порт, на котором коннектор слушает агентский клиент сам, без
+    /// посредников. Третий в семье, но подобран ОТДЕЛЬНО от пары
+    /// (`ports::http_port`): пару из-за него двигать нельзя — её числа люди
+    /// вписали в настройки своих агентов руками (решение владельца 2.11).
+    pub http: u16,
 }
 
 impl Cfg {
@@ -2321,15 +2339,29 @@ impl Cfg {
     /// функции, и его автор обязан сказать, факт это сеанса или файла, —
     /// а не вспомнить про перенос.
     pub(crate) fn carry_session_facts(&mut self, from: &Cfg) {
-        let Cfg { current: _, write: _, connections: _, undecryptable: _, read_notes: _, resolved_http_port, resolved_bridge_shift } = from;
+        let Cfg {
+            current: _,
+            write: _,
+            connections: _,
+            undecryptable: _,
+            read_notes: _,
+            resolved_http_port,
+            resolved_bridge_shift,
+            resolved_agent_port,
+        } = from;
         self.resolved_http_port = self.resolved_http_port.or(*resolved_http_port);
         self.resolved_bridge_shift = self.resolved_bridge_shift.or(*resolved_bridge_shift);
+        self.resolved_agent_port = self.resolved_agent_port.or(*resolved_agent_port);
     }
 
     pub fn ports(&self) -> Ports {
         let s = self.resolved_bridge_shift.unwrap_or(0);
         let [mcp, vrunner] = crate::ports::BRIDGE.map(|b| b + s);
-        Ports { mcp, vrunner }
+        // Третий — не `BRIDGE[2] + s`, а свой выбор: сдвиг пары его не
+        // касается, и наоборот (`ports::http_port`). Не проставлен — основание,
+        // как у пары без сдвига: номер назван, а занят он или нет, решается
+        // там, где его занимают.
+        Ports { mcp, vrunner, http: self.resolved_agent_port.unwrap_or(crate::ports::HTTP_BASE) }
     }
 
     /// ПРЕДПОЧТЕНИЕ порта публикации — то, чего человек хочет сейчас (явный
@@ -3723,6 +3755,21 @@ EOF
         assert_eq!((c.ports().mcp, c.ports().vrunner), (7771, 7781), "без сдвига — прежние числа");
         c.resolved_bridge_shift = Some(2);
         assert_eq!((c.ports().mcp, c.ports().vrunner), (7773, 7783), "сдвиг двинул ОБА порта, а не один");
+    }
+
+    /// Третий порт ходит своей дорогой в обе стороны: сдвиг пары его не
+    /// двигает, а его собственный выбор (`ports::http_port`) доезжает до
+    /// `ports()` — без этой дороги слушатель агентского клиента встал бы на
+    /// основание, которое подбор уже забраковал.
+    #[test]
+    fn the_agent_port_is_chosen_apart_from_the_pair() {
+        let mut c = Cfg::default();
+        assert_eq!(c.ports().http, crate::ports::HTTP_BASE, "не проставлен — основание");
+        c.resolved_bridge_shift = Some(2);
+        assert_eq!(c.ports().http, crate::ports::HTTP_BASE, "сдвиг пары третьего не касается");
+        c.resolved_agent_port = Some(crate::ports::HTTP_BASE + 3);
+        assert_eq!((c.ports().mcp, c.ports().vrunner), (7773, 7783), "а выбор третьего не касается пары");
+        assert_eq!(c.ports().http, crate::ports::HTTP_BASE + 3, "выбор доехал");
     }
 
     #[test]

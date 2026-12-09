@@ -165,7 +165,12 @@ pub const HTTP_BASE: u16 = 7841;
 /// `ports.state` (`FILE`: там порт публикации, см. `Chosen`). Три разных
 /// вопроса — три файла: один на всех означал бы, что перевыбор одного номера
 /// переписывает чужие.
-const HTTP_FILE: &str = "http.state";
+///
+/// `agent.state`, а не `http.state`: `http` в этом крейте — порт ПУБЛИКАЦИИ
+/// (`Cfg::http_port()`), и файл с таким именем читался бы как его память. Имя
+/// переименовано 9.12 вместе с остальной семьёй; переноса старого файла нет и
+/// не нужно — порт заведён в тот же день и ни в одну сборку не уехал.
+const AGENT_FILE: &str = "agent.state";
 
 /// Порт для агентского клиента: запомненный, пока он свободен, иначе первый
 /// свободный от `HTTP_BASE`.
@@ -180,23 +185,26 @@ const HTTP_FILE: &str = "http.state";
 /// настройки своих агентов руками (решение владельца 2.11). Поэтому здесь не
 /// сдвиг семьи, а свой номер со своей памятью, чужих не трогающий.
 ///
-/// **Мера «занят нами» здесь та же, что у пары, и это `connector_alive`**
-/// (находка 1 ревью задачи 1). Сперва тут стояла безусловная перепроверка, с
-/// доводом «у третьего порта второго процесса нет вовсе: занимает и называет
-/// его один и тот же коннектор». Довод закрывает два процесса, а не один,
-/// спросивший ДВАЖДЫ: подбор стоит там, где уже стоят оба соседа
-/// (`ops_host::settle_chosen_ports`), а зовут это и при живом коннекторе —
-/// перечитывание в окне и «Сохранить». Наш собственный слушатель на 7841
-/// прочитался бы занятым, в файл легло бы 7842, окно показало бы адрес, по
-/// которому никто не отвечает, а правило в средствах защиты смотрело бы в
-/// прежний номер.
+/// **Занятость мерена ВСЕГДА, и мера отвечает «занято и не нами»** (находки 1
+/// и 2 ревью задачи 3). Довод тот же, по которому так устроен подбор порта
+/// публикации (`publication::busy_for_choice`): свой собственный слушатель для
+/// подбора СВОБОДЕН — это тот самый номер, который мы и хотим, — а чужая
+/// программа на нём свободной не бывает никогда, жив при этом наш коннектор
+/// или нет.
 ///
-/// Поэтому: коннектор жив — запомненному верят без замера, его держим мы
-/// сами; коннектора нет — перемеривают обязательно, иначе повторился бы живой
-/// замер 8.12 (`choose`): порт был свободен в день выбора, позже его занял
-/// сосед, а подбор отдавал тот же номер вечно, и слушатель не поднялся бы
-/// никогда. Ровно так же разделён вопрос у `shift`, и ответ на «занято нами
-/// или чужим» в крейте теперь один.
+/// Прежде здесь стоял признак `connector_alive`, и он отвечал на ДРУГОЙ
+/// вопрос — «жив ли наш коннектор», — отдавая при `true` запомненный номер без
+/// пробы вовсе. Но слушатель есть только при включённом доступе к 1С, а
+/// коннектор жив и с выключенным: окно открыто, доступ выключен, посторонняя
+/// программа заняла номер — подбор отдавал его всё равно, `bind` падал, а
+/// человеку показали бы адрес и ключ к чужому процессу. Вторая половина той же
+/// находки — проба мерила одно семейство петли, а слушатель занимает оба:
+/// сосед на `[::1]` при свободном IPv4 давал вечное расхождение. Обе половины
+/// закрыты одной мерой, и живёт она там, где петлю и занимают:
+/// `listen::busy_for_agent_port`.
+///
+/// Проба — параметром, как у `choose`: этот модуль не знает и не должен знать,
+/// чем «занято соседом» отличается от «занято нашим же слушателем».
 ///
 /// Память при этом нужна: по номеру человек заводит правило в средствах
 /// защиты и видит его в строке адреса для агента — прыгающий при каждом
@@ -217,11 +225,11 @@ const HTTP_FILE: &str = "http.state";
 /// агента. Так и задумано: не позови её, и `Cfg::ports()` отдал бы основание
 /// `HTTP_BASE` всем, кто спросит, а слушатель встал бы на другом номере —
 /// человек скопировал бы адрес, по которому никто не отвечает.
-pub fn agent_port(state_dir: &Path, busy: &dyn Fn(u16) -> bool, connector_alive: bool) -> Result<u16, String> {
-    let path = state_dir.join(HTTP_FILE);
+pub fn agent_port(state_dir: &Path, busy: &dyn Fn(u16) -> bool) -> Result<u16, String> {
+    let path = state_dir.join(AGENT_FILE);
     let band = HTTP_BASE..HTTP_BASE.saturating_add(RANGE);
     let remembered = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u16>().ok()).filter(|p| band.contains(p));
-    if let Some(p) = remembered.filter(|p| connector_alive || !busy(*p)) {
+    if let Some(p) = remembered.filter(|p| !busy(*p)) {
         return Ok(p);
     }
     let port = pick(HTTP_BASE, RANGE, busy)?;
@@ -245,10 +253,12 @@ pub fn pick(first: u16, count: u16, busy: &dyn Fn(u16) -> bool) -> Result<u16, S
 /// Настоящая проба занятости: попытка слушать на loopback. Удалось — порт
 /// свободен, значит «занят» здесь — отрицание успеха попытки.
 ///
-/// `pub(crate)`, потому что прод-проба подбора живёт не здесь: `publication`
-/// заворачивает эту в свою, которая знает, что порт, занятый НАШИМ же httpd,
-/// — не повод уезжать (`publication::busy_for_choice`, находка 2 ревью
-/// круга 3). Этот модуль про «кто-то слушает», и только.
+/// `pub(crate)`, потому что прод-пробы подбора живут не здесь: каждый подбор
+/// заворачивает эту в свою, которая знает, кто для него «мы», —
+/// `publication::busy_for_choice` для порта публикации (находка 2 ревью круга
+/// 3) и `listen::busy_for_agent_port` для третьего порта (он же мерит ОБА
+/// семейства петли, которые занимает слушатель). Этот модуль про «кто-то
+/// слушает», и только.
 pub(crate) fn port_is_busy(port: u16) -> bool {
     !matches!(listening(port), Ok(false))
 }
@@ -529,10 +539,10 @@ mod tests {
     fn a_broken_http_state_file_is_a_reason_to_choose_again() {
         let dir = tmp("http-broken");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(HTTP_FILE), "мусор").unwrap();
-        assert_eq!(agent_port(&dir, &never_busy, false), Ok(HTTP_BASE));
+        std::fs::write(dir.join(AGENT_FILE), "мусор").unwrap();
+        assert_eq!(agent_port(&dir, &never_busy), Ok(HTTP_BASE));
         assert_eq!(
-            std::fs::read_to_string(dir.join(HTTP_FILE)).unwrap().trim(),
+            std::fs::read_to_string(dir.join(AGENT_FILE)).unwrap().trim(),
             HTTP_BASE.to_string(),
             "честный файл записан поверх битого"
         );
@@ -547,24 +557,28 @@ mod tests {
     fn the_http_port_does_not_move_the_pair() {
         let dir = tmp("http-busy-base");
         let busy = |p: u16| p == HTTP_BASE;
-        assert_eq!(agent_port(&dir, &busy, false), Ok(HTTP_BASE + 1), "третий уехал на следующий свободный");
+        assert_eq!(agent_port(&dir, &busy), Ok(HTTP_BASE + 1), "третий уехал на следующий свободный");
         assert_eq!(pick_shift(&busy), Ok(0), "а пара осталась на прежних числах");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Запомненный номер, который успел достаться соседу, перевыбирается —
-    /// когда нашего коннектора НЕТ. Тогда занятый номер держит чужой, и
-    /// уехать с него единственно верно: живой замер 8.12 (`choose`) показал,
-    /// что без перемера занятый номер отдаётся вечно и слушатель не
-    /// поднимается никогда. Обратный случай — следующий тест.
+    /// ВСЕГДА, а не только когда нашего коннектора нет (находка 1 ревью задачи
+    /// 3). «Занято» для этого подбора и значит «занято чужим»: свой слушатель
+    /// проба считает свободным (`listen::busy_for_agent_port`), а чужая
+    /// программа — повод уехать независимо от того, жив ли коннектор. Прежде
+    /// мерой был признак `connector_alive`, и при живом коннекторе с
+    /// ВЫКЛЮЧЕННЫМ доступом к 1С (слушателя нет, номер держит посторонний)
+    /// подбор отдавал тот же номер, `bind` падал, а человеку показали бы адрес
+    /// чужого процесса.
     #[test]
-    fn a_busy_http_port_is_picked_anew_each_session() {
-        let dir = tmp("http-remembered-busy");
+    fn a_busy_agent_port_is_picked_anew_whether_our_connector_lives_or_not() {
+        let dir = tmp("agent-remembered-busy");
         let remembered = HTTP_BASE + 4;
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(HTTP_FILE), format!("{remembered}\n")).unwrap();
-        assert_eq!(agent_port(&dir, &|p| p == remembered, false), Ok(HTTP_BASE), "занятое брошено, подбор пошёл от основания");
-        assert_eq!(std::fs::read_to_string(dir.join(HTTP_FILE)).unwrap().trim(), HTTP_BASE.to_string(), "новый выбор запомнен, а не забыт");
+        std::fs::write(dir.join(AGENT_FILE), format!("{remembered}\n")).unwrap();
+        assert_eq!(agent_port(&dir, &|p| p == remembered), Ok(HTTP_BASE), "занятое брошено, подбор пошёл от основания");
+        assert_eq!(std::fs::read_to_string(dir.join(AGENT_FILE)).unwrap().trim(), HTTP_BASE.to_string(), "новый выбор запомнен, а не забыт");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -574,39 +588,31 @@ mod tests {
     /// другое (тот же довод, что у `choose`).
     #[test]
     fn a_free_remembered_http_port_wins_over_the_base() {
-        let dir = tmp("http-remembered-free");
+        let dir = tmp("agent-remembered-free");
         let remembered = HTTP_BASE + 4;
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(HTTP_FILE), format!("{remembered}\n")).unwrap();
-        assert_eq!(agent_port(&dir, &never_busy, false), Ok(remembered));
+        std::fs::write(dir.join(AGENT_FILE), format!("{remembered}\n")).unwrap();
+        assert_eq!(agent_port(&dir, &never_busy), Ok(remembered));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **При живом коннекторе занятость третьего порта НЕ мерена: держим его
-    /// мы сами.** Та же мера, что у `shift`, и по той же причине — иначе
-    /// коннектор, спросивший свой порт второй раз (перечитывание в окне,
-    /// «Сохранить»), прочитал бы СВОЙ слушатель как чужого, уехал на
-    /// следующий номер и показал человеку адрес, по которому никто не
-    /// отвечает, а правило в средствах защиты осталось бы на прежнем.
+    /// **Свой собственный слушатель — не повод уезжать, и решает это ПРОБА, а
+    /// не признак жизни коннектора.** Проба подбора отвечает «занято и не
+    /// нами» (`listen::busy_for_agent_port`), поэтому для неё наш номер
+    /// свободен, сколько раз её ни позови: перечитывание в окне и «Сохранить»
+    /// получают ТОТ ЖЕ номер, что занял слушатель. Здесь это выражено буквально
+    /// — проба, которая считает наш номер своим, то есть свободным.
     #[test]
-    fn a_live_connector_holds_its_own_http_port_without_measuring() {
-        let dir = tmp("http-alive");
+    fn a_port_our_own_listener_holds_is_free_for_this_pick() {
+        let dir = tmp("agent-ours");
         let remembered = HTTP_BASE + 4;
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(HTTP_FILE),
-            format!(
-                "{remembered}
-"
-            ),
-        )
-        .unwrap();
-        assert_eq!(agent_port(&dir, &|p| p == remembered, true), Ok(remembered), "наш слушатель — не повод уезжать");
-        assert_eq!(
-            agent_port(&dir, &|p| p == remembered, false),
-            Ok(HTTP_BASE),
-            "а без нашего коннектора тот же занятый номер держит чужой, и с него уезжают"
-        );
+        std::fs::write(dir.join(AGENT_FILE), format!("{remembered}\n")).unwrap();
+        // «Занято нами» для подбора — это свободно (образец:
+        // `publication::busy_for_choice`).
+        assert_eq!(agent_port(&dir, &never_busy), Ok(remembered), "наш слушатель — не повод уезжать");
+        // А чужое «занято» — повод, и номер уезжает.
+        assert_eq!(agent_port(&dir, &|p| p == remembered), Ok(HTTP_BASE), "чужой держатель — уезжаем");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -618,18 +624,17 @@ mod tests {
     #[test]
     fn a_remembered_http_port_outside_the_band_is_chosen_anew() {
         for garbage in ["0", "80", "65535"] {
-            let dir = tmp(&format!("http-out-of-band-{garbage}"));
+            let dir = tmp(&format!("agent-out-of-band-{garbage}"));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
-                dir.join(HTTP_FILE),
+                dir.join(AGENT_FILE),
                 format!(
                     "{garbage}
 "
                 ),
             )
             .unwrap();
-            assert_eq!(agent_port(&dir, &never_busy, false), Ok(HTTP_BASE), "номер {garbage} вне полосы — выбираем заново");
-            assert_eq!(agent_port(&dir, &never_busy, true), Ok(HTTP_BASE), "и живой коннектор порче не верит тоже");
+            assert_eq!(agent_port(&dir, &never_busy), Ok(HTTP_BASE), "номер {garbage} вне полосы — выбираем заново");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

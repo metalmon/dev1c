@@ -193,9 +193,27 @@ pub struct Session {
     /// перечитывает её на каждый запрос и, если ребёнок уже запущен не на
     /// тех параметрах, перезапускает его — см. `bridge::pipe_jsonrpc`.
     cfg: Live,
+    /// Номер, который ЗАНЯЛ слушатель агентского клиента, — пустой, пока не
+    /// занял (`listen::AgentListener`). Единственный ответ на вопрос «куда
+    /// звать агентский клиент»: улаженный номер (`Cfg::ports().agent`)
+    /// отвечает на другой — «какой мы попробуем занять».
+    agent: crate::listen::AgentListener,
 }
 
 impl Session {
+    /// Номер, на котором ПРЯМО СЕЙЧАС слушают агентский клиент, — `None`,
+    /// когда не слушают: доступ к 1С выключен, база на другом компьютере,
+    /// ключи не открылись или `bind` третьего порта не удался.
+    ///
+    /// **Отсюда и только отсюда берётся адрес для агента** (анти-цель спеки
+    /// «показать адрес, который не работает»). Спроси вместо этого улаженный
+    /// номер (`Cfg::ports().agent`), и человек получил бы строку, которую
+    /// никто не слушает: между подбором и `bind` номер может достаться
+    /// соседу, и `bind` тогда говорит словом в журнал, а не меняет номер.
+    pub fn agent_port(&self) -> Option<u16> {
+        self.agent.port()
+    }
+
     /// Остановить и дождаться. Не звать изнутри tokio-рантайма.
     pub fn stop(mut self) -> anyhow::Result<()> {
         let _ = self.stop.send(true);
@@ -518,6 +536,11 @@ pub fn start_with_enabled(
     // что реально обслуживает соединения.
     let shared_cfg = Live::new(cfg.clone());
     let session_cfg = shared_cfg.clone();
+    // Ячейка номера, который ЗАНЯЛ слушатель агентского клиента: заведена
+    // здесь по тому же доводу, что и ячейка параметров, — её держат оба,
+    // поток сеанса (пишет) и вызывающий (читает, `Session::agent_port`).
+    let agent = crate::listen::AgentListener::default();
+    let session_agent = agent.clone();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
@@ -566,7 +589,7 @@ pub fn start_with_enabled(
             // стали бы одним и тем же значением, и второй случай молча получил
             // бы слова первого.
             let keys = crate::agentkey::shared(kit.state());
-            let r = crate::listen::run(serve, active_ports, toward, keys, on_event, stop_rx).await;
+            let r = crate::listen::run(serve, active_ports, toward, keys, agent, on_event, stop_rx).await;
             // Сеанс кончился — снимаем объявление: обслуживать вызовы по каналу больше нечем, и отказ скажет об этом словами.
             wiring.serving.clear();
             on_state(State::ended(&r));
@@ -579,7 +602,7 @@ pub fn start_with_enabled(
         drop(rt);
         let _ = done_tx.send(r);
     });
-    Session { stop: stop_tx, done: Some(done_rx), cfg: session_cfg }
+    Session { stop: stop_tx, done: Some(done_rx), cfg: session_cfg, agent: session_agent }
 }
 
 /// Что отвечает на соединение, принятое на порт: на mcp-1c — мост

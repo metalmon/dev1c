@@ -259,19 +259,25 @@ pub(crate) fn settle_bridge_shift_in(dir: &Path, cfg: &mut Cfg, busy: &dyn Fn(u1
 /// этого дерева. Поэтому оно стоит здесь, в обёртке, которую все пять дорог
 /// зовут ДО того, как окно нарисует карточку и сеанс займёт порты.
 ///
-/// **Признак живого коннектора — настоящий, а не литерал** (см. докстроку
+/// **Проба — настоящая, и отвечает она «занято и не нами»** (см. докстроку
 /// `ports::agent_port`): улаживание зовут и при живом коннекторе —
-/// перечитывание в окне, «Сохранить», `run_mcp`, — и тогда наш собственный
-/// слушатель прочитался бы занятым, номер уехал бы на соседний, а человеку
-/// показали бы мёртвый адрес.
+/// перечитывание в окне, «Сохранить», `run_mcp`, — и мерь занятость голым
+/// `bind`, наш собственный слушатель прочитался бы занятым, номер уехал бы на
+/// соседний, а человеку показали бы мёртвый адрес. Признака `connector_alive`
+/// здесь больше нет: он отвечал на другой вопрос («жив ли коннектор»), а не на
+/// тот, который нужен («держит ли номер НАШ слушатель»).
 ///
 /// Отказ подбора молча оставляет `None` — тогда `ports()` отдаёт основание, и
 /// слушатель скажет словом при `bind` (`listen::run`, ветвь занятого третьего
 /// порта: она не роняет включение доступа). Своего отказа здесь нет по тому
 /// же доводу, что у соседей: улаживание зовут пять дорог, и ни одна не про
 /// порты.
-pub(crate) fn settle_agent_port_in(dir: &Path, cfg: &mut Cfg, busy: &dyn Fn(u16) -> bool, connector_alive: bool) {
-    if let Ok(port) = crate::ports::agent_port(dir, busy, connector_alive) {
+///
+/// **Улаженный номер — это «какой мы попробуем занять», а не «куда звать
+/// клиент».** Второе знает только удавшийся `bind`, и говорит он это
+/// `listen::AgentListener`; читать для адреса надо её, не это поле.
+pub(crate) fn settle_agent_port_in(dir: &Path, cfg: &mut Cfg, busy: &dyn Fn(u16) -> bool) {
+    if let Ok(port) = crate::ports::agent_port(dir, busy) {
         cfg.resolved_agent_port = Some(port);
     }
 }
@@ -353,7 +359,11 @@ pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
     let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
     settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
     settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
-    settle_agent_port_in(&dir, cfg, &crate::ports::port_is_busy, alive);
+    // У третьего порта своя проба, и она отвечает «занято и не нами» обоими
+    // семействами петли (`listen::busy_for_agent_port`): признак живого
+    // коннектора ему не мера — слушателя нет при выключенном доступе к 1С,
+    // а коннектор жив и тогда.
+    settle_agent_port_in(&dir, cfg, &crate::listen::busy_for_agent_port);
 }
 
 /// Та же обёртка в тестовой сборке: каталог берётся из потоко-локальной
@@ -368,7 +378,7 @@ pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
         let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
         settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
         settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
-        settle_agent_port_in(&dir, cfg, &crate::ports::port_is_busy, alive);
+        settle_agent_port_in(&dir, cfg, &crate::listen::busy_for_agent_port);
     }
 }
 
@@ -4009,32 +4019,31 @@ mod tests {
         let mut cfg = crate::cfg::filled_for_test();
         let pair = (cfg.ports().mcp, cfg.ports().vrunner);
         assert_eq!(cfg.ports().agent, crate::ports::HTTP_BASE, "до улаживания читатель видит основание");
-        settle_agent_port_in(&dir, &mut cfg, &|p| p == crate::ports::HTTP_BASE, false);
+        settle_agent_port_in(&dir, &mut cfg, &|p| p == crate::ports::HTTP_BASE);
         assert_eq!(cfg.ports().agent, crate::ports::HTTP_BASE + 1, "читатель видит нащупанный номер");
         assert_eq!((cfg.ports().mcp, cfg.ports().vrunner), pair, "пара из-за третьего не поехала");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Живой коннектор — и номер НЕ уезжает, хотя порт читается занятым:
-    /// занимает его наш же слушатель.
+    /// Спросили дважды — номер тот же, и решает это ПРОБА, а не признак жизни
+    /// коннектора.
     ///
     /// Довод — плановый, не теоретический: улаживание зовут пять дорог, и три
     /// из них (перечитывание в окне, «Сохранить», `run_mcp`) случаются при
-    /// живом коннекторе. Передай сюда `connector_alive` литералом `false`, и
-    /// на первом же «Сохранить» в файл легло бы 7842, окно показало бы адрес,
-    /// по которому никто не отвечает, а правило в средствах защиты смотрело бы
-    /// в прежний номер.
+    /// живом коннекторе, когда порт держит наш же слушатель. Поэтому проба
+    /// боя отвечает «занято и не нами» (`listen::busy_for_agent_port`), и для
+    /// неё свой слушатель — свободный номер; здесь это выражено буквально.
     #[test]
-    fn asking_twice_at_a_live_connector_does_not_move_the_agent_port() {
-        let dir = mcp_test_dir("settle-agent-alive");
+    fn asking_twice_does_not_move_the_agent_port() {
+        let dir = mcp_test_dir("settle-agent-twice");
         let mut cfg = crate::cfg::filled_for_test();
-        settle_agent_port_in(&dir, &mut cfg, &|_| false, false);
+        settle_agent_port_in(&dir, &mut cfg, &|_| false);
         let settled = cfg.ports().agent;
         // Свежая `Cfg`, как после «Сохранить»: сеансовый факт снова пуст, а
-        // порт теперь занят — нами самими.
+        // порт держит наш слушатель — то есть для пробы он свободен.
         let mut again = crate::cfg::filled_for_test();
-        settle_agent_port_in(&dir, &mut again, &|p| p == settled, true);
-        assert_eq!(again.ports().agent, settled, "при живом коннекторе свой же слушатель не повод уезжать");
+        settle_agent_port_in(&dir, &mut again, &|_| false);
+        assert_eq!(again.ports().agent, settled, "свой же слушатель не повод уезжать");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

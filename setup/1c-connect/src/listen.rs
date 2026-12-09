@@ -53,6 +53,102 @@ pub(crate) const MAX_ACCEPT_ERRORS: u32 = 20;
 /// пока ошибка не ушла сама (например, кто-то другой освободил дескрипторы).
 /// `pub(crate)` по тому же доводу, что у порога выше.
 pub(crate) const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(200);
+
+/// Что значит «занять петлю» — ОДИН ответ на весь крейт: оба адреса, которыми
+/// к нам приходит `localhost`. Читают его двое, и взять его больше негде:
+/// слушатель (`bind_loopback` ниже) и проба занятости третьего порта
+/// (`busy_for_agent_port`). Первый адрес обязателен, второй — по возможности;
+/// почему так, сказано у `bind_loopback`.
+///
+/// Прежде второй ответ на этот вопрос стоял у подбора (`ports::listening`
+/// мерила ОДИН `127.0.0.1`), и расхождение было вечным: сосед на `[::1]:7841`
+/// при свободном IPv4 читался подбором как «свободно», подбор отдавал тот же
+/// номер на каждом улаживании, `bind` падал, и номер не уезжал никогда.
+const LOOPBACK: [std::net::IpAddr; 2] =
+    [std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)];
+
+/// Можно ли занять петлю на этом порту — та же мера, которой её занимает
+/// `bind_loopback`, только пробой и без удержания: IPv4 обязателен (не вышло
+/// по ЛЮБОЙ причине — занять не сможем), IPv6 — лишь `AddrInUse` (на машине
+/// без него занимать нечего).
+fn loopback_is_free(port: u16) -> bool {
+    let [v4, v6] = LOOPBACK;
+    if std::net::TcpListener::bind((v4, port)).is_err() {
+        return false;
+    }
+    !matches!(std::net::TcpListener::bind((v6, port)), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// Держит ли порт НАШ коннектор — тот самый, чей слушатель тут и стоит.
+///
+/// Личность — по образу процесса и по владельцу, а не по номеру: номер
+/// Windows переиспользует (находка автоматической проверки безопасности,
+/// `publication::refuse_unless_ours`), а владелец — главный барьер, потому
+/// что на терминальном сервере держателем соседнего номера часто окажется
+/// коннектор ДРУГОГО пользователя этой же машины, и для нас он такой же
+/// посторонний, как чужая программа (тот же довод у `verify::mcp_ports_fact`).
+///
+/// «Наш» здесь — не «этот процесс»: улаживание порта зовут пять дорог, и одна
+/// из них — подкоманда `mcp` в отдельном процессе той же учётки. Спроси она
+/// «мой ли это pid», и живой слушатель коннектора прочитался бы чужим, а в
+/// файл памяти легло бы число, которого не слушает никто.
+///
+/// `listener_pid`, а не `holder::of_port`: тот заводит `netstat` и `tasklist`
+/// на каждый вызов (замер в дереве — около 85 мс на `tasklist`), а здесь
+/// нужен не текст человеку, а один вопрос ядру. Зовётся он только тогда, когда
+/// порт УЖЕ оказался занят, — на свободном номере не платим и за это.
+fn held_by_our_connector(port: u16) -> bool {
+    let Some(pid) = holder::listener_pid(port) else { return false };
+    let (Ok(our_image), Some(our_owner)) = (std::env::current_exe(), holder::current_owner()) else { return false };
+    holder::image_of_pid(pid).is_some_and(|image| holder::same_image(&our_image, &image))
+        && holder::owner_of_pid(pid).is_some_and(|owner| holder::same_owner(&our_owner, &owner))
+}
+
+/// «Занято» для подбора третьего порта — занято КЕМ-ТО ДРУГИМ, одной пробой
+/// на весь вопрос «держит ли этот порт наш слушатель».
+///
+/// Образец — проба подбора порта публикации (`publication::busy_for_choice`):
+/// порт, который слушаем мы сами, для подбора СВОБОДЕН — это тот самый номер,
+/// который мы и хотим, а не повод уезжать на соседний.
+///
+/// **Чем это лучше прежнего признака `connector_alive`** (находки 1 и 2 ревью
+/// задачи 3). Тот отвечал на другой вопрос — «жив ли наш коннектор», — и при
+/// `true` отдавал запомненный номер БЕЗ пробы вовсе. Но слушатель есть только
+/// при включённом доступе к 1С, а коннектор жив и с выключенным: окно открыто,
+/// доступ выключен, посторонняя программа заняла номер — подбор отдавал его
+/// всё равно, `bind` падал, а человеку показали бы адрес и ключ к чужому
+/// процессу (анти-цель спеки «показать адрес, который не работает»). Здесь
+/// спрашивается ровно то, что нужно знать: занят ли номер, и если занят — нами
+/// ли.
+pub(crate) fn busy_for_agent_port(port: u16) -> bool {
+    !loopback_is_free(port) && !held_by_our_connector(port)
+}
+
+/// Порт, на котором СТОИТ слушатель агентского клиента, — `None`, когда не
+/// стоит ни на каком: доступ к 1С выключен, база на другом компьютере, ключи
+/// не открылись или `bind` не удался.
+///
+/// **Затем, что показывать адрес без слушателя нельзя** (анти-цель спеки, и
+/// находка 1 ревью задачи 3). Номер, выбранный подбором
+/// (`Cfg::ports().agent`), — это «какой номер МЫ попробуем занять», и ответом
+/// на «куда звать агентский клиент» он быть не может: между выбором и `bind`
+/// номер может достаться соседу, и тогда прежний ответ стал бы ложью. Здесь
+/// один писатель — сам `bind` (успех ставит номер, остановка снимает), и
+/// задача 5 физически не может назвать человеку адрес, которого не слушают.
+#[derive(Clone, Default)]
+pub struct AgentListener(Arc<std::sync::Mutex<Option<u16>>>);
+
+impl AgentListener {
+    /// Номер, который слушают прямо сейчас, — или `None`.
+    pub fn port(&self) -> Option<u16> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, port: Option<u16>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = port;
+    }
+}
+
 /// Занять порт на петле ОБОИМИ семействами адресов.
 ///
 /// Зачем не один `127.0.0.1`: пока мы занимали только IPv4, `::1` оставался
@@ -68,9 +164,9 @@ pub(crate) const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(200);
 /// ровно тот случай, ради которого всё и делается: порт занят кем-то ещё, и
 /// молчать нельзя.
 async fn bind_loopback(port: u16) -> anyhow::Result<(TcpListener, Option<TcpListener>)> {
-    use std::net::{Ipv4Addr, Ipv6Addr};
-    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.map_err(|e| anyhow::anyhow!(busy_port_text(port, &e)))?;
-    let v6 = match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+    let [v4_addr, v6_addr] = LOOPBACK;
+    let v4 = TcpListener::bind((v4_addr, port)).await.map_err(|e| anyhow::anyhow!(busy_port_text(port, &e)))?;
+    let v6 = match TcpListener::bind((v6_addr, port)).await {
         Ok(l) => Some(l),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(anyhow::anyhow!(busy_port_text(port, &e))),
         Err(_) => None,
@@ -188,11 +284,17 @@ pub type ToChannel =
 ///
 /// Отказ открытия приезжает сюда `Err`, а не пустотой: «ключи не открылись» и
 /// «дорога по адресу не нужна» — разные случаи, и у первого свои слова.
+///
+/// `agent` — ячейка, в которую уезжает номер, ЗАНЯТЫЙ слушателем агентского
+/// клиента (`AgentListener`): её и читает тот, кто показывает человеку адрес.
+/// Пустая она во всех случаях, когда слушателя нет, — включая неудавшийся
+/// `bind`, о котором прежде говорилось только строкой в журнале.
 pub async fn run(
     serve: Arc<Serve>,
     ports: Ports,
     toward: Toward,
     keys: Result<Arc<crate::agentkey::Keys>, String>,
+    agent: AgentListener,
     on_event: impl Fn(Event),
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
@@ -222,13 +324,24 @@ pub async fn run(
     // порт, по которому никто не отвечает по делу, хуже отсутствующего.
     //
     // **Занятый третий порт НЕ роняет включение** (пункт 3 «на что смотреть
-    // ревьюеру»): номер его человек нигде не задавал, и отказать ему текстом
-    // про незнакомое число значило бы отнять у него и пару, которая встала.
-    // Поэтому здесь предупреждение, а не `?`.
+    // ревьюеру», проверка 9 спеки): номер его человек нигде не задавал, и
+    // отказать ему текстом про незнакомое число значило бы отнять у него и
+    // пару, которая встала. Поэтому здесь слово в журнал, а не `?`.
+    //
+    // **Слово это — `Say`, а не `Warn`, и вот почему.** `Warn` переводит сеанс
+    // в `State::Retrying` (`session::State::next`), то есть говорит «сейчас
+    // повторим» — а повторять в локальном режиме нечего и некому (заголовок
+    // этого модуля). Беда ли занятый третий порт, отвечается ОДНИМ ответом:
+    // «не беда» — и его же говорит отчёт поддержки (`verify::mcp_ports_fact`,
+    // находка 3 ревью). Слышен отказ не строкой, а пустой `agent`: адреса без
+    // слушателя человек не увидит вовсе.
     let agent_listener = match (&toward, keys) {
         (Toward::Child, Ok(keys)) => match bind_loopback_all(ports.agent).await {
             Ok(listeners) => {
                 let (serve, stop) = (serve.clone(), stop.clone());
+                // Номер объявляется ПОСЛЕ удавшегося `bind` и только им: до
+                // этой строки его не знает никто, кроме подбора.
+                agent.set(Some(ports.agent));
                 Some(tokio::spawn(async move {
                     if let Err(why) = crate::http::serve_http(listeners, keys, serve, stop).await {
                         crate::debug::aside(|| format!("слушатель агента кончился: {why}"));
@@ -236,14 +349,14 @@ pub async fn run(
                 }))
             }
             Err(e) => {
-                on_event(Event::Warn(format!("агентский клиент по адресу обслуживаться не будет: {e}")));
+                on_event(Event::Say(format!("агентский клиент по адресу обслуживаться не будет: {e}")));
                 None
             }
         },
         // Ключи не открылись — своя беда и свои слова: номер порта тут не при
         // чём, и называть его было бы ложным следом.
         (Toward::Child, Err(why)) => {
-            on_event(Event::Warn(format!("агентский клиент по адресу обслуживаться не будет: ключи карточек не открылись — {why}")));
+            on_event(Event::Say(format!("агентский клиент по адресу обслуживаться не будет: ключи карточек не открылись — {why}")));
             None
         }
         (Toward::Channel(_), _) => None,
@@ -281,11 +394,18 @@ pub async fn run(
                     for (_, w) in &piped {
                         let _ = w.shutdown(Shutdown::Both);
                     }
-                    // Слушатель агента слышит тот же `stop` и уходит сам;
-                    // снятие задачи здесь — затем, что `run` возвращается
-                    // РАНЬШЕ, чем его такт приёма успеет дочитать сигнал, а
-                    // порт обязан быть отпущен к тому моменту, когда человек
-                    // прочитал «выключено».
+                    // Слушателя агента больше нет — и первое, что об этом
+                    // говорится, это пустая ячейка: показывать адрес, которого
+                    // не слушают, нельзя (`AgentListener`).
+                    agent.set(None);
+                    // **Порт отпускает не этот `abort`.** Он снимает лишь
+                    // обёртку `serve_http`, а слушатели живут в задачах,
+                    // которые она народила (`http::serve_on`), и до них abort
+                    // не доходит: порт отпускают они сами по тому же `stop`
+                    // (`http.rs`, ветвь `stop.changed()`), а дотягивает это
+                    // падение рантайма сеанса (`session.rs`, `drop(rt)`).
+                    // Снятие здесь — только чтобы обёртка не ждала их зря
+                    // после того, как `run` уже вернулся.
                     if let Some(task) = &agent_listener {
                         task.abort();
                     }
@@ -490,7 +610,7 @@ mod tests {
         let (on_event, events) = recording_sink();
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), move |e| on_event(e), stop_rx).await });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
         for _ in 0..50 {
@@ -549,6 +669,45 @@ mod tests {
         assert!(v6.is_some(), "второе семейство тоже наше");
     }
 
+    /// **Проба подбора третьего порта мерит ОБА семейства петли** — находка 2
+    /// ревью задачи 3, и расхождение было вечным: `ports::listening` мерила
+    /// один `127.0.0.1`, поэтому сосед на `[::1]:7841` при свободном IPv4
+    /// читался подбором как «свободно», подбор отдавал тот же номер на каждом
+    /// улаживании, `bind` слушателя падал — и номер не уезжал НИКОГДА.
+    ///
+    /// Теперь проба и слушатель читают один список адресов (`LOOPBACK`), и
+    /// расходиться им негде. Вторая строка теста называет прежнюю меру прямо:
+    /// она и сегодня отвечает «свободен» — но подбору третьего порта её больше
+    /// не задают.
+    #[test]
+    fn the_pick_probe_sees_a_port_held_on_ipv6_only() {
+        let port = crate::ports::test_port();
+        let Ok(held) = std::net::TcpListener::bind(("::1", port)) else { return };
+        assert!(!loopback_is_free(port), "петлю целиком не занять: второе семейство держит сосед");
+        assert_eq!(crate::ports::listening(port).ok(), Some(false), "одно-семейная проба тут и лжёт — её подбору больше не задают");
+        drop(held);
+        assert!(loopback_is_free(port), "сосед ушёл — петля свободна");
+    }
+
+    /// **Свой собственный слушатель для подбора СВОБОДЕН** (находка 1 ревью
+    /// задачи 3, образец — `publication::busy_for_choice`): это тот самый
+    /// номер, который мы и хотим, а не повод уезжать на соседний. Прежде этот
+    /// случай закрывал признак `connector_alive`, отвечавший на другой вопрос
+    /// («жив ли коннектор»), и при живом коннекторе с ВЫКЛЮЧЕННЫМ доступом
+    /// подбор отдавал номер, который держит посторонний.
+    ///
+    /// Тестовый процесс здесь и есть «наш коннектор»: образ и владелец у
+    /// держателя порта — его собственные, и проба обязана признать их своими.
+    #[tokio::test]
+    async fn our_own_loopback_listener_is_free_for_the_pick() {
+        let port = crate::ports::test_port();
+        assert!(!busy_for_agent_port(port), "свободный номер свободен");
+        let listeners = bind_loopback_all(port).await.expect("тестовый номер свободен");
+        assert!(!loopback_is_free(port), "петля занята");
+        assert!(!busy_for_agent_port(port), "занята НАМИ — для подбора это свободно");
+        drop(listeners);
+    }
+
     /// Занятый ТРЕТИЙ порт не роняет включение доступа к 1С (пункт 3 «на что
     /// смотреть ревьюеру», проверка 9 спеки): пара поднимается, связь встаёт,
     /// а о слушателе агентского клиента говорится словом в журнал.
@@ -556,6 +715,12 @@ mod tests {
     /// Довод не теоретический: третий номер человек нигде не задавал, и
     /// уронить им ВСЁ включение значило бы отказать человеку текстом про
     /// порт, о котором он не знает.
+    ///
+    /// **И номер при этом НЕ объявляется** (находка 1 ревью задачи 3): прежде
+    /// о неудавшемся биндe говорилась одна строка в журнале, а улаженный номер
+    /// оставался на месте — окно показало бы человеку адрес и ключ к чужому
+    /// процессу. Теперь ответ на «куда звать клиент» один, и даёт его только
+    /// удавшийся `bind`.
     #[tokio::test]
     async fn a_busy_http_port_does_not_break_turning_access_on() {
         let cfg = crate::cfg::filled_for_test();
@@ -568,7 +733,11 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
 
-        let task = tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
+        let agent = AgentListener::default();
+        let task = {
+            let agent = agent.clone();
+            tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), agent, move |e| on_event(e), stop_rx).await })
+        };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
                 break;
@@ -580,10 +749,14 @@ mod tests {
             said.iter().any(|e| matches!(e, Event::Ok(s) if s.contains(&mcp_port.to_string()))),
             "пара поднялась, несмотря на занятый третий: {said:?}"
         );
+        // Слово — `Say`, а не `Warn`: `Warn` увёл бы сеанс в `Retrying`, то
+        // есть пообещал бы повтор, которого в этом режиме не бывает.
         assert!(
-            said.iter().any(|e| matches!(e, Event::Warn(s) if s.contains(&agent_port.to_string()))),
+            said.iter().any(|e| matches!(e, Event::Say(s) if s.contains(&agent_port.to_string()))),
             "про третий порт сказано словом: {said:?}"
         );
+        assert!(!said.iter().any(|e| matches!(e, Event::Warn(_))), "и это не беда, а сведение: {said:?}");
+        assert_eq!(agent.port(), None, "номера, которого не слушают, не объявляют: окно не покажет мёртвый адрес");
         stop_tx.send(true).unwrap();
         assert!(task.await.unwrap().is_ok());
         drop(held);
@@ -604,7 +777,11 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
 
-        let task = tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
+        let agent = AgentListener::default();
+        let task = {
+            let agent = agent.clone();
+            tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), agent, move |e| on_event(e), stop_rx).await })
+        };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
                 break;
@@ -613,6 +790,9 @@ mod tests {
         }
         // Порт занят НАМИ: занять его снова нельзя, пока сеанс жив.
         assert!(std::net::TcpListener::bind(("127.0.0.1", agent_port)).is_err(), "слушатель агента занял третий порт");
+        // И объявлен ТОТ ЖЕ номер: адрес человеку берётся отсюда, а не из
+        // улаженного числа (`AgentListener`).
+        assert_eq!(agent.port(), Some(agent_port), "занятый номер объявлен");
 
         stop_tx.send(true).unwrap();
         assert!(task.await.unwrap().is_ok());
@@ -646,7 +826,13 @@ mod tests {
         let (on_event, events) = recording_sink();
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
 
-        let task = tokio::spawn(async move { run(serve, ports, Toward::Channel(channel), Ok(keys), move |e| on_event(e), stop_rx).await });
+        let agent = AgentListener::default();
+        let task = {
+            let agent = agent.clone();
+            tokio::spawn(
+                async move { run(serve, ports, Toward::Channel(channel), Ok(keys), agent, move |e| on_event(e), stop_rx).await },
+            )
+        };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
                 break;
@@ -654,6 +840,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(std::net::TcpListener::bind(("127.0.0.1", agent_port)).is_ok(), "третий порт никто не занял");
+        assert_eq!(agent.port(), None, "и номера нет: к чужой базе эта дорога не ведёт, адрес показывать нечем");
         stop_tx.send(true).unwrap();
         assert!(task.await.unwrap().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
@@ -680,7 +867,7 @@ mod tests {
 
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let r = run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await;
+        let r = run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await;
         let err = r.unwrap_err().to_string();
         assert!(err.contains(&vrunner_port.to_string()), "{err}");
 
@@ -730,7 +917,7 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await });
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", mcp_port)).await {
@@ -769,7 +956,7 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await });
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", vrunner_port)).await {

@@ -375,12 +375,24 @@ pub async fn serve_http(
     listeners: Vec<tokio::net::TcpListener>,
     keys: Arc<Keys>,
     serve: Arc<Serve>,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
+    serve_on(listeners, keys, serve, Arc::new(Children::default()), stop).await
+}
+
+/// То же, но с уже заведённой снаружи картой живых мостов — ею тест смотрит,
+/// ушёл ли ребёнок (`Children::live`). Боевому вызывающему эта ручка не нужна:
+/// карта принадлежит слушателю и живёт ровно столько, сколько он.
+pub(crate) async fn serve_on(
+    listeners: Vec<tokio::net::TcpListener>,
+    keys: Arc<Keys>,
+    serve: Arc<Serve>,
+    children: Arc<Children>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     if listeners.is_empty() {
         return Err("слушать агентский клиент негде: ни одного адреса не занято".to_string());
     }
-    let children = Arc::new(Children::default());
     let mut accepting = Vec::new();
     for listener in listeners {
         let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
@@ -459,10 +471,9 @@ mod tests {
     ///
     /// `Connection: close` затем, что ответ читается до конца потока: иначе
     /// hyper держал бы соединение открытым, и чтение не кончилось бы никогда.
-    async fn ask(port: u16, head: &str, body: &str) -> (u16, String) {
+    async fn ask_raw(port: u16, line: &str, head: &str, body: &str) -> (u16, String) {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let req =
-            format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n{head}\r\n{body}", body.len());
+        let req = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n{head}\r\n{body}", body.len());
         s.write_all(req.as_bytes()).await.unwrap();
         let mut raw = String::new();
         s.read_to_string(&mut raw).await.unwrap();
@@ -470,33 +481,226 @@ mod tests {
         (code, raw)
     }
 
-    /// Слушатель на тестовом порту со своими ключами и своим `Serve`.
-    async fn stand() -> (u16, Arc<Keys>, std::path::PathBuf, tokio::sync::watch::Sender<bool>) {
-        let port = crate::ports::test_port();
-        let (kit, dir) = fake_kit();
-        let keys = Arc::new(Keys::open(kit.state()).unwrap());
-        let cfg = crate::cfg::filled_for_test();
-        let ports = crate::cfg::Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port(), agent: port };
-        let serve = Arc::new(crate::session::Serve::new(&cfg, &kit, Arc::new(|_| {}), ports, Arc::new(AtomicBool::new(true))));
-        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-        let listeners = crate::listen::bind_loopback_all(port).await.unwrap();
-        let (k, s) = (keys.clone(), serve.clone());
-        tokio::spawn(async move { super::serve_http(listeners, k, s, stop_rx).await });
-        // Слушатель уже занял порт к этой минуте: `bind` случился до `spawn`.
-        (port, keys, dir, stop_tx)
+    /// `POST /mcp` с ключом (или без него, когда `key` пуст) — обычный запрос
+    /// обычного клиента.
+    async fn ask(port: u16, key: Option<&str>, body: &str) -> (u16, String) {
+        let head = key.map(|k| format!("Authorization: Bearer {k}\r\n")).unwrap_or_default();
+        ask_raw(port, "POST /mcp", &head, body).await
+    }
+
+    /// Тело ответа — то, что человек увидит в своём клиенте.
+    fn said(raw: &str) -> &str {
+        raw.split("\r\n\r\n").nth(1).unwrap_or("")
+    }
+
+    /// Слова человеку — без латиницы (закон окна: причина с провода уходит в
+    /// отладочный след, а на экран идут слова).
+    fn no_latin(raw: &str) {
+        let body = said(raw);
+        assert!(!body.chars().any(|c| c.is_ascii_alphabetic()), "латиницы в словах человеку нет: {body}");
+    }
+
+    /// Живой слушатель на тестовом порту со своими ключами и своим `Serve`.
+    ///
+    /// `cards` — имена карточек; первая становится текущей (`cfg::cfg_with`).
+    struct Stand {
+        port: u16,
+        keys: Arc<Keys>,
+        cfg: crate::session::Live,
+        dir: std::path::PathBuf,
+        stop: tokio::sync::watch::Sender<bool>,
+        serve: Arc<crate::session::Serve>,
+        children: Arc<super::Children>,
+    }
+
+    impl Stand {
+        async fn with(cards: &[&str]) -> Stand {
+            let port = crate::ports::test_port();
+            let (kit, dir) = fake_kit();
+            let keys = Arc::new(Keys::open(kit.state()).unwrap());
+            let cfg = crate::session::Live::new(crate::cfg::cfg_with(cards));
+            let ports = crate::cfg::Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port(), agent: port };
+            let serve =
+                Arc::new(crate::session::Serve::shared(cfg.clone(), &kit, Arc::new(|_| {}), ports, Arc::new(AtomicBool::new(true))));
+            let (stop, stop_rx) = tokio::sync::watch::channel(false);
+            let listeners = crate::listen::bind_loopback_all(port).await.unwrap();
+            let children = Arc::new(super::Children::default());
+            let (k, s, c) = (keys.clone(), serve.clone(), children.clone());
+            tokio::spawn(async move { super::serve_on(listeners, k, s, c, stop_rx).await });
+            // Слушатель уже занял порт к этой минуте: `bind` случился до `spawn`.
+            Stand { port, keys, cfg, dir, stop, serve, children }
+        }
+
+        async fn one_card() -> Stand {
+            Stand::with(&["Buh"]).await
+        }
+
+        fn card(&self, name: &str) -> crate::cfg::CardId {
+            self.cfg.get().1.by_name(name).expect("карточка стенда").id()
+        }
+
+        /// Сделать карточку `name` текущей — то же, что делает человек в окне.
+        fn make_current(&self, name: &str) {
+            let mut c = self.cfg.get().1;
+            c.current = name.to_string();
+            self.cfg.set(c);
+        }
+    }
+
+    impl Drop for Stand {
+        fn drop(&mut self) {
+            let _ = self.stop.send(true);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 
     /// Запрос без ключа — отказ СЛОВАМИ, и слова без латиницы: человек читает
     /// их в своём агентском клиенте, а не в отладочном следе (закон окна).
     #[tokio::test]
     async fn a_request_without_a_key_is_refused_in_words() {
-        let (port, _keys, dir, stop) = stand().await;
-        let (code, raw) = ask(port, "", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        let stand = Stand::one_card().await;
+        let (code, raw) = ask(stand.port, None, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
         assert_eq!(code, 401, "{raw}");
         assert!(raw.contains(super::NO_KEY), "{raw}");
-        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
-        assert!(!body.chars().any(|c| c.is_ascii_alphabetic()), "латиницы в словах человеку нет: {body}");
-        stop.send(true).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        no_latin(&raw);
+    }
+
+    /// Чужой ключ — ТЕ ЖЕ слова, что и «ключа нет»: отказ не должен становиться
+    /// способом перебирать чужие строки (спека, 2.4). Сверяется именно
+    /// совпадение текстов, а не то, что оба отказа «какие-нибудь»: разойдись
+    /// они однажды, и перебор стал бы возможен молча.
+    #[tokio::test]
+    async fn a_foreign_key_is_refused_in_the_very_same_words() {
+        let stand = Stand::one_card().await;
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let (no_key_code, no_key_raw) = ask(stand.port, None, body).await;
+        let (code, raw) = ask(stand.port, Some("этой-строки-мы-не-выдавали"), body).await;
+        assert_eq!(code, no_key_code, "{raw}");
+        assert_eq!(said(&raw), said(&no_key_raw), "слова у обоих отказов одни");
+        no_latin(&raw);
+    }
+
+    /// Ключ НЕ текущей карточки — отказ словами. Полей адреса и ключа у
+    /// нетекущей карточки не показывается вовсе (задача 4), но дорога обязана
+    /// отказать, а не увести клиента в базу, которую обслуживают сейчас: иначе
+    /// ключ одной карточки открывал бы базу другой.
+    #[tokio::test]
+    async fn a_key_of_a_card_that_is_not_current_is_refused_in_words() {
+        let stand = Stand::with(&["Buh", "Zup"]).await;
+        let theirs = stand.keys.issue(&stand.card("Zup")).unwrap();
+        let (code, raw) = ask(stand.port, Some(&theirs), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 401, "{raw}");
+        assert!(raw.contains(super::NO_KEY), "{raw}");
+        no_latin(&raw);
+    }
+
+    /// Иной путь — 404 и НИ СЛОВА тела: сказать нечего, а объяснять чужому
+    /// сканеру устройство программы незачем (спека, 1.1).
+    #[tokio::test]
+    async fn another_path_gets_no_body_at_all() {
+        let stand = Stand::one_card().await;
+        let (code, raw) = ask_raw(stand.port, "POST /чего-нибудь", "", "").await;
+        assert_eq!(code, 404, "{raw}");
+        assert_eq!(said(&raw), "", "{raw}");
+    }
+
+    /// `GET /mcp` — 405: потока, который мы могли бы наполнять сами, у этой
+    /// дороги нет вовсе (спека, 1.2), и обещать его нельзя.
+    #[tokio::test]
+    async fn a_get_on_our_path_is_refused_as_the_wrong_way() {
+        let stand = Stand::one_card().await;
+        let (code, raw) = ask_raw(stand.port, "GET /mcp", "", "").await;
+        assert_eq!(code, 405, "{raw}");
+        // Имена заголовков hyper печатает строчными — ищем не по виду, а по
+        // смыслу: сказано ли, каким способом сюда обращаются.
+        assert!(raw.to_lowercase().contains("allow: post"), "{raw}");
+        no_latin(&raw);
+    }
+
+    /// Второй одновременный клиент по тому же ключу — отказ СЛОВАМИ, а не
+    /// чужой ответ (спека, 1.2; пункт 1 «на что смотреть ревьюеру»).
+    ///
+    /// **Чем занят первый — трубой, и она берётся прямо.** Первым замыслом
+    /// теста был живой первый запрос, который «висит, пока не придёт ответ», —
+    /// и он не висел: комплект стенда поддельный, страж публикации отказывает
+    /// ДО запуска ребёнка (`bridge::mcp_command_guarded`), и мост отвечает
+    /// ошибкой немедленно. Правда дороги от этого не меняется: занято —
+    /// значит по трубе идёт разговор, и тест ставит ровно это положение, а не
+    /// обход к нему через чужую медлительность.
+    #[tokio::test]
+    async fn a_second_client_on_the_same_key_is_refused_in_words() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap();
+        let (pipe, _) = stand.children.pipe_for(&card, &crate::agentkey::fingerprint_of(&key), &stand.serve);
+        let busy = pipe.lock().await;
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 409, "{raw}");
+        assert!(raw.contains(super::BUSY_KEY), "{raw}");
+        no_latin(&raw);
+        drop(busy);
+    }
+
+    /// Человек сменил текущую карточку — ребёнок прежней уходит (пункт 2 «на
+    /// что смотреть ревьюеру»): иначе клиент продолжил бы работать с базой,
+    /// которую уже отключили.
+    ///
+    /// Мера — та же `Serve::is_for`, которой пользуются и прочие дороги
+    /// (`session::Open::is_for`), и спрашивается она у живой ячейки параметров:
+    /// снимок, сделанный при подъёме, отвечал бы «наша» и после переключения.
+    #[tokio::test]
+    async fn switching_the_current_card_drops_the_child() {
+        let stand = Stand::with(&["Buh", "Zup"]).await;
+        let buh = stand.card("Buh");
+        let key = stand.keys.issue(&buh).unwrap();
+        let fingerprint = crate::agentkey::fingerprint_of(&key);
+        let (_, raised) = stand.children.pipe_for(&buh, &fingerprint, &stand.serve);
+        assert!(raised, "первый спрос поднимает мост");
+        assert_eq!(stand.children.live(), 1);
+        // Повторный спрос той же карточкой мост НЕ поднимает заново: один
+        // живой ребёнок на ключ, а не на запрос.
+        let (_, again) = stand.children.pipe_for(&buh, &fingerprint, &stand.serve);
+        assert!(!again, "второй спрос идёт в того же ребёнка");
+        assert_eq!(stand.children.live(), 1);
+
+        stand.make_current("Zup");
+        let zup = stand.card("Zup");
+        let zup_key = stand.keys.issue(&zup).unwrap();
+        stand.children.pipe_for(&zup, &crate::agentkey::fingerprint_of(&zup_key), &stand.serve);
+        assert_eq!(stand.children.live(), 1, "ребёнок прежней карточки ушёл, а не остался вторым");
+    }
+
+    /// Перевыпуск ключа рвёт ЕГО ребёнка (спека, 2.1: «перевыпуск и есть
+    /// отзыв»). Карточка та же, значит узнаётся это отпечатком, а не именем.
+    #[tokio::test]
+    async fn a_reissued_key_drops_the_child_of_the_previous_one() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let first = stand.keys.issue(&card).unwrap();
+        let before = crate::agentkey::fingerprint_of(&first);
+        stand.children.pipe_for(&card, &before, &stand.serve);
+        assert_eq!(stand.children.live(), 1);
+        let second = stand.keys.issue(&card).unwrap();
+        let after = crate::agentkey::fingerprint_of(&second);
+        assert_ne!(before, after, "новый ключ — новый отпечаток");
+        let (_, raised) = stand.children.pipe_for(&card, &after, &stand.serve);
+        assert!(raised, "по новому ключу поднимается новый мост, а не достаётся прежний");
+        assert_eq!(stand.children.live(), 1, "прежний ребёнок ушёл");
+    }
+
+    /// Ключ принимается ОБОИМИ способами (спека, 2.2) — и это один разбор, а
+    /// не два: заголовок везёт клиент владельца, строку запроса — тот, у кого
+    /// отдельного поля нет.
+    #[test]
+    fn a_key_arrives_either_by_header_or_by_query() {
+        assert_eq!(super::key_of(Some("Bearer ключ"), None).as_deref(), Some("ключ"));
+        assert_eq!(super::key_of(None, Some("k=ключ")).as_deref(), Some("ключ"));
+        assert_eq!(super::key_of(None, Some("что-то=1&k=ключ")).as_deref(), Some("ключ"));
+        // Заголовок сильнее строки запроса: он и есть замеренная дорога.
+        assert_eq!(super::key_of(Some("Bearer этот"), Some("k=тот")).as_deref(), Some("этот"));
+        // Пустое — это «ключа нет», а не ключ из нуля знаков.
+        assert_eq!(super::key_of(Some("Bearer    "), None), None);
+        assert_eq!(super::key_of(None, Some("k=")), None);
+        assert_eq!(super::key_of(None, None), None);
     }
 }

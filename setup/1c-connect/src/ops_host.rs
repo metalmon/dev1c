@@ -248,6 +248,34 @@ pub(crate) fn settle_bridge_shift_in(dir: &Path, cfg: &mut Cfg, busy: &dyn Fn(u1
     }
 }
 
+/// Третий порт — тот, на котором коннектор слушает агентского клиента, — тем
+/// же приёмом и в том же месте, что оба соседа выше.
+///
+/// **Зачем это улаживание вообще.** Без него `Cfg::ports().agent` отдаёт
+/// основание `ports::HTTP_BASE` всем, кто спросит, а слушатель
+/// (`listen::run` → `http::serve_http`) встаёт на первом СВОБОДНОМ. Человек
+/// скопировал бы из карточки адрес, по которому никто не отвечает: один
+/// вопрос «какой порт слушаем» с двумя ответами — главный разряд дефектов
+/// этого дерева. Поэтому оно стоит здесь, в обёртке, которую все пять дорог
+/// зовут ДО того, как окно нарисует карточку и сеанс займёт порты.
+///
+/// **Признак живого коннектора — настоящий, а не литерал** (см. докстроку
+/// `ports::agent_port`): улаживание зовут и при живом коннекторе —
+/// перечитывание в окне, «Сохранить», `run_mcp`, — и тогда наш собственный
+/// слушатель прочитался бы занятым, номер уехал бы на соседний, а человеку
+/// показали бы мёртвый адрес.
+///
+/// Отказ подбора молча оставляет `None` — тогда `ports()` отдаёт основание, и
+/// слушатель скажет словом при `bind` (`listen::run`, ветвь занятого третьего
+/// порта: она не роняет включение доступа). Своего отказа здесь нет по тому
+/// же доводу, что у соседей: улаживание зовут пять дорог, и ни одна не про
+/// порты.
+pub(crate) fn settle_agent_port_in(dir: &Path, cfg: &mut Cfg, busy: &dyn Fn(u16) -> bool, connector_alive: bool) {
+    if let Ok(port) = crate::ports::agent_port(dir, busy, connector_alive) {
+        cfg.resolved_agent_port = Some(port);
+    }
+}
+
 /// Каталог состояния, подставленный тестом: потоко-локальная переменная,
 /// которую тест ставит сам (`with_state_dir_for_test`). Живёт только в
 /// тестовой сборке.
@@ -311,8 +339,13 @@ pub(crate) fn with_state_dir_for_test<T>(dir: &Path, f: impl FnOnce() -> T) -> T
 #[cfg(not(test))]
 pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
     let dir = state_dir();
+    // Признак живого коннектора считается ОДИН раз на все улаживания: два
+    // замера подряд могли бы разойтись между собой, и тогда пара и третий
+    // порт решали бы «занято нами или чужим» по-разному.
+    let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
     settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
-    settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, !matches!(crate::allow::connector_alive(kit), crate::door::Served::No));
+    settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
+    settle_agent_port_in(&dir, cfg, &crate::ports::port_is_busy, alive);
 }
 
 /// Та же обёртка в тестовой сборке: каталог берётся из потоко-локальной
@@ -324,13 +357,10 @@ pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
 #[cfg(test)]
 pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
     if let Some(dir) = test_state_dir::get() {
+        let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
         settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
-        settle_bridge_shift_in(
-            &dir,
-            cfg,
-            &crate::ports::port_is_busy,
-            !matches!(crate::allow::connector_alive(kit), crate::door::Served::No),
-        );
+        settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
+        settle_agent_port_in(&dir, cfg, &crate::ports::port_is_busy, alive);
     }
 }
 
@@ -3951,6 +3981,73 @@ mod tests {
             "повторное улаживание в одном сеансе не должно уезжать на соседний порт из-за собственного слушателя"
         );
         drop(our_listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Третий порт улаживается там же, где оба соседа, и читатель видит
+    /// НАЩУПАННЫЙ номер, а не основание-константу.
+    ///
+    /// Без этого улаживания `Cfg::ports().agent` отдаёт `ports::HTTP_BASE`
+    /// всем, кто спросит, — а слушатель встаёт на следующем свободном. Человек
+    /// скопировал бы из карточки адрес, по которому никто не отвечает: две
+    /// меры на один вопрос «какой порт слушаем», главный разряд дефектов этого
+    /// дерева.
+    ///
+    /// Пара при этом НЕ двигается (решение владельца 2.11, проверка 9 спеки):
+    /// её числа люди вписали в настройки своих агентов руками.
+    #[test]
+    fn the_agent_port_is_settled_beside_both_neighbours() {
+        let dir = mcp_test_dir("settle-agent");
+        let mut cfg = crate::cfg::filled_for_test();
+        let pair = (cfg.ports().mcp, cfg.ports().vrunner);
+        assert_eq!(cfg.ports().agent, crate::ports::HTTP_BASE, "до улаживания читатель видит основание");
+        settle_agent_port_in(&dir, &mut cfg, &|p| p == crate::ports::HTTP_BASE, false);
+        assert_eq!(cfg.ports().agent, crate::ports::HTTP_BASE + 1, "читатель видит нащупанный номер");
+        assert_eq!((cfg.ports().mcp, cfg.ports().vrunner), pair, "пара из-за третьего не поехала");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Живой коннектор — и номер НЕ уезжает, хотя порт читается занятым:
+    /// занимает его наш же слушатель.
+    ///
+    /// Довод — плановый, не теоретический: улаживание зовут пять дорог, и три
+    /// из них (перечитывание в окне, «Сохранить», `run_mcp`) случаются при
+    /// живом коннекторе. Передай сюда `connector_alive` литералом `false`, и
+    /// на первом же «Сохранить» в файл легло бы 7842, окно показало бы адрес,
+    /// по которому никто не отвечает, а правило в средствах защиты смотрело бы
+    /// в прежний номер.
+    #[test]
+    fn asking_twice_at_a_live_connector_does_not_move_the_agent_port() {
+        let dir = mcp_test_dir("settle-agent-alive");
+        let mut cfg = crate::cfg::filled_for_test();
+        settle_agent_port_in(&dir, &mut cfg, &|_| false, false);
+        let settled = cfg.ports().agent;
+        // Свежая `Cfg`, как после «Сохранить»: сеансовый факт снова пуст, а
+        // порт теперь занят — нами самими.
+        let mut again = crate::cfg::filled_for_test();
+        settle_agent_port_in(&dir, &mut again, &|p| p == settled, true);
+        assert_eq!(again.ports().agent, settled, "при живом коннекторе свой же слушатель не повод уезжать");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Третий порт улаживает ТА ЖЕ обёртка, что и оба соседа, — то есть он
+    /// проставлен ко времени, когда его прочтут: все пять дорог зовут её
+    /// раньше, чем окно рисует карточку и чем сеанс занимает порты.
+    ///
+    /// Этот тест и есть сторож порядка. Снимите зов третьего из обёртки, и
+    /// тесты выше останутся зелёными — они проверяют `_in`, а в бою его никто
+    /// не позовёт.
+    #[test]
+    fn the_wrapper_settles_all_three_ports() {
+        let dir = mcp_test_dir("settle-all-three");
+        let kit = Kit::at(&dir);
+        with_state_dir_for_test(&dir, || {
+            let mut cfg = crate::cfg::filled_for_test();
+            settle_chosen_ports(&mut cfg, &kit);
+            assert!(cfg.resolved_http_port.is_some(), "порт публикации улажен");
+            assert!(cfg.resolved_bridge_shift.is_some(), "сдвиг пары улажен");
+            assert!(cfg.resolved_agent_port.is_some(), "третий порт улажен");
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

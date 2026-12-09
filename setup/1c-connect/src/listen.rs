@@ -172,10 +172,19 @@ impl Bridge {
 pub type ToChannel =
     std::sync::Arc<dyn Fn(crate::ops_host::McpServer, TcpStream) -> Result<tokio::sync::oneshot::Receiver<()>, String> + Send + Sync>;
 
+/// `keys` — ключи карточек этого рабочего места: по ним слушатель агентского
+/// клиента (`http::serve_http`) узнаёт пришедшего. Приходят они ПАРАМЕТРОМ, а
+/// не открываются здесь: один `Keys` на процесс заводит тот, кто держит сеанс
+/// (`agentkey::shared`), и строка, выданная окном, обязана узнаваться
+/// слушателем — то есть память у них одна, а не две похожие.
+///
+/// Отказ открытия приезжает сюда `Err`, а не пустотой: «ключи не открылись» и
+/// «дорога по адресу не нужна» — разные случаи, и у первого свои слова.
 pub async fn run(
     serve: Arc<Serve>,
     ports: Ports,
     toward: Toward,
+    keys: Result<Arc<crate::agentkey::Keys>, String>,
     on_event: impl Fn(Event),
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
@@ -195,6 +204,42 @@ pub async fn run(
     // ЗДЕСЬ стоила того, что связь переставала подниматься вовсе, а карточка
     // навсегда застревала на «Включаю…» (30.10).
     on_event(Event::Ok(format!("Доступ к 1С включён: порты {} и {}", ports.mcp, ports.vrunner)));
+    // Третий порт — слушатель агентского клиента, пришедшего по АДРЕСУ, и
+    // поднимается он вместе с сеансом: выключатель отпускает его тем же
+    // `stop`, которым гасит пару («выключено значит выключено, а не кроме вот
+    // этого», догма владельца 26.10).
+    //
+    // **Только там, где база здесь.** К чужой базе эта дорога не ведёт вовсе
+    // (анти-цель спеки): при `Toward::Channel` мост стоит на той машине, и
+    // порт, по которому никто не отвечает по делу, хуже отсутствующего.
+    //
+    // **Занятый третий порт НЕ роняет включение** (пункт 3 «на что смотреть
+    // ревьюеру»): номер его человек нигде не задавал, и отказать ему текстом
+    // про незнакомое число значило бы отнять у него и пару, которая встала.
+    // Поэтому здесь предупреждение, а не `?`.
+    let agent_listener = match (&toward, keys) {
+        (Toward::Child, Ok(keys)) => match bind_loopback_all(ports.agent).await {
+            Ok(listeners) => {
+                let (serve, stop) = (serve.clone(), stop.clone());
+                Some(tokio::spawn(async move {
+                    if let Err(why) = crate::http::serve_http(listeners, keys, serve, stop).await {
+                        crate::debug::aside(|| format!("слушатель агента кончился: {why}"));
+                    }
+                }))
+            }
+            Err(e) => {
+                on_event(Event::Warn(format!("агентский клиент по адресу обслуживаться не будет: {e}")));
+                None
+            }
+        },
+        // Ключи не открылись — своя беда и свои слова: номер порта тут не при
+        // чём, и называть его было бы ложным следом.
+        (Toward::Child, Err(why)) => {
+            on_event(Event::Warn(format!("агентский клиент по адресу обслуживаться не будет: ключи карточек не открылись — {why}")));
+            None
+        }
+        (Toward::Channel(_), _) => None,
+    };
     // Пара (задача моста, дубликат дескриптора) на каждое живое соединение.
     // Задача снимается из списка сама, как только закончилась — иначе список
     // и число открытых дескрипторов растут без предела за долгий рабочий
@@ -227,6 +272,14 @@ pub async fn run(
                     }
                     for (_, w) in &piped {
                         let _ = w.shutdown(Shutdown::Both);
+                    }
+                    // Слушатель агента слышит тот же `stop` и уходит сам;
+                    // снятие задачи здесь — затем, что `run` возвращается
+                    // РАНЬШЕ, чем его такт приёма успеет дочитать сигнал, а
+                    // порт обязан быть отпущен к тому моменту, когда человек
+                    // прочитал «выключено».
+                    if let Some(task) = &agent_listener {
+                        task.abort();
                     }
                     return Ok(());
                 }
@@ -429,7 +482,8 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, move |e| on_event(e), stop_rx).await });
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
         for _ in 0..50 {
@@ -488,6 +542,116 @@ mod tests {
         assert!(v6.is_some(), "второе семейство тоже наше");
     }
 
+    /// Занятый ТРЕТИЙ порт не роняет включение доступа к 1С (пункт 3 «на что
+    /// смотреть ревьюеру», проверка 9 спеки): пара поднимается, связь встаёт,
+    /// а о слушателе агентского клиента говорится словом в журнал.
+    ///
+    /// Довод не теоретический: третий номер человек нигде не задавал, и
+    /// уронить им ВСЁ включение значило бы отказать человеку текстом про
+    /// порт, о котором он не знает.
+    #[tokio::test]
+    async fn a_busy_http_port_does_not_break_turning_access_on() {
+        let cfg = crate::cfg::filled_for_test();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
+        let (kit, dir) = fake_kit();
+        let ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
+        let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), ports, Arc::new(AtomicBool::new(true))));
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let held = std::net::TcpListener::bind(("127.0.0.1", agent_port)).unwrap();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (on_event, events) = recording_sink();
+
+        let task = tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
+        for _ in 0..100 {
+            if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let said: Vec<Event> = events.lock().unwrap().clone();
+        assert!(
+            said.iter().any(|e| matches!(e, Event::Ok(s) if s.contains(&mcp_port.to_string()))),
+            "пара поднялась, несмотря на занятый третий: {said:?}"
+        );
+        assert!(
+            said.iter().any(|e| matches!(e, Event::Warn(s) if s.contains(&agent_port.to_string()))),
+            "про третий порт сказано словом: {said:?}"
+        );
+        stop_tx.send(true).unwrap();
+        assert!(task.await.unwrap().is_ok());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Свободный третий порт — слушатель агентского клиента встаёт вместе с
+    /// сеансом, а выключатель его отпускает: «выключено значит выключено, а не
+    /// кроме вот этого» (догма владельца 26.10).
+    #[tokio::test]
+    async fn the_agent_listener_comes_up_with_the_session_and_goes_with_it() {
+        let cfg = crate::cfg::filled_for_test();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
+        let (kit, dir) = fake_kit();
+        let ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
+        let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), ports, Arc::new(AtomicBool::new(true))));
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (on_event, events) = recording_sink();
+
+        let task = tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), move |e| on_event(e), stop_rx).await });
+        for _ in 0..100 {
+            if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Порт занят НАМИ: занять его снова нельзя, пока сеанс жив.
+        assert!(std::net::TcpListener::bind(("127.0.0.1", agent_port)).is_err(), "слушатель агента занял третий порт");
+
+        stop_tx.send(true).unwrap();
+        assert!(task.await.unwrap().is_ok());
+        // Порт отпущен вместе с сеансом. Ждём терпеливо: задача приёма узнаёт
+        // о выключателе своим тактом, а не нашим.
+        let mut freed = false;
+        for _ in 0..100 {
+            if std::net::TcpListener::bind(("127.0.0.1", agent_port)).is_ok() {
+                freed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(freed, "выключатель отпустил третий порт");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// База на другом компьютере — слушателя агентского клиента здесь нет
+    /// вовсе: к чужой базе эта дорога не ведёт (анти-цель спеки «Ключ у
+    /// карточки, чья база не здесь»), а порт, на котором никто не отвечает по
+    /// делу, хуже отсутствующего.
+    #[tokio::test]
+    async fn no_agent_listener_where_the_base_is_on_another_computer() {
+        let cfg = crate::cfg::filled_for_test();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
+        let (kit, dir) = fake_kit();
+        let ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
+        let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), ports, Arc::new(AtomicBool::new(true))));
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (on_event, events) = recording_sink();
+        let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
+
+        let task = tokio::spawn(async move { run(serve, ports, Toward::Channel(channel), Ok(keys), move |e| on_event(e), stop_rx).await });
+        for _ in 0..100 {
+            if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(std::net::TcpListener::bind(("127.0.0.1", agent_port)).is_ok(), "третий порт никто не занял");
+        stop_tx.send(true).unwrap();
+        assert!(task.await.unwrap().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Отключённый IPv6 — не отказ: занимать нечего, работаем на IPv4. Падать
     /// мы обязаны только на `AddrInUse`, то есть когда порт правда занят.
     #[tokio::test]
@@ -508,7 +672,8 @@ mod tests {
         let (_stop_tx, stop_rx) = watch::channel(false);
 
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
-        let r = run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await;
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let r = run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await;
         let err = r.unwrap_err().to_string();
         assert!(err.contains(&vrunner_port.to_string()), "{err}");
 
@@ -557,7 +722,8 @@ mod tests {
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", mcp_port)).await {
@@ -595,7 +761,8 @@ mod tests {
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
-        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, |_: Event| {}, stop_rx).await });
+        let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
+        let task = tokio::spawn(async move { run(serve, run_ports, Toward::Child, Ok(keys), |_: Event| {}, stop_rx).await });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", vrunner_port)).await {

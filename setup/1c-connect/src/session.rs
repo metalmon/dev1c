@@ -556,7 +556,17 @@ pub fn start_with_enabled(
             // `2026-11-11-env-removal.md`). Поднять туннель этой развилкой стало невыразимо, а не запрещено условием.
             let combo = crate::cfg::Combo::of(cfg.current());
             let toward = crate::listen::Toward::of(combo, wiring.to_channel.clone());
-            let r = crate::listen::run(serve, active_ports, toward, on_event, stop_rx).await;
+            // Ключи карточек — ОДИН экземпляр на процесс (`agentkey::shared`):
+            // строка, рождённая окном, обязана узнаваться слушателем, а
+            // забытая при удалении карточки — исчезать у обоих.
+            //
+            // Отказ открытия едет внутрь КАК ОТКАЗ, а не сворачивается здесь в
+            // пустоту: решать, что делать без ключей, обязан тот, кто поднимает
+            // слушателя, — иначе «ключей нет» и «дорога по адресу не нужна»
+            // стали бы одним и тем же значением, и второй случай молча получил
+            // бы слова первого.
+            let keys = crate::agentkey::shared(kit.state());
+            let r = crate::listen::run(serve, active_ports, toward, keys, on_event, stop_rx).await;
             // Сеанс кончился — снимаем объявление: обслуживать вызовы по каналу больше нечем, и отказ скажет об этом словами.
             wiring.serving.clear();
             on_state(State::ended(&r));

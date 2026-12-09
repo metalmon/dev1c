@@ -75,6 +75,31 @@ struct KeysFile {
     keys: Vec<Row>,
 }
 
+/// Один `Keys` на процесс и на каталог состояния — и это ЕДИНСТВЕННАЯ
+/// память выданных строк в программе.
+///
+/// **Зачем он один** (находка 3 ревью задачи 2). Строка ключа живёт в памяти
+/// того `Keys`, что её выдал (поле `issued`), и больше нигде: на диске —
+/// только отпечаток. Завели бы окно и слушатель по своему экземпляру — и
+/// первое же рождение ключа (`of` у карточки, которой ключа не выдавали)
+/// случилось бы в памяти окна, а `forget` при удалении карточки вычистил бы
+/// диск, не тронув память слушателя. Один экземпляр на процесс — один ответ на
+/// вопрос «чей это ключ и что показать человеку».
+///
+/// **Каталогом, а не просто `OnceLock`**: прогон идёт в несколько потоков, и
+/// каждый тест держит свой временный каталог состояния. Один экземпляр на
+/// процесс без оглядки на каталог отдал бы второму тесту ключи первого.
+pub fn shared(state_dir: &Path) -> Result<std::sync::Arc<Keys>, String> {
+    static ALL: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Arc<Keys>>>> = std::sync::OnceLock::new();
+    let mut all = ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(keys) = all.get(state_dir) {
+        return Ok(keys.clone());
+    }
+    let keys = std::sync::Arc::new(Keys::open(state_dir)?);
+    all.insert(state_dir.to_path_buf(), keys.clone());
+    Ok(keys)
+}
+
 /// Ключи карточек этого рабочего места — по одному на карточку.
 pub struct Keys {
     path: PathBuf,

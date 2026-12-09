@@ -144,8 +144,32 @@ impl AgentListener {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set(&self, port: Option<u16>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = port;
+    /// Объявить номер на время жизни возвращённого сторожа — и снять его,
+    /// когда тот уйдёт.
+    ///
+    /// **Сторожем, а не парой вызовов** (находка 1 повторного ревью задачи 3).
+    /// Прежде номер снимался одной строкой в ветви остановки, и этого было
+    /// мало: `run` уходит и отказом (двадцать подряд неудачных `accept` —
+    /// кончились дескрипторы), а тогда снятие миновалось. Сеанс падал,
+    /// карточка краснела, а номер мёртвого слушателя продолжал отдаваться —
+    /// ровно та болезнь, от которой лечила сама находка 1 первого круга:
+    /// человеку показали бы адрес и ключ к тому, чего нет.
+    ///
+    /// Со сторожем снятие не забывается ни на одной дороге: он уходит вместе
+    /// с кадром `run`, чем бы тот ни кончился.
+    fn announce(&self, port: u16) -> Announced<'_> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(port);
+        Announced(self)
+    }
+}
+
+/// Пока он жив — номер объявлен; ушёл — снят. Единственный писатель ячейки
+/// `AgentListener` (докстрока `AgentListener::announce`).
+pub struct Announced<'a>(&'a AgentListener);
+
+impl Drop for Announced<'_> {
+    fn drop(&mut self) {
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -341,13 +365,18 @@ pub async fn run(
             Ok(listeners) => {
                 let (serve, stop) = (serve.clone(), stop.clone());
                 // Номер объявляется ПОСЛЕ удавшегося `bind` и только им: до
-                // этой строки его не знает никто, кроме подбора.
-                agent.set(Some(ports.agent));
-                Some(tokio::spawn(async move {
+                // этой строки его не знает никто, кроме подбора. Снимается он
+                // сторожем, уходящим вместе с кадром этой функции, — чем бы
+                // она ни кончилась (`AgentListener::announce`).
+                let announced = agent.announce(ports.agent);
+                let task = tokio::spawn(async move {
                     if let Err(why) = crate::http::serve_http(listeners, keys, serve, stop).await {
                         crate::debug::aside(|| format!("слушатель агента кончился: {why}"));
                     }
-                }))
+                });
+                // Сторож едет в паре с задачей: они живут ровно одинаково, и
+                // отдельной переменной, которую можно забыть снять, тут нет.
+                Some((task, announced))
             }
             Err(e) => {
                 on_event(Event::Say(format!("агентский клиент по адресу обслуживаться не будет: {e}")));
@@ -395,10 +424,6 @@ pub async fn run(
                     for (_, w) in &piped {
                         let _ = w.shutdown(Shutdown::Both);
                     }
-                    // Слушателя агента больше нет — и первое, что об этом
-                    // говорится, это пустая ячейка: показывать адрес, которого
-                    // не слушают, нельзя (`AgentListener`).
-                    agent.set(None);
                     // **Порт отпускает не этот `abort`.** Он снимает лишь
                     // обёртку `serve_http`, а слушатели живут в задачах,
                     // которые она народила (`http::serve_on`), и до них abort
@@ -407,7 +432,7 @@ pub async fn run(
                     // падение рантайма сеанса (`session.rs`, `drop(rt)`).
                     // Снятие здесь — только чтобы обёртка не ждала их зря
                     // после того, как `run` уже вернулся.
-                    if let Some(task) = &agent_listener {
+                    if let Some((task, _)) = &agent_listener {
                         task.abort();
                     }
                     return Ok(());
@@ -602,14 +627,14 @@ mod tests {
     #[tokio::test]
     async fn both_listeners_come_up_and_a_connection_reaches_the_bridge() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port, http_port) = test_ports();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
         let (kit, dir) = fake_kit();
         let (bridge_log, bridge_seen) = recording_sink();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, bridge_log, serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
         let (on_event, events) = recording_sink();
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
         let task = tokio::spawn(async move {
             run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), move |e| on_event(e), stop_rx).await
@@ -711,6 +736,37 @@ mod tests {
         drop(listeners);
     }
 
+    /// **Объявленный номер снимается на ЛЮБОМ выходе, а не только на
+    /// остановке** (находка 1 повторного ревью задачи 3).
+    ///
+    /// Прежде снятие стояло одной строкой в ветви `stop`, и `run`, ушедший
+    /// отказом (двадцать подряд неудачных `accept` — кончились дескрипторы),
+    /// его миновал: сеанс падал, карточка краснела, а `Session::agent_port()`
+    /// продолжал отдавать номер мёртвого слушателя — и задача 5 показала бы
+    /// человеку адрес и ключ к тому, чего нет.
+    ///
+    /// Сторож (`Announced`) делает забывчивость невозможной: он уходит вместе
+    /// с кадром, чем бы тот ни кончился. Тест изображает именно выход —
+    /// кадром, который кончается отказом.
+    #[test]
+    fn the_announced_port_is_taken_back_on_any_exit_not_only_on_stop() {
+        let agent = AgentListener::default();
+        assert_eq!(agent.port(), None, "до `bind` номера не знает никто");
+
+        // Отдельная функция, а не замыкание на месте: кадр обязан быть
+        // настоящим, иначе сторож ушёл бы не по выходу из него, а по концу
+        // выражения, и тест проверял бы не то.
+        fn ends_in_a_refusal(agent: &AgentListener) -> Result<(), ()> {
+            let _announced = agent.announce(7841);
+            assert_eq!(agent.port(), Some(7841), "пока сторож жив — номер объявлен");
+            Err(())
+        }
+        let failed = ends_in_a_refusal(&agent);
+
+        assert!(failed.is_err(), "кадр кончился отказом, а не остановкой");
+        assert_eq!(agent.port(), None, "и номер снят всё равно — иначе показали бы адрес мёртвого слушателя");
+    }
+
     /// Занятый ТРЕТИЙ порт не роняет включение доступа к 1С (пункт 3 «на что
     /// смотреть ревьюеру», проверка 9 спеки): пара поднимается, связь встаёт,
     /// а о слушателе агентского клиента говорится словом в журнал.
@@ -725,7 +781,7 @@ mod tests {
     /// процессу. Теперь ответ на «куда звать клиент» один, и даёт его только
     /// удавшийся `bind`.
     #[tokio::test]
-    async fn a_busy_http_port_does_not_break_turning_access_on() {
+    async fn a_busy_agent_port_does_not_break_turning_access_on() {
         let cfg = crate::cfg::filled_for_test();
         let (mcp_port, vrunner_port, agent_port) = test_ports();
         let (kit, dir) = fake_kit();
@@ -859,14 +915,14 @@ mod tests {
     #[tokio::test]
     async fn a_busy_port_fails_the_whole_session_and_frees_the_first_listener() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port, http_port) = test_ports();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let busy = std::net::TcpListener::bind(("127.0.0.1", vrunner_port)).unwrap();
         let (_stop_tx, stop_rx) = watch::channel(false);
 
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
         let r = run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await;
         let err = r.unwrap_err().to_string();
@@ -911,12 +967,12 @@ mod tests {
     #[tokio::test]
     async fn stop_closes_accepted_connections() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port, http_port) = test_ports();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
         let task =
             tokio::spawn(
@@ -953,12 +1009,12 @@ mod tests {
     #[tokio::test]
     async fn a_broken_kit_answers_every_request_with_a_refusal_and_keeps_the_connection_open() {
         let cfg = crate::cfg::filled_for_test();
-        let (mcp_port, vrunner_port, http_port) = test_ports();
+        let (mcp_port, vrunner_port, agent_port) = test_ports();
         let (kit, dir) = fake_kit();
-        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let serve_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let serve = Arc::new(Serve::new(&cfg, &kit, Arc::new(|_: Event| {}), serve_ports, Arc::new(AtomicBool::new(true))));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: http_port };
+        let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
         let task =
             tokio::spawn(

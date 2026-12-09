@@ -817,6 +817,12 @@ mod tests {
             tightened(&mine, theirs).access().to_string()
         };
         assert_eq!(through(Incoming::Local("поток агента")), "read_write", "второй стороны нет — запрещать некому");
+        // Агентский клиент по АДРЕСУ — третий названный случай, и таблица
+        // обязана перебирать его тоже (находка 5 повторного ревью задачи 3):
+        // без этой строки подмена его арма в `Incoming::split` прогон не
+        // уронила бы, а докстрока выше обещает обратное — «ослабь дорогу, и
+        // проверка покраснеет».
+        assert_eq!(through(Incoming::AgentClient("поток клиента")), "read_write", "на петле потолок ставит только карточка");
         assert_eq!(through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full)), "read_write", "та сторона не запрещает");
         assert_eq!(
             through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::ReadOnly)),

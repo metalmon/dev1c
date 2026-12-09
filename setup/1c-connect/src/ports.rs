@@ -156,7 +156,7 @@ pub fn shift(state_dir: &Path, busy: &dyn Fn(u16) -> bool, connector_alive: bool
 ///
 /// Отсюда зазор: 7841 — первое круглое число выше 7830. Округлять его обратно
 /// к 7791 нельзя, пока `RANGE` и `BRIDGE` те же; за этим стоит тест
-/// `the_http_base_lies_above_everything_the_pair_can_take`, который считает
+/// `the_agent_base_lies_above_everything_the_pair_can_take`, который считает
 /// границу из самих констант.
 pub const HTTP_BASE: u16 = 7841;
 
@@ -523,7 +523,7 @@ mod tests {
     /// этого не поймала бы. Границы здесь считаются из самих констант нарочно:
     /// тест краснеет и на правку `RANGE`, и на правку любого из оснований.
     #[test]
-    fn the_http_base_lies_above_everything_the_pair_can_take() {
+    fn the_agent_base_lies_above_everything_the_pair_can_take() {
         let highest_of_the_pair = BRIDGE.iter().max().unwrap() + RANGE - 1;
         assert!(
             HTTP_BASE > highest_of_the_pair,
@@ -536,8 +536,8 @@ mod tests {
     /// испорченная строка (обрыв записи, правка руками) запирала бы доступ
     /// агентского клиента навсегда — файл-то цел с виду.
     #[test]
-    fn a_broken_http_state_file_is_a_reason_to_choose_again() {
-        let dir = tmp("http-broken");
+    fn a_broken_agent_state_file_is_a_reason_to_choose_again() {
+        let dir = tmp("agent-broken");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(AGENT_FILE), "мусор").unwrap();
         assert_eq!(agent_port(&dir, &never_busy), Ok(HTTP_BASE));
@@ -554,8 +554,8 @@ mod tests {
     /// владельца 2.11); будь у третьего общая с ними мера, одна занятая дырка
     /// двигала бы всю семью и увела бы у человека то, что он уже записал.
     #[test]
-    fn the_http_port_does_not_move_the_pair() {
-        let dir = tmp("http-busy-base");
+    fn the_agent_port_does_not_move_the_pair() {
+        let dir = tmp("agent-busy-base");
         let busy = |p: u16| p == HTTP_BASE;
         assert_eq!(agent_port(&dir, &busy), Ok(HTTP_BASE + 1), "третий уехал на следующий свободный");
         assert_eq!(pick_shift(&busy), Ok(0), "а пара осталась на прежних числах");
@@ -591,7 +591,7 @@ mod tests {
     /// агентский клиент — прыгающий при каждом запуске номер обнуляет и то, и
     /// другое (тот же довод, что у `choose`).
     #[test]
-    fn a_free_remembered_http_port_wins_over_the_base() {
+    fn a_free_remembered_agent_port_wins_over_the_base() {
         let dir = tmp("agent-remembered-free");
         let remembered = HTTP_BASE + 4;
         std::fs::create_dir_all(&dir).unwrap();
@@ -626,7 +626,7 @@ mod tests {
     /// показало бы человеку «0». Номер выше полосы — та же порча: его никогда
     /// не выбирал `pick`.
     #[test]
-    fn a_remembered_http_port_outside_the_band_is_chosen_anew() {
+    fn a_remembered_agent_port_outside_the_band_is_chosen_anew() {
         for garbage in ["0", "80", "65535"] {
             let dir = tmp(&format!("agent-out-of-band-{garbage}"));
             std::fs::create_dir_all(&dir).unwrap();

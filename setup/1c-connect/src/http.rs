@@ -1,0 +1,502 @@
+//! Слушатель агентского клиента: HTTP на третьем порту, а за ним — тот же
+//! мост, что обслуживает местного агента по петле и гостя из двери.
+//!
+//! Замысел целиком — `docs/superpowers/specs/2026-12-09-local-access-design.md`,
+//! часть 1. Коротко, зачем он вообще: клиент в вебвью дочернего процесса не
+//! запускает, ему нужен АДРЕС, а на местном порту моста лежит не HTTP, а
+//! поток MCP как есть.
+//!
+//! **Второго пути к базе здесь нет** (анти-цель спеки). Запрос уходит в тот
+//! же `bridge::pipe_jsonrpc`, что обслуживает местного агента и гостя, —
+//! значит выключатель, потолок записи, страж публикации и журнал действуют и
+//! на этой дороге, и действуют они одной мерой, а не похожей.
+//!
+//! **Личность клиента — ключ карточки** (`agentkey::Keys`), а не сессия MCP:
+//! сессия про разговор, а не про того, кто пришёл. Ритуала разрешения у этой
+//! дороги нет по замыслу — «кто знает ключ, тот и заходит» (решение владельца
+//! 9.12).
+
+use crate::agentkey::Keys;
+use crate::cfg::CardId;
+use crate::ops_host::McpServer;
+use crate::session::{Incoming, Serve, Served};
+use http_body_util::BodyExt;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+/// Единственный путь этой дороги. Иные — 404 без тела (спека, 1.1).
+const PATH: &str = "/mcp";
+
+/// Отказ на ключ — ОДИН текст на три случая: ключа нет вовсе, ключ не наш,
+/// ключ не той карточки, что обслуживается сейчас.
+///
+/// **Одни слова на все три — решение спеки (2.4), а не экономия письма.**
+/// Отказ не должен становиться способом перебирать чужие строки: различи их
+/// словами, и предъявивший случайную строку узнал бы, какая из них «почти
+/// подошла». Третий случай тут же: у человека с двумя карточками ключ
+/// нетекущей — такой же «не тот», и говорить ему, какая карточка текущая,
+/// незачем (поля адреса и ключа у нетекущей не показываются вовсе — задача 4).
+pub const NO_KEY: &str =
+    "Ключ для агента не подошёл. Скопируйте строку «Ключ для агента» из карточки в программе на этом компьютере и вставьте её в настройки своего клиента.";
+
+/// Второй одновременный клиент по тому же ключу.
+///
+/// **Отказ, а не очередь, и довод не вкусовой** (спека, 1.2): мост держит ОДНО
+/// рукопожатие на ребёнка и ключует незавершённые вызовы номером JSON-RPC — у
+/// двух независимых клиентов номера столкнутся, и ответ уедет не тому.
+/// Переразметки номеров эта работа не делает.
+pub const BUSY_KEY: &str =
+    "По этому ключу прямо сейчас идёт другой разговор. Дождитесь ответа на него и повторите: одним ключом работает один клиент.";
+
+/// Наша беда, а не беда пришедшего: ключи карточек не прочитались (занятый
+/// замок файла — это «не знаю», а не «нет», `Keys::card_of`).
+pub const NOT_SURE: &str = "Сейчас не ответить: ключи карточек этого компьютера не прочитались. Повторите через минуту.";
+
+/// Запрос дошёл, а ответа от 1С не дождались.
+pub const NO_ANSWER: &str =
+    "Ответа от 1С не дождались. Повторите запрос; если это повторяется, посмотрите журнал в программе на этом компьютере.";
+
+/// Тело запроса — не одно сообщение JSON-RPC.
+///
+/// Связку сообщений одним телом эта дорога не принимает, и это не упущение:
+/// связок нет в самом договоре MCP с редакции 2025-06-18, а мост читает
+/// поток построчно — связка уехала бы ему одной строкой, которую он не
+/// разберёт.
+pub const NOT_ONE_MESSAGE: &str = "Запрос не понят: ожидается одно сообщение, а не связка и не пустое тело.";
+
+/// Сколько ждём ответа от 1С на один запрос. Долго нарочно: выгрузка
+/// конфигурации и тяжёлый запрос к базе идут минутами, а оборванный на
+/// середине вызов человек прочитает как «инструменты не работают».
+///
+/// Срок истёк — ребёнок уходит целиком (`Children::drop_card`), а не остаётся
+/// с неприбранным ответом в трубе: та строка была бы прочитана как ответ на
+/// СЛЕДУЮЩИЙ запрос, то есть ответ уехал бы не тому — ровно то, против чего
+/// стоит `BUSY_KEY`.
+const ANSWER_WAIT: Duration = Duration::from_secs(600);
+
+/// Через сколько молчания ребёнок неиспользуемого ключа уходит сам. Срок
+/// называет исполнитель (спека, «Что остаётся исполнителю»); полчаса — это
+/// обеденный перерыв человека, после которого держать живой `mcp-1c` и сеанс
+/// 1С под ним не за что.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Что делать с запросом — решение целиком, без провода.
+///
+/// Отдельно от hyper затем, что проверяется оно и тестом без сети, и живым
+/// клиентом, а решается в одном месте: иначе «пускать ли» отвечали бы разбор
+/// пути и разбор ключа порознь.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Verdict {
+    /// Иной путь — 404 без тела (спека, 1.1).
+    NoSuchPath,
+    /// Не `POST`: потока, который мы могли бы наполнять сами, у этой дороги
+    /// нет вовсе, и `GET /mcp` обещать его не вправе (спека, 1.2).
+    WrongWay,
+    /// Отказ словами — с кодом, который этим словам подходит.
+    Refused(u16, &'static str),
+    /// В мост, и вот чья это карточка.
+    ToBridge(CardId),
+}
+
+/// Ключ из запроса — заголовком или строкой запроса.
+///
+/// **Оба способа принимаются** (спека, 2.2): замерено по клиенту владельца —
+/// он везёт `Authorization: Bearer`; строка запроса `?k=` остаётся тем
+/// клиентам, у которых отдельного поля нет вовсе.
+pub(crate) fn key_of(auth: Option<&str>, query: Option<&str>) -> Option<String> {
+    if let Some(bearer) = auth.and_then(|a| a.trim().strip_prefix("Bearer ")) {
+        let bearer = bearer.trim();
+        if !bearer.is_empty() {
+            return Some(bearer.to_string());
+        }
+    }
+    query?.split('&').filter_map(|p| p.strip_prefix("k=")).map(|v| v.trim().to_string()).find(|v| !v.is_empty())
+}
+
+/// Разбор запроса в решение. Проверки — по порядку спеки (2.4), и каждый
+/// отказ словами.
+pub(crate) fn verdict(method: &str, path: &str, key: Option<&str>, keys: &Keys, serve: &Serve) -> Verdict {
+    if path != PATH {
+        return Verdict::NoSuchPath;
+    }
+    if method != "POST" {
+        return Verdict::WrongWay;
+    }
+    let Some(key) = key else { return Verdict::Refused(401, NO_KEY) };
+    match keys.card_of(key) {
+        // Наша беда отделена от «ключ не наш» нарочно: занятый замок — это «не
+        // знаю», и сворачивать его в отказ пришедшему значило бы лгать ему о
+        // его же ключе (тот же довод, что у `Keys::card_of`).
+        Err(_) => Verdict::Refused(503, NOT_SURE),
+        Ok(None) => Verdict::Refused(401, NO_KEY),
+        // Та ли это карточка, что обслуживается прямо сейчас, — спрашивается
+        // ЕДИНСТВЕННОЙ мерой крейта (`Serve::is_for`, её же читает
+        // `session::Open::is_for` у прочих дорог). Второй вопрос «а база-то
+        // здесь?» здесь не нужен: когда базы здесь нет, сеанс уводит всё
+        // трубой в канал и этого слушателя не поднимает вовсе.
+        Ok(Some(card)) if !serve.is_for(&card) => Verdict::Refused(401, NO_KEY),
+        Ok(Some(card)) => Verdict::ToBridge(card),
+    }
+}
+
+/// Наша половина трубы к мосту: запрос пишется в неё, ответ читается из неё.
+type Pipe = Arc<tokio::sync::Mutex<tokio::io::BufReader<tokio::io::DuplexStream>>>;
+
+/// Живой мост по карточке — один дочерний `mcp-1c` на ключ (спека, 1.3).
+struct Child {
+    /// Отпечаток ключа, которым этот ребёнок рождён.
+    ///
+    /// Нужен затем, что перевыпуск — это отзыв (спека, 2.1): новый ключ той же
+    /// карточки даёт другой отпечаток, и ребёнок прежнего обязан уйти, а не
+    /// достаться предъявившему новый. Отпечаток, а не сама строка: секрета мы
+    /// не держим нигде, даже в памяти слушателя.
+    fingerprint: String,
+    pipe: Pipe,
+    /// Когда по этому ключу приходили последний раз — по нему ребёнок уходит
+    /// за молчанием (`IDLE`).
+    last: Instant,
+}
+
+/// Живые мосты этого слушателя — по одному на карточку.
+///
+/// **Ключ карты — карточка, а не строка ключа**, и это то же самое: у карточки
+/// ключ один (спека, 2.1), а строку секрета в памяти держать незачем.
+/// Перевыпуск различается отпечатком в `Child`.
+#[derive(Default)]
+pub struct Children(Mutex<HashMap<CardId, Child>>);
+
+impl Children {
+    /// Труба к живому мосту этой карточки: уже поднятая или только что
+    /// поднятая. Второй ответ — поднимали ли её сейчас (тогда вызывающий
+    /// отмечает приход клиента, `Keys::seen`).
+    ///
+    /// **Уборка здесь же, одним проходом, и поводов у неё два** — и оба те
+    /// самые, что назвали «на что смотреть ревьюеру»:
+    ///
+    /// - человек сменил текущую карточку: ребёнок прежней обязан уйти, иначе
+    ///   клиент продолжил бы работать с базой, которую уже отключили;
+    /// - по ключу долго не приходили: держать `mcp-1c` и сеанс 1С под ним не
+    ///   за что.
+    ///
+    /// ponytail: уборка идёт на ЗАПРОС, а не по будильнику — потолок назван:
+    /// простоявший ребёнок доживёт до следующего запроса любого ключа. Своего
+    /// такта заводить не за что: выключатель доступа к 1С рвёт весь сеанс
+    /// вместе со слушателем, а это и есть тот случай, когда уход обязан быть
+    /// немедленным.
+    fn pipe_for(&self, card: &CardId, fingerprint: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|whose, ch| ch.last.elapsed() < IDLE && serve.is_for(whose));
+        if let Some(ch) = all.get_mut(card) {
+            if ch.fingerprint == fingerprint {
+                ch.last = Instant::now();
+                return (ch.pipe.clone(), false);
+            }
+            // Ключ перевыпустили — прежний ребёнок уходит с роняемой трубой:
+            // мост увидит конец потока и опустит `mcp-1c` своим же порядком.
+            all.remove(card);
+        }
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        // Своего способа поднимать ребёнка здесь нет: дорога одна и та же, что
+        // у петли и у гостевой двери, — `Serve::serve`.
+        drop(serve.serve(Served::Mcp(McpServer::OneC), Incoming::AgentClient(theirs)));
+        let pipe: Pipe = Arc::new(tokio::sync::Mutex::new(tokio::io::BufReader::new(ours)));
+        all.insert(card.clone(), Child { fingerprint: fingerprint.to_string(), pipe: pipe.clone(), last: Instant::now() });
+        (pipe, true)
+    }
+
+    /// Забыть мост этой карточки — труба роняется, мост видит конец потока и
+    /// опускает ребёнка. Зовётся, когда разговор по трубе сорвался на
+    /// середине: оставить её значило бы отдать недочитанный ответ следующему
+    /// запросу (см. `ANSWER_WAIT`).
+    fn drop_card(&self, card: &CardId) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(card);
+    }
+
+    /// Сколько мостов живо — тестам, которым нужно увидеть ушедшего ребёнка.
+    #[cfg(test)]
+    fn live(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// Номер сообщения JSON-RPC, если он есть. Нет номера — это уведомление,
+/// ответа на него не бывает вовсе.
+fn id_of(msg: &serde_json::Value) -> Option<&serde_json::Value> {
+    msg.get("id").filter(|v| !v.is_null())
+}
+
+/// Один разговор по трубе: запрос туда, ответ оттуда.
+///
+/// `Ok(None)` — уведомление: ответа не будет, и ждать его значило бы висеть до
+/// `ANSWER_WAIT` на каждом `notifications/initialized`.
+async fn talk(
+    children: &Arc<Children>,
+    keys: &Arc<Keys>,
+    serve: &Arc<Serve>,
+    card: &CardId,
+    fingerprint: &str,
+    body: &[u8],
+) -> Result<Option<String>, (u16, &'static str)> {
+    let Ok(msg) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Err((400, NOT_ONE_MESSAGE));
+    };
+    if !msg.is_object() {
+        return Err((400, NOT_ONE_MESSAGE));
+    }
+    // Строка пересобирается компактной, а не везётся как пришла: мост читает
+    // поток ПОСТРОЧНО, и красиво напечатанный клиентом JSON уехал бы ему
+    // пятью строками, ни одна из которых не сообщение.
+    let line = format!("{msg}\n");
+    let want = id_of(&msg).cloned();
+    let (pipe, raised) = children.pipe_for(card, fingerprint, serve);
+    if raised {
+        // Приход клиента — в дневник ключа. Отказывать человеку из-за того, что
+        // отметка не легла, не за что: разговор от неё не зависит.
+        let _ = keys.seen(card);
+    }
+    // `try_lock`, а не ожидание: второй одновременный клиент получает отказ
+    // СЛОВАМИ (`BUSY_KEY`) — довод в его докстроке.
+    let Ok(mut guard) = pipe.try_lock() else {
+        return Err((409, BUSY_KEY));
+    };
+    if guard.write_all(line.as_bytes()).await.is_err() || guard.flush().await.is_err() {
+        children.drop_card(card);
+        return Err((503, NO_ANSWER));
+    }
+    let Some(want) = want else { return Ok(None) };
+    loop {
+        let mut got = String::new();
+        let read = tokio::time::timeout(ANSWER_WAIT, guard.read_line(&mut got)).await;
+        match read {
+            Ok(Ok(n)) if n > 0 => {}
+            // Конец потока, ошибка чтения или истёкший срок — всё это значит,
+            // что разговор по этой трубе продолжать нельзя.
+            _ => {
+                drop(guard);
+                children.drop_card(card);
+                return Err((503, NO_ANSWER));
+            }
+        }
+        let Ok(answer) = serde_json::from_str::<serde_json::Value>(&got) else { continue };
+        // Чужие строки пропускаем: мост может прислать уведомление сервера, и
+        // ждём мы ответ со СВОИМ номером, а не первый попавшийся.
+        if id_of(&answer) == Some(&want) {
+            return Ok(Some(got));
+        }
+    }
+}
+
+type Reply = hyper::Response<http_body_util::Full<hyper::body::Bytes>>;
+
+/// Слова человеку телом ответа. `text/plain`, а не JSON-RPC: это говорится
+/// ДО моста, то есть тому, кто ещё не разговор, а стук в дверь.
+fn words(code: u16, text: &str) -> Reply {
+    hyper::Response::builder()
+        .status(code)
+        .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(http_body_util::Full::new(hyper::body::Bytes::from(text.to_string())))
+        .expect("ответ словами собирается из своих же литералов")
+}
+
+/// Ответ моста — телом или одним событием потока, по `Accept` клиента (спека,
+/// 1.2).
+///
+/// ponytail: поток — ровно одно событие и конец. Своего потока, который мы
+/// наполняли бы сами, у этой дороги нет (`GET /mcp` — 405), так что событий
+/// на один запрос бывает ровно одно; настоящая многосерийность появится, когда
+/// появится, чем её наполнять.
+fn answer_body(json: String, sse: bool) -> Reply {
+    let (kind, text) = if sse { ("text/event-stream", format!("data: {json}\n\n")) } else { ("application/json", json) };
+    hyper::Response::builder()
+        .status(200)
+        .header(hyper::header::CONTENT_TYPE, kind)
+        .body(http_body_util::Full::new(hyper::body::Bytes::from(text)))
+        .expect("ответ моста собирается из своего же текста")
+}
+
+/// Один запрос целиком: разбор, решение, мост.
+async fn answer(
+    req: hyper::Request<hyper::body::Incoming>,
+    keys: Arc<Keys>,
+    serve: Arc<Serve>,
+    children: Arc<Children>,
+) -> Result<Reply, std::convert::Infallible> {
+    let (parts, body) = req.into_parts();
+    let auth = parts.headers.get(hyper::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let sse =
+        parts.headers.get(hyper::header::ACCEPT).and_then(|v| v.to_str().ok()).map(|a| a.contains("text/event-stream")).unwrap_or(false);
+    let key = key_of(auth.as_deref(), parts.uri.query());
+    let card = match verdict(parts.method.as_str(), parts.uri.path(), key.as_deref(), &keys, &serve) {
+        // Тела у 404 нет (спека, 1.1): сказать нечего — такого пути у нас не
+        // бывает, и объяснять чужому сканеру устройство программы незачем.
+        Verdict::NoSuchPath => {
+            return Ok(hyper::Response::builder().status(404).body(http_body_util::Full::default()).expect("пустой ответ"))
+        }
+        Verdict::WrongWay => {
+            let mut r = words(405, "Этим способом сюда не обращаются: сообщения приходят телом запроса.");
+            r.headers_mut().insert(hyper::header::ALLOW, hyper::header::HeaderValue::from_static("POST"));
+            return Ok(r);
+        }
+        Verdict::Refused(code, text) => return Ok(words(code, text)),
+        Verdict::ToBridge(card) => card,
+    };
+    // Отпечаток считается от той же строки, что предъявлена, и тем же
+    // приёмом, каким его считает хранилище ключей: второй способ «узнать
+    // ключ» здесь завести было бы ровно «две меры на один вопрос».
+    let fingerprint = crate::agentkey::fingerprint_of(key.as_deref().unwrap_or_default());
+    let body = match body.collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => return Ok(words(400, NOT_ONE_MESSAGE)),
+    };
+    match talk(&children, &keys, &serve, &card, &fingerprint, &body).await {
+        // Уведомление принято, отвечать нечем — 202 без тела, как велит
+        // договор провода.
+        Ok(None) => Ok(hyper::Response::builder().status(202).body(http_body_util::Full::default()).expect("пустой ответ")),
+        Ok(Some(json)) => Ok(answer_body(json, sse)),
+        Err((code, text)) => Ok(words(code, text)),
+    }
+}
+
+/// Слушатель агентского клиента: принимает на каждом из `listeners` и ведёт
+/// каждый запрос в мост.
+///
+/// **Адресов несколько, а слушатель один.** Петля — это ДВА семейства (спека,
+/// 1.1: иначе логический порт заберёт сосед), и собирает их
+/// `listen::bind_loopback_all` — единственный в крейте ответ на вопрос «что
+/// значит занять петлю». Отсюда и список вместо одного адреса: ответ «в сети»
+/// (задача 5) принесёт сюда адрес сегмента тем же списком.
+///
+/// Останавливается по `stop` — тому же, которым останавливается весь сеанс:
+/// выключили доступ к 1С, значит выключено и это (догма владельца 26.10), и
+/// порт отпущен целиком.
+pub async fn serve_http(
+    listeners: Vec<tokio::net::TcpListener>,
+    keys: Arc<Keys>,
+    serve: Arc<Serve>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
+    if listeners.is_empty() {
+        return Err("слушать агентский клиент негде: ни одного адреса не занято".to_string());
+    }
+    let children = Arc::new(Children::default());
+    let mut accepting = Vec::new();
+    for listener in listeners {
+        let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
+        let mut stop = stop.clone();
+        accepting.push(tokio::spawn(async move {
+            let mut errors = 0u32;
+            loop {
+                tokio::select! {
+                    r = listener.accept() => match r {
+                        Ok((stream, _)) => {
+                            errors = 0;
+                            let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
+                            let io = hyper_util::rt::TokioIo::new(stream);
+                            tokio::spawn(async move {
+                                let service = hyper::service::service_fn(move |req| {
+                                    answer(req, keys.clone(), serve.clone(), children.clone())
+                                });
+                                // Причина с провода — человеку не говорится: он
+                                // её не чинит, а свой клиент о разрыве узнаёт
+                                // сам (закон окна, «причина с провода — в
+                                // отладочный след»).
+                                if let Err(e) = hyper::server::conn::http1::Builder::new().serve_connection(io, service).await {
+                                    crate::debug::aside(|| format!("слушатель агента: соединение кончилось — {e}"));
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            // Тот же порог и та же пауза, что у пары портов
+                            // (`listen`): вопрос один — после скольких подряд
+                            // отказов приёма сдаваться.
+                            errors += 1;
+                            if errors >= crate::listen::MAX_ACCEPT_ERRORS {
+                                return;
+                            }
+                            tokio::time::sleep(crate::listen::ACCEPT_ERROR_PAUSE).await;
+                        }
+                    },
+                    _ = stop.changed() => if *stop.borrow() { return },
+                }
+            }
+        }));
+    }
+    while !*stop.borrow() {
+        if stop.changed().await.is_err() {
+            break;
+        }
+    }
+    for task in &accepting {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agentkey::Keys;
+    use common::kit::Kit;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// `Kit` без настоящего комплекта: бинарей `mcp-1c` в нём нет — ровно то,
+    /// что нужно тесту, которому важен ответ слушателя, а не живая 1С. Тот же
+    /// приём, что у `listen::tests::fake_kit`.
+    fn fake_kit() -> (Kit, std::path::PathBuf) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("onec-http-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (Kit::at(&dir), dir)
+    }
+
+    /// Сырой запрос по проводу и сырой ответ: отвечает ли слушатель правдой,
+    /// проверяется тем же, чем его спросит чужой клиент, — текстом HTTP, а не
+    /// нашим же разбором.
+    ///
+    /// `Connection: close` затем, что ответ читается до конца потока: иначе
+    /// hyper держал бы соединение открытым, и чтение не кончилось бы никогда.
+    async fn ask(port: u16, head: &str, body: &str) -> (u16, String) {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req =
+            format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n{head}\r\n{body}", body.len());
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).await.unwrap();
+        let code = raw.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (code, raw)
+    }
+
+    /// Слушатель на тестовом порту со своими ключами и своим `Serve`.
+    async fn stand() -> (u16, Arc<Keys>, std::path::PathBuf, tokio::sync::watch::Sender<bool>) {
+        let port = crate::ports::test_port();
+        let (kit, dir) = fake_kit();
+        let keys = Arc::new(Keys::open(kit.state()).unwrap());
+        let cfg = crate::cfg::filled_for_test();
+        let ports = crate::cfg::Ports { mcp: crate::ports::test_port(), vrunner: crate::ports::test_port(), agent: port };
+        let serve = Arc::new(crate::session::Serve::new(&cfg, &kit, Arc::new(|_| {}), ports, Arc::new(AtomicBool::new(true))));
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let listeners = crate::listen::bind_loopback_all(port).await.unwrap();
+        let (k, s) = (keys.clone(), serve.clone());
+        tokio::spawn(async move { super::serve_http(listeners, k, s, stop_rx).await });
+        // Слушатель уже занял порт к этой минуте: `bind` случился до `spawn`.
+        (port, keys, dir, stop_tx)
+    }
+
+    /// Запрос без ключа — отказ СЛОВАМИ, и слова без латиницы: человек читает
+    /// их в своём агентском клиенте, а не в отладочном следе (закон окна).
+    #[tokio::test]
+    async fn a_request_without_a_key_is_refused_in_words() {
+        let (port, _keys, dir, stop) = stand().await;
+        let (code, raw) = ask(port, "", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 401, "{raw}");
+        assert!(raw.contains(super::NO_KEY), "{raw}");
+        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(!body.chars().any(|c| c.is_ascii_alphabetic()), "латиницы в словах человеку нет: {body}");
+        stop.send(true).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

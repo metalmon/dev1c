@@ -339,6 +339,17 @@ fn fingerprint(key: &str) -> String {
     crate::enrolled::fingerprint(key.as_bytes())
 }
 
+/// Тот же отпечаток — слушателю агентского клиента (`http::Children`): по нему
+/// он узнаёт, что ключ карточки перевыпустили, и отпускает ребёнка прежнего.
+///
+/// Открыт ОТПЕЧАТОК, а не второй способ его считать: слушателю нужна ровно та
+/// запись, которой ключи узнаются здесь, иначе перевыпуск перестал бы
+/// отпускать ребёнка молча (главный разряд дефектов этого дерева). Держать
+/// отпечаток в памяти безопасно — обратно в строку он не собирается никак.
+pub(crate) fn fingerprint_of(key: &str) -> String {
+    fingerprint(key.trim())
+}
+
 fn write_keys(path: &Path, data: &KeysFile) -> Result<(), String> {
     let text = toml::to_string_pretty(data).map_err(|e| format!("ключи карточек не собрались в toml: {e}"))?;
     write_atomic(path, &text)

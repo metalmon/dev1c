@@ -859,11 +859,29 @@ pub fn call(p: &Project, tool: &str, args: &Value) -> (String, bool) {
 pub(crate) mod tempdir {
     pub struct Dir(std::path::PathBuf);
     impl Dir {
+        /// Свой каталог на время теста — и он ОБЯЗАН быть своим.
+        ///
+        /// **Счётчик здесь не украшение, а починка живого дефекта (9.12).**
+        /// Прежде имя строилось из pid и наносекунд, и на Windows этого мало:
+        /// системные часы тикают раз в 0,5–15,6 мс, а тестов в этом бинарнике
+        /// больше полутора тысяч и бегут они параллельно. Два вызова в одном
+        /// тике получали ОДНО имя, `create_dir_all` пускал обоих (он
+        /// идемпотентен и о чужом каталоге не знает), и дальше один тест
+        /// убирал файлы другого. Так падал через раз
+        /// `skills::install_then_remove_then_install_leaves_a_clean_new_copy`:
+        /// в одиночку он проходит всегда, а в полном прогоне отказывал
+        /// примерно двумя прогонами из шести.
+        ///
+        /// Приём тот же, что у `cfg::CardId::fresh`, где он уже стоял: время
+        /// плюс счётчик процесса. Две меры на один вопрос «как сделать имя
+        /// неповторимым» были и тут — одна верная, другая нет.
         pub fn new() -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let p = std::env::temp_dir().join(format!(
-                "dev1c-proj-{}-{}",
+                "dev1c-proj-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
             std::fs::create_dir_all(&p).unwrap();
             Dir(p)

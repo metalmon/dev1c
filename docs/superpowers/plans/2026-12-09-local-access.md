@@ -34,7 +34,7 @@
 ## Задача 1: третий порт со своей памятью
 
 **Файлы:**
-- Правка: `setup/1c-connect/src/ports.rs` — `HTTP_BASE`, подбор, память `http.state`
+- Правка: `setup/1c-connect/src/ports.rs` — `HTTP_BASE`, подбор, память `agent.state`
 - Правка: `setup/1c-connect/src/cfg.rs` — `Ports { mcp, vrunner, http }`, `Cfg::ports()`
 - Тесты: там же, рядом с существующими
 
@@ -61,7 +61,7 @@ Keys::issue(&self, card: &CardId) -> Result<String, String>              // вы
 Keys::of(&self, card: &CardId) -> Result<Option<String>, String>         // что показать; рождает первый; None = выдан прежним запуском
 Keys::known(&self, card: &CardId) -> Result<bool, String>                // выдан ли (задача 5)
 Keys::card_of(&self, presented: &str) -> Result<Option<CardId>, String>  // чей ключ (задача 3)
-Keys::seen(&self, card: &CardId) -> Result<(), String>                   // пришёл клиент (задача 3, при подъёме ребёнка)
+Keys::child_started(&self, card: &CardId) -> Result<(), String>          // по ключу подняли mcp-1c (задача 3)
 Keys::forget(&self, card: &CardId) -> Result<(), String>                 // уже в бою, `gui::save::access_follows_delete`
 ```
 
@@ -112,7 +112,7 @@ verify::mcp_ports_fact(p: cfg::Ports, busy: &[(u16, String)], ports: PortUse) ->
   Третий довод подбора — `connector_alive`: `agent_port` принимает его третьим доводом, как и `ports::shift`. Передавать `allow::connector_alive`, а не `true`/`false` литералом; подбор зовут и при живом коннекторе (перечитывание в окне, «Сохранить»), и тогда наш собственный слушатель прочитался бы занятым.
 
   *Сделано: `ops_host::settle_agent_port_in` зовётся из `settle_chosen_ports` — там же, где оба соседа, то есть на всех пяти дорогах и раньше первого чтения. Признак живого коннектора считается ОДИН раз на все три улаживания: два замера подряд могли бы разойтись. Сторож порядка — тест на саму обёртку (`the_wrapper_settles_all_three_ports`): сними из неё зов третьего, и тесты подбора останутся зелёными.*
-- [x] **Шаг 7б. Третий порт в отчёт поддержки.** `verify::mcp_ports_fact` (`verify.rs:378`, вызов `verify.rs:1232`) называет человеку номера ПАРЫ и держателя занятого порта. Третий туда не попал: когда слушатель агентского клиента не поднялся, «проверка» говорит, что с портами всё хорошо. Добавить его в тот же факт — не вторым фактом рядом. Тест: `the_support_report_names_the_agent_port_too`. *Факт теперь принимает `cfg::Ports` целиком: три `u16` подряд — готовая путаница порядка.*
+- [x] **Шаг 7б. Третий порт в отчёт поддержки.** `verify::mcp_ports_fact` (`verify.rs:378`, вызов `verify.rs:1232`) называет человеку номера ПАРЫ и держателя занятого порта. Третий туда не попал: когда слушатель агентского клиента не поднялся, «проверка» говорит, что с портами всё хорошо. Добавить его в тот же факт — не вторым фактом рядом. Тест: `the_support_report_names_the_agent_port_but_does_not_paint_it_red`. *Факт теперь принимает `cfg::Ports` целиком: три `u16` подряд — готовая путаница порядка.*
 - [x] **Шаг 8.** Прогон, фиксация. *1511 passed, 0 failed, 2 ignored. Новых крейтов в сборку не пришло: в `Cargo.lock` прибавились ровно три строки — hyper, hyper-util и http-body-util стали прямой записью, версии те же, что лежали транзитом через reqwest.*
 
 ## Задача 4: поля и кнопка в карточке

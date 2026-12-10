@@ -78,6 +78,7 @@
 
 use crate::cfg::CardId;
 use crate::single_instance;
+use crate::wire::SaysName;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -149,14 +150,24 @@ struct Invitation {
 /// `says_name` — ЧУЖИЕ слова: клиент говорит их о себе сам
 /// (`clientInfo.name` рукопожатия MCP), и проверить их нечем. Поэтому на
 /// экране они идут в кавычках и ВТОРЫМИ, после отпечатка (спека, 2.5); сам
-/// показ — в `gui::ask::ask_of`, случай `enroll::About::LocalAgent`, а чистит
-/// их тот же тип, что слова стороны канала (`wire::SaysName`). Не прислал —
-/// пустая строка, и выдумывать имя нечем.
+/// показ — в `gui::ask::ask_of`, случай `enroll::About::LocalAgent`. Не
+/// прислал — пустое имя, и выдумывать его нечем.
+///
+/// **Чистит их ТИП, а не сторож на входе** (`wire::SaysName`, там правило
+/// целиком и довод, почему тип): поле держит `SaysName`, и другой дороги
+/// внутрь у чужой строки нет — ни у `approve`, ни у разбора файла с диска
+/// (`serde(from = "String")` зовёт ту же чистку). Прежде здесь стояла голая
+/// `String`, а `approve` принимал `&str`: задача 3 передала бы
+/// `clientInfo.name` с провода как есть, и в списке «Кому разрешено» встали
+/// бы управляющие знаки и пятьсот знаков чужого текста (находка 2 ревью
+/// задачи 2). Второй чистки при этом не заводится нигде: чистить надо ОДИН
+/// раз и до всего прочего, иначе показанное человеку и записанное в список
+/// разойдутся, а спор между ними разрешать нечем.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ClientRow {
     card: CardId,
     fingerprint: String,
-    says_name: String,
+    says_name: SaysName,
     since: u64,
 }
 
@@ -218,14 +229,18 @@ impl Pending {
 /// `print` — ПОЛНЫЙ отпечаток (`enrolled::fingerprint`), а не короткий: это
 /// имя записи, по нему же её отзывают (`revoke`), и им же заявка этого клиента
 /// адресуется (`enroll::Who::LocalKey`). Укорачивает его экран, и укорачивает
-/// в одном месте — там, где показывает (`enroll::Who::print` →
+/// в одном месте — там, где показывает (`enroll::Who::short` →
 /// `enroll::short_key`); два вида отпечатка в хранилище были бы двумя мерами
 /// на вопрос «кто это».
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
     pub print: String,
     pub card: CardId,
-    pub says_name: String,
+    /// Как клиент себя назвал — ЧУЖИЕ слова, и держит их чистящий тип
+    /// (`ClientRow::says_name`, там правило целиком). Показывает их тот же
+    /// `enroll::who_says`, которым показаны слова стороны канала: вторых слов
+    /// и второй чистки на один вопрос в продукте нет.
+    pub says_name: SaysName,
     pub since: u64,
 }
 
@@ -615,22 +630,30 @@ impl Keys {
     /// при этом НЕ переписывается — оно взято из того рукопожатия, которое
     /// человек видел на экране, когда отвечал.
     ///
-    /// **Звать её обязана задача 3** — ответ «Разрешить» на экране вопроса
-    /// (`http::verdict`, случай `Knocking`); сегодня вызывающего у неё нет
-    /// нарочно, временного ради «чтобы не висело» не заводим.
+    /// **Звать её обязана задача 3, и ровно из ОДНОГО места** — `enroll::Taken::apply`,
+    /// случай `Who::LocalKey` (шаг 11 плана, там же довод). Через него проходят
+    /// оба отвечающих на «Разрешить»: окно (`gui::save::answer_request`) и
+    /// набранный `1c-connect allow` (`door::answer_for`). Назначь этот вызов
+    /// окну — на набранную команду клиент получил бы «разрешено», удостоверения
+    /// в хранилище не было бы, и после перезапуска он постучался бы снова
+    /// (находка 5 ревью задачи 2). Сегодня вызывающего у неё нет нарочно,
+    /// временного ради «чтобы не висело» не заводим.
     ///
-    /// **И она же обязана погасить снимок окна** (`gui::Ui::agent_key` у этой
-    /// карточки), как это делает сама за себя выдача (`gui::panel::new_agent_key`,
-    /// довод там): строка уходит с диска в тот же миг, а снимок держит ответ,
-    /// пока ему не вышел срок, — то есть поле показывало бы удостоверение
-    /// одобренного клиента ещё сутки, ровно то, что спека (часть 5) запрещает.
-    /// Зовётся одобрение из главного потока окна (`gui::save::answer_request`
-    /// → `enroll::Taken::apply`), так что править снимок ему есть чем. Шаг этот
-    /// записан задаче 3 в плане; здесь его исполнить нечем — вызывающего нет.
-    pub fn approve(&self, presented: &str, says_name: &str, now: SystemTime) -> Result<(), String> {
+    /// **Снимок окна гасит окно, и это НЕ второе место записи** (`gui::Ui::agent_key`
+    /// у этой карточки), как это делает сама за себя выдача
+    /// (`gui::panel::new_agent_key`, довод там): строка уходит с диска в тот же
+    /// миг, а снимок держит ответ, пока ему не вышел срок, — то есть поле
+    /// показывало бы удостоверение одобренного клиента ещё сутки, ровно то, что
+    /// спека (часть 5) запрещает. Записывает разрешение хранилище, окно лишь не
+    /// показывает того, чего на диске больше нет.
+    ///
+    /// **Самоназвание приходит ТИПОМ, а не строкой** (`wire::SaysName`): чужая
+    /// строка чистится один раз и до всего прочего, и другой дороги в запись
+    /// у неё нет (довод целиком — у `ClientRow::says_name`).
+    pub fn approve(&self, presented: &str, says_name: &SaysName, now: SystemTime) -> Result<(), String> {
         let want = fingerprint(presented.trim());
         let since = secs_of(now);
-        let says_name = says_name.to_string();
+        let says_name = says_name.clone();
         self.mutate(move |data| {
             if data.clients.iter().any(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) {
                 return Ok(());
@@ -988,7 +1011,7 @@ mod tests {
         );
 
         let second = keys.issue(&card).unwrap().key;
-        keys.approve(&second, "Клиент владельца", now).unwrap();
+        keys.approve(&second, &"Клиент владельца".into(), now).unwrap();
         assert_eq!(
             keys.knocking(&second, tomorrow).unwrap(),
             Knock::Approved(Client {
@@ -1022,7 +1045,7 @@ mod tests {
         let now = SystemTime::now();
 
         let working = keys.issue(&card).unwrap().key;
-        keys.approve(&working, "Первый", now).unwrap();
+        keys.approve(&working, &"Первый".into(), now).unwrap();
 
         let leaked = keys.issue(&card).unwrap().key;
         let fresh = keys.issue(&card).unwrap().key;
@@ -1099,7 +1122,7 @@ mod tests {
         let sealed = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(sealed.contains(crate::secrets::PREFIX), "пока это приглашение — шифртекст на диске есть");
 
-        keys.approve(&key, "Клиент", now).unwrap();
+        keys.approve(&key, &"Клиент".into(), now).unwrap();
 
         let after = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(!after.contains(crate::secrets::PREFIX), "а у удостоверения строки нет вовсе, даже запечатанной:\n{after}");
@@ -1349,12 +1372,12 @@ mod tests {
         let mut theirs = Vec::new();
         for name in ["Первый", "Второй", "Третий"] {
             let key = keys.issue(&card).unwrap().key;
-            keys.approve(&key, name, now).unwrap();
+            keys.approve(&key, &name.into(), now).unwrap();
             theirs.push((key, name));
         }
         for (key, name) in &theirs {
             match keys.knocking(key, now).unwrap() {
-                Knock::Approved(client) => assert_eq!(&client.says_name, name, "каждый узнаётся собой, а не соседом"),
+                Knock::Approved(client) => assert_eq!(client.says_name.as_str(), *name, "каждый узнаётся собой, а не соседом"),
                 other => panic!("одобренный клиент обязан узнаваться своим: {other:?}"),
             }
         }
@@ -1382,16 +1405,24 @@ mod tests {
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
         let key = keys.issue(&card).unwrap().key;
 
-        assert_eq!(keys.approve(&key, "Клиент", tomorrow), Err(NOT_INVITED.to_string()), "протухшее приглашение одобрить нельзя");
-        assert_eq!(keys.approve("чужая-строка", "Клиент", now), Err(NOT_INVITED.to_string()), "и чужую строку тоже");
+        assert_eq!(keys.approve(&key, &"Клиент".into(), tomorrow), Err(NOT_INVITED.to_string()), "протухшее приглашение одобрить нельзя");
+        assert_eq!(keys.approve("чужая-строка", &"Клиент".into(), now), Err(NOT_INVITED.to_string()), "и чужую строку тоже");
         assert!(keys.clients(&card).unwrap().is_empty(), "в списке разрешённых от этого никто не появился");
 
-        keys.approve(&key, "Клиент", now).unwrap();
-        keys.approve(&key, "Переназвался", now).unwrap();
+        keys.approve(&key, &"Клиент".into(), now).unwrap();
+        keys.approve(&key, &"Переназвался".into(), now).unwrap();
         let listed = keys.clients(&card).unwrap();
         assert_eq!(listed.len(), 1, "повторное одобрение второй записи не заводит");
-        assert_eq!(listed[0].says_name, "Клиент", "и самоназвания не переписывает: человек отвечал на то рукопожатие, которое видел");
+        assert_eq!(
+            listed[0].says_name.as_str(),
+            "Клиент",
+            "и самоназвания не переписывает: человек отвечал на то рукопожатие, которое видел"
+        );
 
+        // Своей проверки на чистку самоназвания здесь нет нарочно (находка 2 ревью задачи 2): чистит его ТИП, и дорога внутрь у
+        // чужой строки одна — `wire::SaysName`, который зовёт чистку и из `new`, и из разбора JSON. Прогон такое стерёг бы только
+        // на словах: чтобы передать `approve` грязную строку, тест обязан сперва сделать из неё `SaysName`, то есть вычистить сам,
+        // — и проверял бы собственный подготовительный шаг. Держит это компилятор, а не assert.
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1405,7 +1436,7 @@ mod tests {
         let card: CardId = "gone".into();
         let now = SystemTime::now();
         let client = keys.issue(&card).unwrap().key;
-        keys.approve(&client, "Клиент", now).unwrap();
+        keys.approve(&client, &"Клиент".into(), now).unwrap();
         let invitation = keys.issue(&card).unwrap().key;
 
         keys.forget(&card).unwrap();

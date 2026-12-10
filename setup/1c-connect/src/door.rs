@@ -572,9 +572,11 @@ fn party_view(cfg: &crate::cfg::Cfg, c: &crate::cfg::Connection, p: &crate::enro
         card: Some(c.name.clone()),
         short: crate::enroll::short_key(&full),
         fingerprint: full,
-        // Самоназвание в книге уже вычищено (`wire::SaysName`), но СЛОВА о нём — «Компьютер без имени» и кавычки вокруг названного —
-        // одни на диалог разрешения, список заявок и этот список (`enroll::who_says`), и второго их вида здесь нет.
-        says_name: crate::enroll::who_says(&crate::wire::SaysName::new(&p.says_name)),
+        // Самоназвание в книге вычищено ТИПОМ (`enrolled::Party::says_name` — `wire::SaysName`), и чистить его здесь нечем: прежде
+        // тут стояла `SaysName::new` поверх голой строки, и это была единственная чистка на всей дороге — та, что стоит у ПОКАЗА, а
+        // не у записи. СЛОВА о самоназвании — «Компьютер без имени» и кавычки вокруг названного — одни на диалог разрешения, список
+        // заявок и этот список (`enroll::who_says`), и второго их вида здесь нет.
+        says_name: crate::enroll::who_says(&p.says_name),
         access: crate::peer::access_label(cfg, c, p.peer_write).to_string(),
     }
 }

@@ -48,7 +48,7 @@
 agentkey::Client { print: String, card: CardId, says_name: String, since: u64 }  // одобренный
 agentkey::Pending { key: String, .. }         // строка приглашения ВМЕСТЕ со сроком; `alive(now)` — одна мера на показ и такт
 Keys::issue(&self, card: &CardId) -> Result<Pending, String>   // гасит прежние ПРИГЛАШЕНИЯ этой карточки
-Keys::pending(&self, card: &CardId, now: SystemTime) -> Result<Option<Pending>, String>  // для поля; протухшее убирает, новое рождает
+Keys::pending(&self, card: &CardId, now: SystemTime) -> Result<Option<Pending>, String>  // для поля; рождает ПЕРВОЕ, протухшее не рождает заново (решение владельца 10.12)
 Keys::knocking(&self, presented: &str, now: SystemTime) -> Result<Knock, String>
 Keys::approve(&self, presented: &str, says_name: &str, now: SystemTime) -> Result<(), String>
 Keys::clients(&self, card: &CardId) -> Result<Vec<Client>, String>

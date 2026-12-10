@@ -1047,6 +1047,20 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// Насколько «завтра» в тестах отстоит от суток — и почему не на секунду.
+    ///
+    /// **Замер 10.12: секунды не хватало, и прогон краснел через раз.** Тест
+    /// берёт своё `now`, а отметку выдачи ставят часы самой выдачи мигом
+    /// позже (`fresh_invitation`, один источник на отметку — находка 2 ревью
+    /// задачи 1). Под нагрузкой — полная пересборка дерева рядом — между
+    /// этими двумя чтениями проходит больше секунды, срок уезжает вперёд, и
+    /// «завтра» оказывается ВНУТРИ суток: приглашение живо, а тест ждёт
+    /// мёртвого.
+    ///
+    /// Минута — это не «побольше на всякий случай», а признание того, что
+    /// точность в секунду тесту и не нужна: он проверяет сутки, а не миг.
+    const PAST_THE_STAMP: Duration = Duration::from_secs(60);
+
     fn tmp() -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
@@ -1083,7 +1097,7 @@ mod tests {
         let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+        let tomorrow = now + crate::ticket::LIFETIME + PAST_THE_STAMP;
 
         let invitation = keys.issue(&card).unwrap().key;
         assert_eq!(
@@ -1294,7 +1308,7 @@ mod tests {
         let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+        let tomorrow = now + crate::ticket::LIFETIME + PAST_THE_STAMP;
 
         let expired = keys.issue(&card).unwrap().key;
         assert_eq!(keys.pending(&card, tomorrow).unwrap(), None, "сутки прошли — поле пустеет, а не показывает новую строку");
@@ -1494,7 +1508,7 @@ mod tests {
         let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+        let tomorrow = now + crate::ticket::LIFETIME + PAST_THE_STAMP;
         let key = keys.issue(&card).unwrap().key;
 
         assert_eq!(
@@ -1561,7 +1575,7 @@ mod tests {
         let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
+        let tomorrow = now + crate::ticket::LIFETIME + PAST_THE_STAMP;
 
         keys.issue(&card).unwrap();
         let in_the_field = keys.pending(&card, now).unwrap().expect("живое приглашение показывается");

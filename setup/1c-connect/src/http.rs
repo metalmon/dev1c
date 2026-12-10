@@ -402,9 +402,9 @@ struct Child {
 /// Строки ключа в памяти нет и здесь: отпечаток обратно в строку не собирается
 /// никак.
 ///
-/// Отозванного клиента (`agentkey::Keys::revoke`) уборка пока не метёт — это
-/// задача 4 (шаг 5: «отзыв рвёт живого ребёнка»), и ключ карты заведён здесь
-/// именно таким, чтобы ей было чем его назвать.
+/// **Отозванного клиента (`agentkey::Keys::revoke`) уборка выметает** — задача
+/// 4, шаг 5: ключ карты заведён здесь именно таким, чтобы ей было чем его
+/// назвать. Довод — у `sweep`.
 #[derive(Default)]
 pub struct Children(Mutex<HashMap<String, Child>>);
 
@@ -413,21 +413,23 @@ impl Children {
     /// поднятая. Второй ответ — поднимали ли её сейчас (тогда вызывающий
     /// отмечает подъём дороги, `Keys::child_started`).
     ///
-    /// **Уборка здесь же, одним проходом, и поводов у неё два** — и оба те
+    /// **Уборка здесь же, одним проходом, и поводов у неё три** — все те
     /// самые, что назвали «на что смотреть ревьюеру»:
     ///
     /// - человек сменил текущую карточку: ребёнок клиента прежней обязан уйти,
     ///   иначе тот продолжил бы работать с базой, которую уже отключили;
     /// - по клиенту долго не приходили: держать `mcp-1c` и сеанс 1С под ним не
-    ///   за что.
+    ///   за что;
+    /// - разрешение отозвали: работающий клиент обязан отвалиться, а не дожить
+    ///   до срока простоя.
     ///
     /// Уборка зовётся и на запрос (здесь), и своим тактом
     /// (`serve_on` → `SWEEP_EVERY`), но мера у неё ОДНА — `sweep` ниже. На
     /// запрос она затем, что смена текущей карточки обязана доходить до
-    /// клиента немедленно, а тактом — затем, что случай срока простоя ровно
-    /// тот, когда запросов больше нет вовсе (находка 4 ревью задачи 3).
-    fn pipe_for(&self, card: &CardId, print: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
-        let mut all = self.sweep(serve);
+    /// клиента немедленно, а тактом — затем, что случаи срока простоя и отзыва
+    /// ровно те, когда запросов больше нет вовсе (находка 4 ревью задачи 3).
+    fn pipe_for(&self, keys: &Arc<Keys>, card: &CardId, print: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
+        let mut all = self.sweep(keys, serve);
         if let Some(ch) = all.get_mut(print) {
             ch.last = Instant::now();
             return (ch.pipe.clone(), false);
@@ -444,12 +446,35 @@ impl Children {
     /// Вымести тех, кому жить больше не за что, и отдать карту дальше под тем
     /// же замком: кто её взял, тот и правит.
     ///
-    /// **Поводов два, и оба те самые, что назвали «на что смотреть
-    /// ревьюеру».** Мера на оба одна, и живёт она здесь — у двух её
+    /// **Поводов три, и все те самые, что назвали «на что смотреть
+    /// ревьюеру».** Мера на все одна, и живёт она здесь — у двух её
     /// вызывающих (запрос и такт) своей копии правила нет.
-    fn sweep(&self, serve: &Arc<Serve>) -> std::sync::MutexGuard<'_, HashMap<String, Child>> {
+    ///
+    /// **Третий повод — отзыв разрешения** (задача 4, шаг 5). Спрашивается он у
+    /// того же хранилища, которое отзыв и записало (`Keys::clients`): клиента,
+    /// которого в списке разрешённых больше нет, держать не за что. Своего
+    /// списка отозванных здесь не заводится — это была бы вторая мера на вопрос
+    /// «кому разрешено», а он уже отвечен одним местом; и позвать нас из окна
+    /// тоже нечем: карта живых мостов принадлежит потоку слушателя.
+    ///
+    /// **Хранилище не прочиталось — ребёнок ОСТАЁТСЯ.** Занятый замок — это «не
+    /// знаю», а не «разрешения нет» (то же правило, что у `Keys::known` и
+    /// `guests::is_allowed`): оборвать работающему клиенту мост из-за
+    /// полусекундного совпадения с соседним процессом значило бы сделать отказ
+    /// из незнания. Отзыв от этого не теряется — его увидит следующий обход.
+    ///
+    /// Цена названа: обход стоит по одному чтению файла ключей на живой мост, и
+    /// идёт он под тем же межпроцессным замком, что запрос. Мостов тут столько,
+    /// сколько одновременных клиентов, то есть единицы; дешевле было бы спросить
+    /// хранилище один раз на обход, но тогда карточку пришлось бы спрашивать
+    /// второй мерой — свой список клиентов есть у каждой.
+    fn sweep(&self, keys: &Arc<Keys>, serve: &Arc<Serve>) -> std::sync::MutexGuard<'_, HashMap<String, Child>> {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|_, ch| ch.last.elapsed() < IDLE && serve.is_for(&ch.card));
+        all.retain(|print, ch| {
+            ch.last.elapsed() < IDLE
+                && serve.is_for(&ch.card)
+                && keys.clients(&ch.card).map_or(true, |all| all.iter().any(|c| &c.print == print))
+        });
         all
     }
 
@@ -517,7 +542,7 @@ async fn talk(
     // пятью строками, ни одна из которых не сообщение.
     let line = format!("{msg}\n");
     let want = id_of(&msg).cloned();
-    let (pipe, raised) = children.pipe_for(card, print, serve);
+    let (pipe, raised) = children.pipe_for(keys, card, print, serve);
     if raised {
         // Подъём ребёнка — в дневник КЛИЕНТА, и отметка названа тем, что она
         // есть (`Keys::child_started`): на каждый ЗАПРОС тут не пишется ничего
@@ -700,12 +725,12 @@ pub(crate) async fn serve_on(
     // `IDLE` не срабатывало бы именно в своём случае (человек ушёл, клиент
     // закрыт, запросов больше нет). Снимается она тем же `stop`, что и приём.
     {
-        let (serve, children) = (serve.clone(), children.clone());
+        let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
         let mut stop = stop.clone();
         accepting.push(tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(SWEEP_EVERY) => drop(children.sweep(&serve)),
+                    _ = tokio::time::sleep(SWEEP_EVERY) => drop(children.sweep(&keys, &serve)),
                     _ = stop.changed() => if *stop.borrow() { return },
                 }
             }
@@ -1166,6 +1191,39 @@ mod tests {
         assert_eq!(stand.children.live(), 0, "уборка нашла простоявшего сама, без запроса");
     }
 
+    /// **Отозвали разрешение, пока клиент работает — живой ребёнок уходит, а следующий запрос получает отказ** (пункт 5 «на что
+    /// смотреть ревьюеру», задача 4).
+    ///
+    /// Две половины, и обе названы нарочно. Отказ приходит сам: удостоверения в хранилище больше нет, и `Keys::knocking` отвечает
+    /// `Unknown` теми же словами, что чужой строке. А вот живой мост до этой задачи держался до срока простоя — полчаса с живым
+    /// `mcp-1c` и сеансом 1С под ним у того, кому доступ УЖЕ сняли; уборка хранилище не спрашивала вовсе, и об этом было сказано
+    /// прямо в докстроке `Children`.
+    ///
+    /// Уборка зовётся здесь прямо, а не через сон: своим тактом она проверена соседом
+    /// (`the_idle_deadline_sweeps_a_child_with_no_request_at_all`), и мера у обоих её вызывающих ОДНА. Подменять ход часов тут
+    /// нечему — отзыв не срок.
+    #[tokio::test]
+    async fn revoking_a_client_drops_its_child_and_the_next_request_is_refused() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.approved(&card, "Клиент владельца");
+        let print = crate::agentkey::fingerprint_of(&key);
+        let _child = fake_child(stand.children.plant(&card, &print));
+        assert_eq!(stand.children.live(), 1, "одобренный клиент работает, мост у него свой");
+
+        assert!(stand.keys.revoke(&print).expect("хранилище читается"), "разрешение было, и человек его снял");
+
+        // Первая половина: следующий запрос — отказ ТЕМИ ЖЕ словами, что чужая строка (спека, 2.4).
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await;
+        assert_eq!(code, 401, "{raw}");
+        assert!(raw.contains(super::NO_KEY), "{raw}");
+        no_latin(&raw);
+
+        // Вторая: живого моста отозванного не остаётся — и уходит он, даже если клиент больше ничего не пришлёт.
+        drop(stand.children.sweep(&stand.keys, &stand.serve));
+        assert_eq!(stand.children.live(), 0, "мост отозванного клиента ушёл, а не дожил до срока простоя");
+    }
+
     /// **`ANSWER_WAIT` обязан быть КОРОЧЕ `IDLE`** (мелочь 4 ревью задачи 3).
     /// Разговор по трубе длится до `ANSWER_WAIT`, а уборка снимает запись после
     /// `IDLE` молчания. Поменяй их местами — и уборка вымела бы запись клиента,
@@ -1200,16 +1258,16 @@ mod tests {
         let second = crate::agentkey::fingerprint_of(&stand.approved(&card, "Второй"));
         assert_ne!(first, second, "два клиента — два отпечатка");
 
-        let (one, raised) = stand.children.pipe_for(&card, &first, &stand.serve);
+        let (one, raised) = stand.children.pipe_for(&stand.keys, &card, &first, &stand.serve);
         assert!(raised, "первый спрос поднимает мост");
-        let (two, raised) = stand.children.pipe_for(&card, &second, &stand.serve);
+        let (two, raised) = stand.children.pipe_for(&stand.keys, &card, &second, &stand.serve);
         assert!(raised, "и второй клиент поднимает СВОЙ, а не достаёт чужой");
         assert_eq!(stand.children.live(), 2, "оба живы разом");
         assert!(!Arc::ptr_eq(&one, &two), "и трубы у них разные, а не одна на двоих");
 
         // Повторный спрос того же клиента мост не поднимает заново: один живой
         // ребёнок на клиента, а не на запрос.
-        let (again, raised) = stand.children.pipe_for(&card, &first, &stand.serve);
+        let (again, raised) = stand.children.pipe_for(&stand.keys, &card, &first, &stand.serve);
         assert!(!raised, "второй спрос идёт в того же ребёнка");
         assert!(Arc::ptr_eq(&one, &again), "и в ту же трубу");
         assert_eq!(stand.children.live(), 2);
@@ -1261,14 +1319,14 @@ mod tests {
         let stand = Stand::with(&["Buh", "Zup"]).await;
         let buh = stand.card("Buh");
         let print = crate::agentkey::fingerprint_of(&stand.approved(&buh, "Клиент"));
-        let (_, raised) = stand.children.pipe_for(&buh, &print, &stand.serve);
+        let (_, raised) = stand.children.pipe_for(&stand.keys, &buh, &print, &stand.serve);
         assert!(raised, "первый спрос поднимает мост");
         assert_eq!(stand.children.live(), 1);
 
         stand.make_current("Zup");
         let zup = stand.card("Zup");
         let zup_print = crate::agentkey::fingerprint_of(&stand.approved(&zup, "Клиент"));
-        stand.children.pipe_for(&zup, &zup_print, &stand.serve);
+        stand.children.pipe_for(&stand.keys, &zup, &zup_print, &stand.serve);
         assert_eq!(stand.children.live(), 1, "ребёнок клиента прежней карточки ушёл, а не остался вторым");
     }
 

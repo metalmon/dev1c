@@ -446,9 +446,9 @@ fn sweep(kit: &Kit, requests: &crate::enroll::Requests) {
     }
 }
 
-/// Чем называется в списке тот, у кого самоназвания нет: предметом, а не выдуманным именем. Слово одно на оба таких случая —
-/// гостя и безымянного местного клиента.
-const AGENT_CLIENT: &str = "Агентский клиент";
+// Своей константы на слово «агентский клиент» здесь нет: оно одно на весь продукт и живёт в одном месте
+// (`enroll::AGENT_CLIENT`). Прежде рядом стояла своя, с прописной буквы, — то есть второй вид одного слова, и человек читал бы об
+// одном и том же просителе разными словами в окне и в командной строке.
 
 /// Кто просит разрешения ПРЯМО СЕЙЧАС — только те заявки, на которые ещё можно ответить (`Pending::reachable`).
 ///
@@ -472,10 +472,11 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
             // прислал имени — говорится то же, что о госте: это агентский клиент (`maybe_says` — там правило целиком).
             let (card, says_name) = match &p.request.about {
                 crate::enroll::About::Card { card_name, says_name, .. } => (Some(card_name.clone()), crate::enroll::who_says(says_name)),
-                crate::enroll::About::LocalAgent { card_name, says_name, .. } => {
-                    (Some(card_name.clone()), crate::enroll::maybe_says(says_name).unwrap_or_else(|| AGENT_CLIENT.to_string()))
-                }
-                crate::enroll::About::Guest => (None, AGENT_CLIENT.to_string()),
+                crate::enroll::About::LocalAgent { card_name, says_name, .. } => (
+                    Some(card_name.clone()),
+                    crate::enroll::maybe_says(says_name).unwrap_or_else(|| crate::enroll::AGENT_CLIENT.to_string()),
+                ),
+                crate::enroll::About::Guest => (None, crate::enroll::AGENT_CLIENT.to_string()),
             };
             RequestView { card, short: crate::enroll::short_key(&full), fingerprint: full, says_name, left: p.left() }
         })

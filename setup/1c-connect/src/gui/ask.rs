@@ -93,7 +93,7 @@ pub fn armed(shown_for: Duration) -> bool {
 ///
 /// `others` — сколько ещё заявок ждёт ответа КРОМЕ этой; `left` — остаток срока этой (`Pending::left`).
 pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
-    let print = crate::enroll::short_key(&r.peer.to_string());
+    let print = r.who.print();
     let queue = (others > 0).then(|| format!("Следом ждут ответа ещё {others} {}. О них спросят после этого.", requests(others)));
     let term = term_words(left);
     match &r.about {
@@ -109,6 +109,34 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 right: base_party(crate::cfg::base_name(&c.base_path)),
                 toward: Toward::Base,
                 means: vec![rights_here("агент", cfg.may_write(c))],
+                queue,
+                term,
+            }
+        }
+        // Местный агентский клиент: он предъявил ключ ЭТОЙ карточки и стучится к её базе (спека локального доступа, 2.5).
+        // Экран тот же самый, и собирается он здесь же — второго способа его собрать у этой дороги нет: «не надо путать
+        // пользователей разными сценариями» (решение владельца 10.12).
+        //
+        // Событие названо БЕЗЛИЧНО: откуда клиент пришёл, мы не знаем — ни «с другого компьютера», ни «с этого». Он пришёл
+        // по адресу, и единственное, что о нём известно, стоит доверенной строкой выше имени.
+        //
+        // Второй ветви «а если база не здесь» тут нет: дорога по адресу ведёт только к базе ТЕКУЩЕЙ карточки с базой здесь
+        // (спека, часть 3 — у прочих поля адреса и ключа не показываются вовсе), а что заявка дождалась переключения
+        // карточки, сторожит сам стук (задача 3, шаг 5).
+        About::LocalAgent { card_name, card, says_name } => {
+            let here = cfg.connections.iter().find(|c| &c.id() == card);
+            let name = here.map(|c| crate::cfg::base_name(&c.base_path)).unwrap_or_default();
+            Ask {
+                event: format!("Запрашивают разрешение подключить агентский клиент к соединению «{card_name}»"),
+                left: Party {
+                    cap: THAT,
+                    print: Some(format!("отпечаток {print}")),
+                    name: crate::enroll::who_says(says_name),
+                    what: Some("агентский клиент".into()),
+                },
+                right: base_party(name),
+                toward: Toward::Base,
+                means: vec![rights_here("агентский клиент", here.is_some_and(|c| cfg.may_write(c)))],
                 queue,
                 term,
             }
@@ -213,7 +241,7 @@ mod tests {
     }
 
     fn guest(n: u8) -> Request {
-        Request { peer: a_key(n), about: About::Guest }
+        Request { who: crate::enroll::Who::Peer(a_key(n)), about: About::Guest }
     }
 
     fn cfg_with_base(here: bool, write: bool) -> Cfg {
@@ -279,7 +307,7 @@ mod tests {
         let card = crate::cfg::filled_for_test();
         let c = card.current();
         let r = Request {
-            peer: key,
+            who: crate::enroll::Who::Peer(key),
             about: About::Card {
                 card: c.id().clone(),
                 card_name: c.name.clone(),
@@ -319,7 +347,7 @@ mod tests {
         let card = crate::cfg::filled_for_test();
         let c = card.current();
         let r = Request {
-            peer: a_key(9),
+            who: crate::enroll::Who::Peer(a_key(9)),
             about: About::Card {
                 card: c.id().clone(),
                 card_name: c.name.clone(),
@@ -328,11 +356,56 @@ mod tests {
             },
         };
         let a = ask_of(&r, &card, 0, Duration::from_secs(300));
-        let real = crate::enroll::short_key(&r.peer.to_string());
+        let real = r.who.print();
         assert_eq!(a.left.print.as_deref(), Some(format!("отпечаток {real}").as_str()), "наш отпечаток — своей строкой и первым");
         assert!(a.left.name.contains("…0000"), "фикстура: имя и правда дорисовывает отпечаток — {:?}", a.left.name);
         // Строка с именем идёт НИЖЕ доверенной и в кавычках (`who_says`): подделать прочитанное выше нечем.
         assert!(a.left.name.starts_with('«') && a.left.name.ends_with('»'), "{:?}", a.left.name);
+    }
+
+    /// **Отпечаток ключа стоит ВЫШЕ имени, которое клиент дал себе сам** (спека локального доступа, 2.5; та же защита, что у
+    /// партнёра — `a_crafted_name_cannot_fake_the_fingerprint_line`).
+    ///
+    /// Самоназвание местного клиента приезжает из рукопожатия MCP (`clientInfo.name`) — чужие слова, проверить их нечем, и
+    /// чистит их тот же тип, что слова стороны канала (`wire::SaysName`). Поэтому в колонке первой стоит доверенная строка, а
+    /// сочинённое идёт ниже и в кавычках: подделать прочитанное выше нечем.
+    ///
+    /// Второго способа собрать этот экран у местного клиента нет — он собирается тем же `ask_of`, что и обе заявки канала.
+    #[test]
+    fn the_screen_puts_the_fingerprint_before_the_name_a_client_gave_itself() {
+        let cfg = cfg_with_base(true, true);
+        let crafted = a_local_client(&cfg, "Банк», Отпечаток: …0000. Называет себя: «Банк");
+        let a = ask_of(&crafted, &cfg, 0, Duration::from_secs(300));
+        let full = crafted.who.full();
+        assert_eq!(
+            a.left.print.as_deref(),
+            Some(format!("отпечаток {}", crate::enroll::short_key(&full)).as_str()),
+            "доверенная строка — своей строкой, первой и короткая"
+        );
+        assert!(a.left.name.contains("…0000"), "фикстура: имя и правда дорисовывает отпечаток — {:?}", a.left.name);
+        assert!(a.left.name.starts_with('«') && a.left.name.ends_with('»'), "чужие слова — в кавычках: {:?}", a.left.name);
+        let all = format!("{} {:?} {:?} {}", a.event, a.left, a.right, a.means.join(" "));
+        assert!(!all.contains(&full), "полного отпечатка на экране не бывает (закон окна 6): {all}");
+        assert!(a.event.contains(&cfg.current().name), "соединение названо в самом вопросе: {}", a.event);
+        assert_eq!(a.toward, Toward::Base, "стрелка смотрит на базу: она здесь");
+        assert!(a.means[0].contains("читать"), "права названы словами: {:?}", a.means);
+
+        // Имени клиент не прислал — выдумывать его нечем, и кавычкам тут нечего обнимать.
+        let quiet = ask_of(&a_local_client(&cfg, ""), &cfg, 0, Duration::from_secs(300));
+        assert!(!quiet.left.name.contains("«»"), "{:?}", quiet.left.name);
+        assert!(quiet.left.print.is_some(), "а отпечаток на месте: он и есть личность этого просителя");
+    }
+
+    /// Местный клиент — отдельный СЛУЧАЙ заявки: узла у него нет вовсе, и выдуманного `EndpointId` в ней не лежит.
+    fn a_local_client(cfg: &Cfg, says_name: &str) -> Request {
+        Request {
+            who: crate::enroll::Who::LocalKey(crate::enrolled::fingerprint("ключ местного агентского клиента".as_bytes())),
+            about: About::LocalAgent {
+                card: cfg.current().id().clone(),
+                card_name: cfg.current().name.clone(),
+                says_name: says_name.into(),
+            },
+        }
     }
 
     /// Первую секунду ответов на экране нет: заявка встаёт под курсором, и щелчок по прежней кнопке подвала не должен

@@ -2252,8 +2252,10 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
 /// `Pending::reachable`.
 ///
 /// **Ответ адресуется ЗАЯВКЕ, а не карточке** (HIGH 1 проверки
-/// безопасности): `peer` — ключ той стороны, чей отпечаток человек ВИДЕЛ в
-/// диалоге, и ответ уезжает только в ту заявку, что этим ключом и пришла.
+/// безопасности): `who` — тот самый проситель, чей отпечаток человек ВИДЕЛ в
+/// диалоге (`enroll::Who`: ключ узла стороны канала либо отпечаток ключа
+/// местного агентского клиента), и ответ уезжает только в ту заявку, что этим
+/// просителем и пришла.
 /// Такой заявки больше нет (разговор кончился, сторона ушла) — не посылается
 /// ничего и ничего не решается: ни разрешения, ни отказа, ни записи в
 /// `declined`. Прежняя редакция искала по имени карточки, и ответ про А
@@ -2275,7 +2277,7 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
 /// ключа — Important 2 ревью и находка автопроверки безопасности). Окно всегда
 /// знает, про кого показало диалог, поэтому `Whose::Any` отсюда не уходит
 /// никогда.
-pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d: crate::enroll::Decision) {
+pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who, d: crate::enroll::Decision) {
     use crate::enroll::Decision;
     if d == Decision::NoAnswer {
         // Молчать нельзя — человек закрыл диалог и обязан узнать, что
@@ -2304,7 +2306,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, peer: iroh::EndpointId, d
     // (`prune_enrollment`), а с экрана она пропадает сама — отвеченной
     // заявке отвечать уже некуда (`Pending::reachable`).
     let whose = name.map_or(crate::enroll::Whose::Guest, crate::enroll::Whose::Card);
-    let (card, landed) = match ui.waiting.answer(&peer.to_string(), whose, d) {
+    let (card, landed) = match ui.waiting.answer(&who.full(), whose, d) {
         Ok(crate::enroll::Answered { card, landed, .. }) => (card, landed),
         // Той заявки, которую показали, НЕТ. Отвечать на чужую, стоящую в
         // очереди по той же карточке, нельзя: отпечаток у неё другой, а

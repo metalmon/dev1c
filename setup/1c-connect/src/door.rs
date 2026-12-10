@@ -457,12 +457,17 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
         .iter()
         .filter(|p| p.reachable())
         .map(|p| {
-            let full = p.request.peer.to_string();
+            let full = p.request.who.full();
             // Карточки и самоназвания у заявки гостя нет вовсе: своего `hello` у его протокола не бывает, назвать себя ему нечем, а
             // идёт он к той базе, которая открыта сейчас. Поэтому не «компьютер без имени» (это слова о партнёре, не назвавшем себя),
             // а то, что о нём известно: это агентский клиент.
+            //
+            // У МЕСТНОГО клиента самоназвание есть (`clientInfo.name` рукопожатия MCP), и говорится оно теми же словами и тем же
+            // приёмом, что у партнёра: вторых слов для чужого имени в продукте нет.
             let (card, says_name) = match &p.request.about {
-                crate::enroll::About::Card { card_name, says_name, .. } => (Some(card_name.clone()), crate::enroll::who_says(says_name)),
+                crate::enroll::About::Card { card_name, says_name, .. } | crate::enroll::About::LocalAgent { card_name, says_name, .. } => {
+                    (Some(card_name.clone()), crate::enroll::who_says(says_name))
+                }
                 crate::enroll::About::Guest => (None, "Агентский клиент".to_string()),
             };
             RequestView { card, short: crate::enroll::short_key(&full), fingerprint: full, says_name, left: p.left() }
@@ -621,7 +626,8 @@ fn revoke_party_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint
     let cfg = settings(kit)?;
     let key = cfg.by_name(card).map(crate::cfg::Connection::id).ok_or_else(|| no_such_card(card))?;
     let mut book = crate::enrolled::Book::open(kit.state())?;
-    let hits: Vec<crate::enrolled::Party> = book.of(&key).into_iter().filter(|p| crate::enroll::names(&p.key, fingerprint)).collect();
+    let hits: Vec<crate::enrolled::Party> =
+        book.of(&key).into_iter().filter(|p| crate::enroll::names(&p.key.to_string(), fingerprint)).collect();
     let [one] = &hits[..] else {
         return Err(if hits.is_empty() { NO_SUCH_PARTY } else { AMBIGUOUS_PARTY }.to_string());
     };
@@ -645,7 +651,8 @@ fn revoke_party_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint
 /// получают отказ, а не выбор первого.
 fn revoke_guest_for(kit: &Kit, peer: &crate::peer::Peer, fingerprint: &str) -> Result<String, String> {
     let guests = crate::guests::Guests::open(kit.state())?;
-    let hits: Vec<crate::guests::Guest> = guests.all().into_iter().filter(|g| crate::enroll::names(&g.key, fingerprint)).collect();
+    let hits: Vec<crate::guests::Guest> =
+        guests.all().into_iter().filter(|g| crate::enroll::names(&g.key.to_string(), fingerprint)).collect();
     let [one] = &hits[..] else {
         return Err(if hits.is_empty() { NO_SUCH_GUEST } else { AMBIGUOUS_GUEST }.to_string());
     };
@@ -1665,7 +1672,7 @@ mod tests {
     ) -> (crate::enroll::Pending, tokio::sync::oneshot::Receiver<crate::enroll::Decision>) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = crate::enroll::Request {
-            peer,
+            who: crate::enroll::Who::Peer(peer),
             about: crate::enroll::About::Card {
                 card_name: card.to_string(),
                 card: card.into(),

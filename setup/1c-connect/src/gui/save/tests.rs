@@ -2798,7 +2798,13 @@ fn set_keys_with_no_keys_touches_nothing_not_even_for_an_unknown_name() {
 // Задача 6 плана «Канал и зачисление»: диалог разрешения.
 
 fn a_request() -> crate::enroll::Request {
-    crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[42u8; 32]).public(), about: a_card_about() }
+    crate::enroll::Request { who: crate::enroll::Who::Peer(a_request_peer()), about: a_card_about() }
+}
+
+/// Ключ УЗЛА той стороны, которой пришла заявка фикстуры: книга допуска и тикет ключуются им, а не просителем вообще
+/// (`enroll::Who` — у местного клиента узла нет вовсе, и в этих тестах его не бывает).
+fn a_request_peer() -> iroh::EndpointId {
+    iroh::SecretKey::from_bytes(&[42u8; 32]).public()
 }
 
 /// О чём заявка фикстуры: карточка «Ромашка», её ключ и её база. Случай
@@ -2850,7 +2856,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     let card = a_card_key();
     ui.waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::NoAnswer);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::NoAnswer);
     assert_eq!(ui.waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
     assert!(!ui.waiting.lock()[0].answered(), "и ответом не считается");
     assert!(ui.declined.is_empty(), "и отказом не притворяется");
@@ -2862,7 +2868,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     assert!(said.contains("Ромашка"), "названа карточка: {said}");
     assert!(said.contains("никуда не делась") && said.contains("ответить"), "сказано, что просьба жива: {said}");
 
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Deny);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Deny);
     // «Ответили» вместо «сняли со списка»: со списка заявку снимает уборка
     // (`enroll::Requests` — там довод, зачем отвеченная лежит до неё), а с
     // экрана она пропадает в ту же секунду — ждать её больше нечего.
@@ -2873,7 +2879,7 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     // Разрешение по новой заявке стирает прошлый исход: карточка больше не
     // «отклонено».
     ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
     assert!(ui.waiting.lock()[0].answered(), "разрешение — тоже ответ");
     assert!(ui.declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
 }
@@ -2887,13 +2893,13 @@ fn the_answer_travels_back_to_the_conversation() {
     let mut ui = Ui::for_test();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 
     // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
     // ждал бы подключения, которого не будет.
     ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
     assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "{:?}", ui.log.last());
 }
 
@@ -2946,17 +2952,17 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
     let (a_tx, mut a_rx) = tokio::sync::oneshot::channel();
     let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
     let a = a_request();
-    let b = crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[77u8; 32]).public(), ..a_request() };
-    assert_ne!(a.peer, b.peer, "иначе тест проверяет не то");
+    let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
+    assert_ne!(a.who, b.who, "иначе тест проверяет не то");
 
     // Диалог открыт по А — ключ той стороны запомнен ДО показа.
     take_request(&mut ui, crate::gui::Pending::new(a.clone(), a_tx));
-    let shown = a.peer;
+    let shown = a.who.clone();
     // Пока человек сверяет отпечаток по телефону, встаёт в очередь Б.
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
     assert_eq!(ui.waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
 
-    answer_request(&mut ui, a.card_name(), shown, Decision::Allow);
+    answer_request(&mut ui, a.card_name(), &shown, Decision::Allow);
     assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
     // Б ничего не получила: канал жив, но пуст — `try_recv` отвечает `Empty`,
     // а не `Ok` с пустым значением (`tokio::sync::oneshot`, в отличие от
@@ -2970,7 +2976,7 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
     let held = ui.waiting.lock();
     let still: Vec<&crate::gui::Pending> = held.iter().filter(|p| p.reachable()).collect();
     assert_eq!(still.len(), 1);
-    assert_eq!(still[0].request.peer, b.peer);
+    assert_eq!(still[0].request.who, b.who);
 }
 
 /// Та же защита с другого конца: показанной заявки уже нет (разговор
@@ -2981,11 +2987,11 @@ fn an_answer_to_a_gone_request_touches_no_one_else() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
     let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
-    let gone = a_request().peer;
-    let b = crate::enroll::Request { peer: iroh::SecretKey::from_bytes(&[77u8; 32]).public(), ..a_request() };
+    let gone = a_request().who;
+    let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
     take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
 
-    answer_request(&mut ui, b.card_name(), gone, Decision::Deny);
+    answer_request(&mut ui, b.card_name(), &gone, Decision::Deny);
     // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
     assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
     assert_eq!(ui.waiting.lock().len(), 1, "чужая заявка со списка не снимается");
@@ -3017,14 +3023,14 @@ fn the_book_is_reread_after_the_person_allows() {
 
     // Так это и происходит на деле: зачисление пишет ДРУГОЙ `Book` на тот же
     // файл, пока окно держит свой снимок.
-    let peer = a_request().peer;
+    let peer = a_request_peer();
     let mut conversation = crate::enrolled::Book::open(&state).unwrap();
     conversation.enroll(&card, peer, "Заказчик", true, crate::wire::Side::WithAgents, None).unwrap();
     assert_eq!(ui.book.as_ref().unwrap().of(&card).len(), 0, "снимок окна о чужой записи сам не узнаёт — это и была находка");
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, Some("Ромашка"), peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &crate::enroll::Who::Peer(peer), Decision::Allow);
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение обязано уехать — иначе перечтения и не будет");
 
     let parties = ui.book.as_ref().unwrap().of(&card);
@@ -3040,7 +3046,7 @@ fn the_book_is_reread_when_a_request_arrives() {
     let mut ui = Ui::for_test();
     let state = ui.kit.state().to_path_buf();
     ui.book = Some(crate::enrolled::Book::open(&state).unwrap());
-    let peer = a_request().peer;
+    let peer = a_request_peer();
     crate::enrolled::Book::open(&state)
         .unwrap()
         .enroll(&"Клевер".into(), peer, "Сосед", false, crate::wire::Side::WithAgents, None)
@@ -3060,12 +3066,12 @@ fn allowing_drops_the_code_it_spent() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
     let card = a_card_key();
-    let ticket = crate::ticket::Ticket::issue(a_request().peer, None, Vec::new()).unwrap();
+    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
     ui.codes.lock().push((card.clone(), ticket));
     let (tx, _rx) = tokio::sync::oneshot::channel();
     ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
 
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
     assert!(ui.codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
 }
 
@@ -3083,13 +3089,13 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
     use crate::enroll::Decision;
     let mut ui = Ui::for_test();
     let card = a_card_key();
-    let ticket = crate::ticket::Ticket::issue(a_request().peer, None, Vec::new()).unwrap();
+    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
     ui.codes.lock().push((card.clone(), ticket));
     // Разговор кончился: отвечать некуда — ровно то, о чём окно и говорит
     // словами «там уже не ждут ответа».
     ui.waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, Some("Ромашка"), a_request().peer, Decision::Allow);
+    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
 
     assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "фикстура: ответ и правда не доехал — {:?}", ui.log.last());
     assert_eq!(ui.codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
@@ -3116,7 +3122,7 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
     // как у карточки отняли её строку `id`.
     crate::enrolled::Book::open(&state)
         .unwrap()
-        .enroll(&"ключ-сироты".into(), a_request().peer, "Заказчик", false, crate::wire::Side::WithAgents, None)
+        .enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false, crate::wire::Side::WithAgents, None)
         .unwrap();
 
     crate::gui::save::reread_book(&mut ui);

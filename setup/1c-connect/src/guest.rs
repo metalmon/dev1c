@@ -669,7 +669,7 @@ impl Door {
     /// человек отвечал бы на вопрос, которого ему некому задать.
     async fn waited(&self, who: EndpointId, conn: &Connection) -> Option<enroll::Decision> {
         let (answer, wait) = tokio::sync::oneshot::channel();
-        let request = enroll::Request { peer: who, about: enroll::About::Guest };
+        let request = enroll::Request { who: enroll::Who::Peer(who), about: enroll::About::Guest };
         // Дверь уезжает ВМЕСТЕ с заявкой: «Разрешить» по ней впускает гостя
         // само, живым застанет этот разговор или мёртвым (правка 2 от 8.12,
         // довод — в `enroll::Pending::admits`).
@@ -1820,7 +1820,7 @@ mod tests {
 
         let p = s.asked_until().await.expect("заявка обязана дойти до человека");
         assert!(matches!(p.request.about, crate::enroll::About::Guest), "заявка гостя: ни карточки, ни базы, ни самоназвания");
-        assert_eq!(p.request.peer, stranger.id(), "и носит она его ключ — больше о нём ничего и не известно");
+        assert_eq!(p.request.who, crate::enroll::Who::Peer(stranger.id()), "и носит она его ключ — больше о нём ничего и не известно");
         assert!(p.reachable(), "ответить ей есть куда: разговор держится");
         // Оба конца, и `> 0` — правка Minor 8 ревью всей работы: одной верхней
         // границей утверждение было пустышкой, `left()` не бывает больше
@@ -2244,7 +2244,7 @@ mod tests {
         // И следующий незнакомец становится заявкой, а не получает отказ.
         let late = dial(&second, &s.door, GUEST_ALPNS[0]).await;
         let next = s.asked_until().await.expect("второй незнакомец стал заявкой: место свободно");
-        assert_eq!(next.request.peer, second.id(), "и это его заявка");
+        assert_eq!(next.request.who, crate::enroll::Who::Peer(second.id()), "и это его заявка");
         assert_eq!(s.door.waiting(), Some(second.id()));
         assert!(late.close_reason().is_none(), "его соединение держится открытым");
     }

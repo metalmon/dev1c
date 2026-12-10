@@ -268,24 +268,76 @@ impl Cards {
 }
 
 /// Что показывается человеку в диалоге разрешения (спека, шаг четвёртый):
-/// к какой карточке и базе стучатся, ключ той стороны — его короткий
-/// отпечаток сверяют голосом по телефону — и как сторона себя назвала.
+/// к какой карточке и базе стучатся, чем удостоверяется проситель — его
+/// короткий отпечаток сверяют голосом по телефону — и как он себя назвал.
 ///
-/// `says_name` — её слова, а не проверенный факт, и в окне он помечается
-/// именно так. Отпечаток из `peer` считает окно: вид отпечатка — дело
+/// `says_name` — его слова, а не проверенный факт, и в окне он помечается
+/// именно так. Короткий отпечаток считает `Who::print`: вид отпечатка — дело
 /// показа, а не провода.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// Ключ той стороны — единственное, что есть у ЛЮБОЙ заявки: по нему её
-    /// адресуют (`names`), его отпечаток человек сверяет голосом, и у гостя
-    /// это всё, что о нём известно вообще.
-    pub peer: EndpointId,
+    /// КТО просит — и просителей два рода, а не один (`Who`): сторона канала
+    /// со своим узлом и местный агентский клиент, у которого узла нет вовсе.
+    /// По нему заявку адресуют (`names`), его отпечаток человек сверяет
+    /// голосом, и у гостя это всё, что о нём известно вообще.
+    pub who: Who,
     /// О чём просят — и это СЛУЧАЙ, а не набор полей, которые у гостя пришлось
     /// бы чем-то заполнять (замысел 7.12, раздел «Приём»).
     pub about: About,
 }
 
-/// О чём заявка. Два случая, и ни одного общего поля, кроме ключа, который
+/// Чем удостоверяется проситель — ДВА рода, и подставлять один в поле другого
+/// нельзя (задача 2 плана локального одобрения, спека 2.5).
+///
+/// **Чем куплено.** Прежде у заявки стояло обязательное `peer: EndpointId` —
+/// ключ узла той стороны. Для канала это и есть удостоверение: сторона хранит
+/// ключ узла сама, и перезапуск его не меняет. **У местного агентского клиента
+/// узла нет вовсе**: он приходит по адресу и предъявляет строку, а личность его
+/// есть отпечаток этой строки (спека, 2.1 — «в MCP такого нет»). Выдуманный
+/// `EndpointId` ему сюда не заводится: подставленное значение в поле чужого
+/// смысла — тот самый разряд дефектов, от которого закрывались и род заявки
+/// (`Whose`), и отсутствие фиктивной карточки у гостя (`About`). Случай
+/// называется, а не подставляется.
+///
+/// Сравнивается он РАВЕНСТВОМ (`Requests::take` вытесняет повтор того же
+/// просителя), и равенство это межродовым не бывает: сторона канала и местный
+/// клиент — разные варианты, и совпасть по типу им нечем.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Who {
+    /// Сторона канала: ключ её УЗЛА, им она и удостоверяется. Сюда же попадает
+    /// незнакомый агент гостевой двери — он тоже приходит узлом.
+    Peer(EndpointId),
+    /// Местный агентский клиент: ПОЛНЫЙ отпечаток предъявленного ключа
+    /// (`enrolled::fingerprint`, он же `agentkey::Client::print`). Строки
+    /// ключа здесь нет и быть не может — секрет в заявке не ездит.
+    LocalKey(String),
+}
+
+impl Who {
+    /// Полная строка личности — ею заявку АДРЕСУЮТ (`names`, там правило
+    /// сверки целиком) и её же печатает командная строка готовой к набору.
+    ///
+    /// Одна мера на оба рода: отпечаток у них считается по-разному, а
+    /// называется человеком одинаково — строкой, которую он видит в списке.
+    pub fn full(&self) -> String {
+        match self {
+            Who::Peer(id) => id.to_string(),
+            Who::LocalKey(print) => print.clone(),
+        }
+    }
+
+    /// Короткая строка для ЭКРАНА — и укорачивает её одно место на весь
+    /// продукт (`short_key`, четыре знака, решение владельца 10.11).
+    ///
+    /// Хранилище ключей держит отпечаток только полным и на это ссылается
+    /// прямо (`agentkey::Client::print`): два вида отпечатка в хранилище были
+    /// бы двумя мерами на вопрос «кто это».
+    pub fn print(&self) -> String {
+        short_key(&self.full())
+    }
+}
+
+/// О чём заявка. Три случая, и ни одного общего поля, кроме просителя, который
 /// живёт выше.
 ///
 /// **Гостю фиктивной карточки не заводится.** `CardId` у заявки гостя значил
@@ -314,6 +366,26 @@ pub enum About {
     /// карточки, ни полей базы, ни самоназвания: своего `hello` у его протокола
     /// нет вовсе, и назвать себя ему нечем.
     Guest,
+    /// Местный агентский клиент предъявил ключ ЭТОЙ карточки и стучится к её
+    /// базе (спека локального доступа, 2.5): карточка у заявки есть, полей
+    /// базы с провода нет — база здесь, и своё состояние мы знаем сами.
+    ///
+    /// Фиктивных полей базы ему не заводится по тому же доводу, по которому
+    /// гостю не заводится фиктивной карточки: пустой `BaseFields` первое же
+    /// место прочитало бы как приехавший факт.
+    LocalAgent {
+        /// Ключ карточки, чьё приглашение предъявлено (`agentkey::Knock::Invited`).
+        card: crate::cfg::CardId,
+        /// Имя карточки — ТОЛЬКО чтобы назвать её человеку, тем же правилом,
+        /// что у `About::Card`: сопоставляется заявка ключом.
+        card_name: String,
+        /// Как клиент себя назвал (`clientInfo.name` рукопожатия MCP) — ЧУЖИЕ
+        /// слова, и чистит их тот же тип, которым чищены слова стороны канала
+        /// (`wire::SaysName`). Второй чистки нет нарочно: показанное человеку
+        /// и записанное в список разошлись бы на первой же правке. Не прислал
+        /// имени — пустая строка, и выдумывать нечем.
+        says_name: SaysName,
+    },
 }
 
 impl Request {
@@ -324,7 +396,7 @@ impl Request {
     /// (`wire::CardRef`). Книга допуска ключуется нашим ключом, и подставить в неё проводный больше не выходит по типу.
     pub fn card(&self) -> Option<&CardId> {
         match &self.about {
-            About::Card { card, .. } => Some(card),
+            About::Card { card, .. } | About::LocalAgent { card, .. } => Some(card),
             About::Guest => None,
         }
     }
@@ -334,7 +406,7 @@ impl Request {
     /// своё, а не подставляют выдуманное имя в чужую фразу.
     pub fn card_name(&self) -> Option<&str> {
         match &self.about {
-            About::Card { card_name, .. } => Some(card_name),
+            About::Card { card_name, .. } | About::LocalAgent { card_name, .. } => Some(card_name),
             About::Guest => None,
         }
     }
@@ -493,9 +565,9 @@ impl Pending {
     /// Та же заявка, но «Разрешить» по ней ВПУСКАЕТ гостя этой дверью, —
     /// гостевая дверь говорит так о своей заявке (`guest::Door::waited`).
     ///
-    /// Отдельным шагом, а не вторым доводом `new`: заявок двух родов, дверь
-    /// есть только у одного, и `Option` в конструкторе каждый раз требовал бы
-    /// от партнёрского пути писать `None` про чужое дело.
+    /// Отдельным шагом, а не вторым доводом `new`: заявки трёх родов (`About`),
+    /// дверь есть только у одного, и `Option` в конструкторе каждый раз
+    /// требовал бы от прочих путей писать `None` про чужое дело.
     pub fn admitting(mut self, door: crate::guest::Door) -> Pending {
         self.admits = Some(door);
         self
@@ -629,7 +701,7 @@ impl Pending {
             return Err(EXPIRED.to_string());
         }
         let answer = self.answer.take().ok_or_else(|| ALREADY_ANSWERED.to_string())?;
-        Ok(Taken { peer: self.request.peer, answer, admits: self.admits.clone() })
+        Ok(Taken { who: self.request.who.clone(), answer, admits: self.admits.clone() })
     }
 }
 
@@ -641,7 +713,7 @@ impl Pending {
 /// `apply` берёт себя по значению — второго применения не выразить.
 #[derive(Debug)]
 pub struct Taken {
-    peer: EndpointId,
+    who: Who,
     answer: tokio::sync::oneshot::Sender<Decision>,
     admits: Option<crate::guest::Door>,
 }
@@ -655,10 +727,17 @@ impl Taken {
     /// себя.
     pub fn apply(self, d: Decision) -> Result<Landed, String> {
         let admits = match (d, &self.admits) {
-            (Decision::Allow, Some(door)) => {
-                door.let_in(self.peer)?;
-                true
-            }
+            (Decision::Allow, Some(door)) => match &self.who {
+                Who::Peer(id) => {
+                    door.let_in(*id)?;
+                    true
+                }
+                // Гостевая дверь уезжает только с заявкой УЗЛА (`guest::Door::waited`), и местному
+                // клиенту впускаться здесь нечем: узла у него нет, а его разрешение пишет хранилище
+                // ключей (`agentkey::Keys::approve`) — звать его обязана задача 3, шаг 11, из главного
+                // потока окна, чтобы строка приглашения ушла с диска в тот же миг.
+                Who::LocalKey(_) => false,
+            },
             _ => false,
         };
         match self.answer.send(d) {
@@ -710,6 +789,12 @@ pub struct Requests(std::sync::Arc<std::sync::Mutex<Vec<Pending>>>);
 /// ОДНА сторона законно стучится и в НЕСКОЛЬКО карточек (по карточке на базу у одного партнёра), и ключ у этих заявок один:
 /// отпечаток их не различает вовсе, даже полный. Поэтому ключ заявки — пара (отпечаток, про кого), и без второй половины
 /// командная строка не умела бы того, что умеет окно, — против закона 3 спеки.
+///
+/// **Четвёртого состояния под местного агентского клиента здесь нет, и это НЕ пропуск.** Его заявка носит карточку
+/// (`About::LocalAgent`), то есть `Whose::Card` называет и её — но различает такую пару уже ПОЛНЫЙ отпечаток: у стороны канала он
+/// ключ узла, у местного клиента — sha256 предъявленного ключа, и совпасть им нечем. Совпади короткие хвосты — отказ словами
+/// (`ambiguous_words`), как и у двух сторон канала. Завести здесь четвёртый вариант значило бы ответить ВТОРОЙ мерой на вопрос,
+/// на который уже отвечает проситель.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose<'a> {
     /// Названная карточка — заявка партнёра именно к ней. Имя, а не ключ: человек набирает то, что видит в списке.
@@ -810,17 +895,18 @@ impl Requests {
     /// Принять пришедшую заявку. `true` — по этой же карточке уже ждёт ДРУГАЯ сторона, то есть заявка встала в очередь; об этом
     /// человеку говорят словами (`gui::save::take_request`), потому что строка карточки одна и очереди по ней не видно.
     ///
-    /// Вытесняется только заявка ТОГО ЖЕ ключа и ТОЙ ЖЕ стороны — то есть повтор, у которого отпечаток на экране ровно тот же (HIGH 1
-    /// проверки безопасности: «ответ человека применяется не к той заявке, которую ему показали»). Правило живёт здесь, а не в окне:
-    /// заявки кладут оба пути подъёма, и разойтись им негде.
+    /// Вытесняется только заявка ТОГО ЖЕ просителя (`Who`) по ТОЙ ЖЕ карточке — то есть повтор, у которого отпечаток на экране ровно
+    /// тот же (HIGH 1 проверки безопасности: «ответ человека применяется не к той заявке, которую ему показали»). Правило живёт здесь,
+    /// а не в окне: заявки кладут все пути подъёма, и разойтись им негде. Межродового равенства у просителей не бывает, так что
+    /// местный клиент не вытесняет сторону канала даже при одной карточке.
     ///
     /// У гостя карточки нет вовсе, и правило читается о нём тем же текстом: повтор того же ключа вытесняет себя, а второй ждущий встал
     /// бы в очередь. До очереди, впрочем, не доходит — второго незнакомца дверь не принимает вовсе и отказывает ему словами
     /// (`guest::Door::waiting`).
     pub fn take(&self, pending: Pending) -> bool {
-        let (card, peer) = (pending.request.card().cloned(), pending.request.peer);
+        let (card, who) = (pending.request.card().cloned(), pending.request.who.clone());
         let mut held = self.lock();
-        held.retain(|p| !(p.request.card() == card.as_ref() && p.request.peer == peer));
+        held.retain(|p| !(p.request.card() == card.as_ref() && p.request.who == who));
         let queued = held.iter().any(|p| p.request.card() == card.as_ref() && p.reachable());
         held.push(pending);
         queued
@@ -844,7 +930,7 @@ impl Requests {
         let hits: Vec<usize> = held
             .iter()
             .enumerate()
-            .filter(|(_, p)| names(&p.request.peer, fingerprint) && whose.fits(&p.request))
+            .filter(|(_, p)| names(&p.request.who.full(), fingerprint) && whose.fits(&p.request))
             .map(|(i, _)| i)
             .collect();
         let [one] = hits[..] else {
@@ -889,13 +975,16 @@ impl Requests {
 /// **Зовущих двое, и второго сличителя у них нет** (задача 9). Отпечатком адресуют и заявку (`Requests::answer`), и уже выданное
 /// разрешение (`door::revoke_for`): строка у человека перед глазами одна и та же, набирает он её одинаково, и правило «что считается
 /// названным» обязано быть у обоих одно — иначе подогнанный хвост, отвергнутый на заявке, прошёл бы на отзыве.
-pub(crate) fn names(peer: &EndpointId, typed: &str) -> bool {
+///
+/// `full` — ПОЛНАЯ строка личности, а не ключ узла: просителей у заявки два рода (`Who`), у местного клиента узла нет вовсе, и
+/// правило сверки у обоих обязано остаться одно. Отдаёт эту строку тот, кто её знает (`Who::full`, `enrolled::Party::key`), а здесь
+/// решается только, что считается НАЗВАННЫМ.
+pub(crate) fn names(full: &str, typed: &str) -> bool {
     let typed = typed.trim().trim_start_matches('…').trim();
     if typed.is_empty() {
         return false;
     }
-    let full = peer.to_string();
-    typed == full || typed == short_key(&full).trim_start_matches('…')
+    typed == full || typed == short_key(full).trim_start_matches('…')
 }
 
 /// Два РАЗНЫХ ключа с ОДИНАКОВЫМ коротким отпечатком — фикстура для прогонов, и одна на оба пути, где сличитель применяется: заявки
@@ -964,16 +1053,19 @@ fn ambiguous_words(hits: &[&Request]) -> String {
     let Some(first) = hits.first() else { return AMBIGUOUS_FINGERPRINT.to_string() };
     // Разные ключи (подобранный хвост) или одна только карточка на нескольких — старые слова: назвать отпечаток целиком или
     // карточку вторым словом УЖЕ решает дело, и посылать человека в окно там было бы лишним кругом.
-    let same_key = hits.iter().all(|r| r.peer == first.peer);
+    let same_key = hits.iter().all(|r| r.who == first.who);
     let has_guest = hits.iter().any(|r| matches!(r.about, About::Guest));
     if !same_key || !has_guest {
         return AMBIGUOUS_FINGERPRINT.to_string();
     }
+    // Называется заявка тем, что у неё есть: карточкой, а у кого её нет — собой. Разбора случаев здесь нет нарочно: род
+    // просителя этим словам безразличен, а сюда доходят только заявки ОДНОГО узла (`same_key` выше), то есть местного клиента
+    // среди них быть не может — у него узла нет вовсе.
     let named: Vec<String> = hits
         .iter()
-        .map(|r| match &r.about {
-            About::Card { card_name, .. } => format!("подключение к «{card_name}»"),
-            About::Guest => "агентский клиент".to_string(),
+        .map(|r| match r.card_name() {
+            Some(card_name) => format!("подключение к «{card_name}»"),
+            None => "агентский клиент".to_string(),
         })
         .collect();
     format!(
@@ -1447,7 +1539,7 @@ where
     // сторона просидит минуты в тишине и сочтёт её обрывом.
     write_msg(w, &Msg::EnrollWait).await?;
     let request = Request {
-        peer,
+        who: Who::Peer(peer),
         about: About::Card { card_name: card.name.clone(), card: card.id().clone(), base: shown_base, says_name: says_name.clone() },
     };
     let decision = tokio::time::timeout(DECISION, async {
@@ -2009,7 +2101,10 @@ const NO_ANSWER_TEXT: &str = "Подключение не разрешено и 
 
 /// Отпечаток ключа для ЧЕЛОВЕКА — четыре последних знака.
 ///
-/// Живёт здесь, а не в окне: отпечаток — слово ЗАЧИСЛЕНИЯ, и шесть из семи зовущих показывают отпечаток зачисленной стороны. Окно его только печатает.
+/// Живёт здесь, а не в окне: отпечаток — слово ЗАЧИСЛЕНИЯ, и почти все зовущие показывают отпечаток зачисленной стороны. Окно его только печатает.
+///
+/// Укорачивает отпечаток это место и только оно. Проситель заявки спрашивает его через себя (`Who::print`), чтобы оба рода
+/// просителей — ключ узла и отпечаток ключа местного клиента — укорачивались одинаково.
 ///
 /// **Решение владельца 10.11, и оно про жизнь, а не про криптографию:** «кто это будет сверять голосом, какой придурок-параноик? Максимум 4 знака в конце». Прежде окно показывало все 64 знака и просило сверить их голосом целиком — ритуал, который не исполняет никто, то есть защита, которой на деле нет.
 ///
@@ -2021,11 +2116,20 @@ pub fn short_key(full: &str) -> String {
     format!("…{tail}")
 }
 
-/// Как та сторона себя назвала — ОДНИ слова на диалог разрешения и на список заявок в командной строке.
+/// Как проситель себя назвал — ОДНИ слова на диалог разрешения и на список заявок в командной строке.
 ///
 /// Самоназвание вычищено по построению (`wire::SaysName`), и показывать его можно без оглядки. Пустое — тоже ответ, и он честнее
-/// кавычек вокруг пустоты: сторона себя не назвала. Кавычки у названного стоят нарочно — имя сочиняет та сторона, и в кавычках видно,
+/// кавычек вокруг пустоты: себя не назвали. Кавычки у названного стоят нарочно — имя сочиняет та сторона, и в кавычках видно,
 /// где кончаются наши слова и начинаются её (вся защита — в докстроке `gui::save::permission_question`).
+///
+/// **Зовущих стало двое по РОДАМ заявки, и вторых слов для чужого имени не заводится.** Сторона канала называет себя в `hello`
+/// (`wire::Msg::Hello`), местный агентский клиент — в рукопожатии MCP (`clientInfo.name`, `About::LocalAgent`). Своей чистки и
+/// своих кавычек у второго нет нарочно: разойдись они, показанное человеку и записанное в список клиентов
+/// (`agentkey::Client::says_name`) сказали бы разное об одном.
+///
+/// Цена названа вслух: безымянный говорится «Компьютер без имени», а про компьютер местного клиента мы не знаем ничего — он
+/// пришёл по адресу. Предмет на той стороне экран называет своей строкой («агентский клиент», `gui::ask`), и этого довольно;
+/// вторые слова ради одного случая стоили бы дороже неточности.
 pub fn who_says(says_name: &SaysName) -> String {
     if says_name.is_empty() {
         "Компьютер без имени".to_string()
@@ -2106,7 +2210,7 @@ mod tests {
     /// какие — проверяется поведение канала ответа, а не разбор заявки.
     fn a_request() -> Request {
         Request {
-            peer: iroh::SecretKey::from_bytes(&[42u8; 32]).public(),
+            who: Who::Peer(iroh::SecretKey::from_bytes(&[42u8; 32]).public()),
             about: About::Card {
                 card_name: "Ромашка".into(),
                 card: "b1".into(),
@@ -2119,7 +2223,26 @@ mod tests {
     /// Заявка ГОСТЯ: ключ — и больше ничего. Литерал, а не помощник с полями:
     /// полей у неё нет вовсе, и это в ней главное.
     fn a_guest_request(key: u8) -> Request {
-        Request { peer: iroh::SecretKey::from_bytes(&[key; 32]).public(), about: About::Guest }
+        Request { who: Who::Peer(iroh::SecretKey::from_bytes(&[key; 32]).public()), about: About::Guest }
+    }
+
+    /// Отпечаток местного клиента — настоящий, тем же приёмом, которым его считает хранилище ключей
+    /// (`enrolled::fingerprint`): литерал из 64 знаков разошёлся бы с ним на первой же правке, а ровно на длину и вид
+    /// отпечатка опирается показ (`short_key`).
+    fn local_print() -> String {
+        crate::enrolled::fingerprint("ключ местного агентского клиента".as_bytes())
+    }
+
+    /// Заявка МЕСТНОГО агентского клиента: узла у него нет вовсе, карточка — та же «Ромашка», что у `a_request`.
+    ///
+    /// Та же карточка нарочно: род заявки (`Whose::Card`) таких двух не различает, и различать их обязан проситель.
+    fn a_local_request() -> Request {
+        Request {
+            who: Who::LocalKey(local_print()),
+            about: About::LocalAgent {
+                card: "b1".into(), card_name: "Ромашка".into(), says_name: "Клиент владельца".into()
+            },
+        }
     }
 
     /// **Слова истёкшей заявки доезжают до того, кто нажал, — а «уже ответили» не доезжает** (решение владельца 8.12).
@@ -2133,7 +2256,7 @@ mod tests {
     /// второй — у той, которая не выдаёт их никогда.
     #[test]
     fn an_expired_request_says_so_in_its_own_words_and_an_answered_one_does_not() {
-        let peer = a_request().peer.to_string();
+        let peer = a_request().who.full();
 
         let store = Requests::default();
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2202,7 +2325,7 @@ mod tests {
         let store = Requests::default();
         let (tx, _rx) = tokio::sync::oneshot::channel();
         store.take(Pending::new(r.clone(), tx));
-        let full = r.peer.to_string();
+        let full = r.who.full();
         assert_eq!(
             store.answer(&full, Whose::Card("Ромашка"), Decision::Allow).unwrap_err(),
             NO_SUCH_REQUEST,
@@ -2226,16 +2349,16 @@ mod tests {
     #[tokio::test]
     async fn an_answer_about_a_guest_never_lands_on_a_partner_request_of_the_same_key() {
         let key = 42u8;
-        let guest = Request { peer: iroh::SecretKey::from_bytes(&[key; 32]).public(), about: About::Guest };
+        let guest = Request { who: Who::Peer(iroh::SecretKey::from_bytes(&[key; 32]).public()), about: About::Guest };
         let partner = a_request();
-        assert_eq!(guest.peer, partner.peer, "прибор теста: ключ у обеих заявок обязан быть ОДИН");
+        assert_eq!(guest.who, partner.who, "прибор теста: ключ у обеих заявок обязан быть ОДИН");
 
         let store = Requests::default();
         let (guest_tx, mut guest_rx) = tokio::sync::oneshot::channel();
         let (partner_tx, mut partner_rx) = tokio::sync::oneshot::channel();
         store.take(Pending::new(partner.clone(), partner_tx));
         store.take(Pending::new(guest.clone(), guest_tx));
-        let full = guest.peer.to_string();
+        let full = guest.who.full();
 
         // Спросили про АГЕНТА — ответ лёг на гостевую заявку, и только на неё.
         let done = store.answer(&full, Whose::Guest, Decision::Allow).expect("заявка агента по этому ключу одна");
@@ -2264,6 +2387,41 @@ mod tests {
         assert!(why.contains("агент"), "и агент назван прямо, а не растворён в общем совете: {why}");
         assert!(why.contains("окне"), "дорога к разрешению спора — в окне, где два вопроса не путаются: {why}");
         assert_ne!(why, AMBIGUOUS_FINGERPRINT, "это не старый безликий совет про хвост и карточку");
+    }
+
+    /// **У заявки два просителя, и адресуются они каждый своим** (задача 2 плана локального одобрения, спека 2.5).
+    ///
+    /// Сторона канала удостоверяется ключом СВОЕГО УЗЛА; у местного агентского клиента узла нет вовсе — он приходит по адресу и
+    /// предъявляет ключ, и личность его есть отпечаток этого ключа. Выдуманный `EndpointId` ему в поле чужого смысла не заводится:
+    /// подставленное значение — ровно тот разряд дефектов («две меры на один вопрос»), от которого закрывался род заявки
+    /// (`Whose`) и отсутствие фиктивной карточки у гостя (`About`).
+    ///
+    /// Прибор теста выбран самый тесный: карточка у обеих заявок ОДНА, и род (`Whose::Card`) их не различает вовсе. Различает
+    /// только проситель — то есть ровно то, что здесь и проверяется.
+    #[tokio::test]
+    async fn a_local_client_request_is_addressed_by_its_key_not_by_a_node() {
+        let local = a_local_request();
+        let partner = a_request();
+        assert_eq!(local.card_name(), partner.card_name(), "прибор теста: карточка у обеих заявок ОДНА");
+        assert_ne!(local.who, partner.who, "а просители разные, и смешать их нечем");
+        assert_eq!(local.who.full(), local_print(), "личность местного клиента — предъявленный им отпечаток, и ничего больше");
+
+        let store = Requests::default();
+        let (local_tx, mut local_rx) = tokio::sync::oneshot::channel();
+        let (partner_tx, mut partner_rx) = tokio::sync::oneshot::channel();
+        store.take(Pending::new(partner.clone(), partner_tx));
+        store.take(Pending::new(local.clone(), local_tx));
+
+        // Ответ по отпечатку местного клиента лёг на ЕГО заявку, и только на неё.
+        let done = store.answer(&local.who.full(), Whose::Card("Ромашка"), Decision::Allow).expect("местный клиент назван своим");
+        assert_eq!(done.name.as_deref(), Some("Ромашка"));
+        assert_eq!(local_rx.try_recv().unwrap(), Decision::Allow, "решение доехало до разговора местного клиента");
+        assert_eq!(partner_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty), "партнёру не досталось ничего");
+
+        // И наоборот: ключом узла отвечается партнёрская заявка, а не местная.
+        let done = store.answer(&partner.who.full(), Whose::Card("Ромашка"), Decision::Deny).expect("партнёр назван своим ключом");
+        assert_eq!(done.name.as_deref(), Some("Ромашка"));
+        assert_eq!(partner_rx.try_recv().unwrap(), Decision::Deny);
     }
 
     /// На заявку отвечают ОДИН раз: второй ответ — отказ словами, а не тихая потеря.
@@ -2299,7 +2457,7 @@ mod tests {
         assert!(!store.take(same), "повтор той же стороны заменил себя же — очереди не вышло");
         assert_eq!(store.lock().len(), 1);
 
-        let stranger = Request { peer: iroh::SecretKey::from_bytes(&[77u8; 32]).public(), ..a_request() };
+        let stranger = Request { who: Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
         let (stranger, _stranger_rx) = keep(stranger);
         assert!(store.take(stranger), "чужая сторона встала в очередь, а не вытеснила показанную");
         assert_eq!(store.lock().len(), 2);
@@ -2325,7 +2483,7 @@ mod tests {
         let store = Requests::default();
         let hang = |peer| {
             let (tx, rx) = tokio::sync::oneshot::channel::<Decision>();
-            store.take(Pending::new(Request { peer, ..a_request() }, tx));
+            store.take(Pending::new(Request { who: Who::Peer(peer), ..a_request() }, tx));
             rx
         };
         let (_a_rx, _b_rx) = (hang(a), hang(b));
@@ -2371,7 +2529,7 @@ mod tests {
         };
         // Первая отвечена человеком, вторая умерла сама (приёмник уронен), третья ждёт.
         let answered = hang("Ромашка");
-        store.answer(&a_request().peer.to_string(), Whose::Card("Ромашка"), Decision::Allow).expect("на первую ответили");
+        store.answer(&a_request().who.full(), Whose::Card("Ромашка"), Decision::Allow).expect("на первую ответили");
         drop(answered);
         drop(hang("Клевер"));
         let _alive = hang("Пижма");

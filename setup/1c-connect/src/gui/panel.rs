@@ -561,7 +561,13 @@ pub(super) fn agent_belongs_to(ui: &Ui, name: &str) -> bool {
 /// мере «есть ли кому отвечать» (`Pending::reachable`), какой показывается партнёрская. Своего ответа двери (`Door::waiting`) окно
 /// не спрашивает: он для самой двери, чтобы отказать второму незнакомцу, а на экране заявка одна и та же.
 pub fn waiting_guest(ui: &Ui) -> Option<iroh::EndpointId> {
-    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).map(|p| p.request.peer)
+    ui.waiting.lock().iter().find(|p| p.request.card().is_none() && p.reachable()).and_then(|p| match &p.request.who {
+        crate::enroll::Who::Peer(id) => Some(*id),
+        // Заявка без карточки бывает только гостевой, а гость приходит УЗЛОМ (`guest::Door`): местный клиент предъявляет ключ
+        // карточки, и заявка его карточку носит (`About::LocalAgent`) — то есть сюда он не попадает вовсе. Строка списка у
+        // него своя, и заводит её задача 4.
+        crate::enroll::Who::LocalKey(_) => None,
+    })
 }
 
 /// Ключ карточки по тому имени, которым её называет ЭКРАН.
@@ -2277,10 +2283,10 @@ fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement
         .into_any_element()
 }
 
-/// Чем опознаётся вопрос на экране: ключ той стороны и карточка. Заявок с одной такой парой двух не бывает (`Requests::take`
-/// вытесняет свою же), а разных заявок одного ключа — бывает, и смешать их нельзя.
-fn question_mark(r: &crate::enroll::Request) -> (iroh::EndpointId, Option<crate::cfg::CardId>) {
-    (r.peer, r.card().cloned())
+/// Чем опознаётся вопрос на экране: проситель (`enroll::Who`) и карточка. Заявок с одной такой парой двух не бывает
+/// (`Requests::take` вытесняет свою же), а разных заявок одного просителя — бывает, и смешать их нельзя.
+fn question_mark(r: &crate::enroll::Request) -> (crate::enroll::Who, Option<crate::cfg::CardId>) {
+    (r.who.clone(), r.card().cloned())
 }
 
 /// Сколько ЭТОТ вопрос уже стоит на экране — и отметка его показа, если вопрос сменился.
@@ -2290,7 +2296,7 @@ fn question_mark(r: &crate::enroll::Request) -> (iroh::EndpointId, Option<crate:
 fn question_shown_for(ui: &mut Ui, r: &crate::enroll::Request, now: Instant) -> Duration {
     let mark = question_mark(r);
     match ui.question_shown {
-        Some((peer, ref card, at)) if (peer, card.clone()) == mark => now.saturating_duration_since(at),
+        Some((ref who, ref card, at)) if (who.clone(), card.clone()) == mark => now.saturating_duration_since(at),
         _ => {
             ui.question_shown = Some((mark.0, mark.1, now));
             Duration::ZERO
@@ -4779,17 +4785,18 @@ impl Render for Panel {
         // не теряет.
         // **Вопрос, который сейчас стоит на экране** — один (`asking_now`, там правило и его довод). Считается ДО сборки окна:
         // от него зависит, собирать ли вкладки и подвал вовсе.
-        let asking = asking_now(ui)
-            .map(|(r, others, left)| (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.peer, r));
+        let asking = asking_now(ui).map(|(r, others, left)| {
+            (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.who.clone(), r)
+        });
         // Отметка показа — здесь же: вопрос сменился, значит секунда без ответов считается заново. Гасим её и тогда, когда
         // спрашивать стало нечего, иначе следующий вопрос унаследовал бы чужую отметку и встал бы с кнопками сразу.
         let now = Instant::now();
         let asking = {
             let ui = cx.global_mut::<Ui>();
             match asking {
-                Some((a, name, peer, r)) => {
+                Some((a, name, who, r)) => {
                     let armed = crate::gui::ask::armed(question_shown_for(ui, &r, now));
-                    Some((a, name, peer, armed))
+                    Some((a, name, who, armed))
                 }
                 None => {
                     ui.question_shown = None;
@@ -5555,7 +5562,7 @@ impl Render for Panel {
             // **Вопрос занимает всё окно** (закон окна, «Экран запроса разрешения»): пока он не решён, ни вкладок, ни списка за
             // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
             // ли», а сейчас у человека спрашивают другое.
-            .when_some(asking.clone(), |d, (a, name, peer, armed)| {
+            .when_some(asking.clone(), |d, (a, name, who, armed)| {
                 d.child(ask_view(&a, caption, border)).child(
                     h_flex()
                         .items_center()
@@ -5566,15 +5573,15 @@ impl Render for Panel {
                         // прежней кнопке подвала, не должен доставаться чужому ключу. Слот пуст, а не заперт, — закон окна 7.
                         .when(armed, |d| {
                             d.child({
-                                let (name, peer) = (name.clone(), peer);
+                                let (name, who) = (name.clone(), who.clone());
                                 KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
-                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Deny);
+                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), &who, crate::enroll::Decision::Deny);
                                     cx.refresh_windows();
                                 })
                             })
                             .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
                                 move |_, _, cx| {
-                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), peer, crate::enroll::Decision::Allow);
+                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), &who, crate::enroll::Decision::Allow);
                                     cx.refresh_windows();
                                 },
                             ))
@@ -8483,7 +8490,8 @@ mod tests {
 
         // ДВА ответа — у экрана вопроса, который этой строкой и назван, и вопрос один на партнёра и на агента.
         let cfg = crate::cfg::filled_for_test();
-        let a = crate::gui::ask::ask_of(&Request { peer: key, about: About::Guest }, &cfg, 0, crate::enroll::DECISION);
+        let a =
+            crate::gui::ask::ask_of(&Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, &cfg, 0, crate::enroll::DECISION);
         assert!(a.event.contains("агента"), "{}", a.event);
         assert_eq!(a.left.print.as_deref(), Some(format!("отпечаток {short}").as_str()), "сверяют тот же отпечаток, что в строке");
         assert_eq!((crate::gui::ALLOW, crate::gui::DENY), ("Разрешить", "Отклонить"), "два ответа, и слова у них те же");
@@ -8491,8 +8499,8 @@ mod tests {
         // И ответ уходит ТОЙ ЖЕ дорогой, что ответ партнёру — второй не заводим.
         let mut ui = Ui::for_test();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(crate::gui::Pending::new(Request { peer: key, about: About::Guest }, tx));
-        crate::gui::answer_request(&mut ui, None, key, Decision::Allow);
+        ui.waiting.take(crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
+        crate::gui::answer_request(&mut ui, None, &crate::enroll::Who::Peer(key), Decision::Allow);
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение человека обязано доехать до разговора гостя");
     }
 
@@ -8511,8 +8519,10 @@ mod tests {
         let mut ui = Ui::for_test();
         let (tx, _rx) = tokio::sync::oneshot::channel();
         // Заявка в списке есть, но срок её вышел: беда настоящая и своя.
-        ui.waiting.take(crate::gui::Pending::new(Request { peer: key, about: About::Guest }, tx).aged(crate::enroll::DECISION));
-        crate::gui::answer_request(&mut ui, None, key, Decision::Allow);
+        ui.waiting.take(
+            crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx).aged(crate::enroll::DECISION),
+        );
+        crate::gui::answer_request(&mut ui, None, &crate::enroll::Who::Peer(key), Decision::Allow);
 
         let said = &ui.log.last().expect("человек нажал кнопку и обязан прочесть ответ").line;
         assert_eq!(said.kind, Kind::Warn, "не сделано — значит беда: «{}»", said.text);
@@ -8531,7 +8541,7 @@ mod tests {
     fn a_knocking_agent_lifts_the_list_row_and_puts_the_question_on_screen() {
         let key = a_key(3);
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        let request = crate::enroll::Request { peer: key, about: crate::enroll::About::Guest };
+        let request = crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest };
 
         // Карточка «всё на одной машине»: база здесь, текущая. К ней агент и приходит.
         let ui = ui_for("accept", "local", false);
@@ -8563,7 +8573,10 @@ mod tests {
         there.cfg.current_mut().base_here = false;
         let name = there.cfg.current().name.clone();
         let (tx, _rx2) = tokio::sync::oneshot::channel();
-        there.waiting.take(crate::gui::Pending::new(crate::enroll::Request { peer: key, about: crate::enroll::About::Guest }, tx));
+        there.waiting.take(crate::gui::Pending::new(
+            crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest },
+            tx,
+        ));
         let e = enroll_facts(&there, &name);
         assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
         assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
@@ -8574,7 +8587,10 @@ mod tests {
         let mut two = Ui::for_test();
         two.cfg = cfg_with(&["Ромашка", "Василёк"]);
         let (tx, _rx3) = tokio::sync::oneshot::channel();
-        two.waiting.take(crate::gui::Pending::new(crate::enroll::Request { peer: key, about: crate::enroll::About::Guest }, tx));
+        two.waiting.take(crate::gui::Pending::new(
+            crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest },
+            tx,
+        ));
         assert!(enroll_facts(&two, "Ромашка").agent_waiting, "текущая карточка стук получает");
         assert!(!enroll_facts(&two, "Василёк").agent_waiting, "а соседняя — нет: врать, к какой базе его пускают, нельзя");
     }
@@ -8692,7 +8708,7 @@ mod tests {
         let mut ui = ui_for("accept", "tunnel", false);
         let first = a_waiting_request(ui.cfg.current());
         let mut second = a_waiting_request(ui.cfg.current());
-        second.peer = a_key(8);
+        second.who = crate::enroll::Who::Peer(a_key(8));
         let t0 = Instant::now();
 
         assert_eq!(question_shown_for(&mut ui, &first, t0), Duration::ZERO, "вопрос только что встал");
@@ -8777,7 +8793,7 @@ mod tests {
     /// человеку, и фикстура, у которой ключ взят с потолка, проверяла бы не то.
     fn a_waiting_request(card: &crate::cfg::Connection) -> crate::enroll::Request {
         crate::enroll::Request {
-            peer: a_key(3),
+            who: crate::enroll::Who::Peer(a_key(3)),
             about: crate::enroll::About::Card {
                 card: card.id().clone(),
                 card_name: card.name.clone(),
@@ -8833,16 +8849,20 @@ mod tests {
         // Первая в очереди — сторона 4, вторая — сторона 3 (`a_waiting_request`).
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
         let mut first = a_waiting_request(ui.cfg.current());
-        first.peer = a_key(4);
+        first.who = crate::enroll::Who::Peer(a_key(4));
         ui.waiting.take(crate::gui::Pending::new(first, first_tx));
         let (second_tx, _second_rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), second_tx));
-        let asked = |ui: &Ui| asking_now(ui).map(|(r, others, _)| (r.peer, others));
-        assert_eq!(asked(&ui), Some((a_key(4), 1)), "обе живы — спрашивают про первую, вторая ждёт очереди");
+        let asked = |ui: &Ui| asking_now(ui).map(|(r, others, _)| (r.who.clone(), others));
+        assert_eq!(asked(&ui), Some((crate::enroll::Who::Peer(a_key(4)), 1)), "обе живы — спрашивают про первую, вторая ждёт очереди");
 
         // Разговор первой кончился: приёмник её решения уронен.
         drop(first_rx);
-        assert_eq!(asked(&ui), Some((a_key(3), 0)), "экран обязан показать отпечаток той стороны, которой ответ ещё дойдёт");
+        assert_eq!(
+            asked(&ui),
+            Some((crate::enroll::Who::Peer(a_key(3)), 0)),
+            "экран обязан показать отпечаток той стороны, которой ответ ещё дойдёт"
+        );
     }
 
     /// Important 1 ревью задач 6 и 7: строка выданного кода не чистилась

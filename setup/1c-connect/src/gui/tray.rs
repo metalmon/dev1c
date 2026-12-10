@@ -2007,7 +2007,7 @@ mod tests {
         assert_eq!(tray_state_now(&ui, now), TrayState::Up, "пока не стучали — обычный зелёный");
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(Pending::new(Request { peer: key, about: About::Guest }, tx));
+        ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
         assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
 
         ui.waiting.lock().clear();
@@ -2025,7 +2025,7 @@ mod tests {
         let card = ui.cfg.current().clone();
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let request = Request {
-            peer: key,
+            who: crate::enroll::Who::Peer(key),
             about: About::Card {
                 card: card.id().clone(),
                 card_name: card.name.clone(),
@@ -2060,7 +2060,7 @@ mod tests {
         ui.verdict = Verdict::Ready;
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(Pending::new(Request { peer: key, about: About::Guest }, tx));
+        ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
 
         // Идёт проверка — карточки хода у неё нет, но значку (и подсказке) это та же занятость.
         ui.busy = Some(Busy::Check);

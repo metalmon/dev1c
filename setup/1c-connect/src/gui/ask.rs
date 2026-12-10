@@ -19,6 +19,10 @@ use std::time::Duration;
 pub const THAT: &str = "Тот компьютер";
 pub const THIS: &str = "Этот компьютер";
 
+/// Предмет местного агентского клиента — существительным, как велит закон окна. Стоит он то строкой имени (когда имени нет), то
+/// подробностью под ним (когда клиент себя назвал), и слово у него одно на оба места.
+const AGENT_CLIENT: &str = "агентский клиент";
+
 /// Куда смотрит стрелка — НА СТОРОНУ С БАЗОЙ, потому что показывает она «кто к чему обращается», а не «кто кому звонил».
 ///
 /// В паре «база на том компьютере» (сочетание 3) агенты стоят здесь, а база там, и стрелка разворачивается влево. Второго способа
@@ -38,7 +42,15 @@ pub enum Toward {
 /// внутри кавычек: подделать прочитанное выше нечем.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Party {
-    pub cap: &'static str,
+    /// Подпись колонки — ИМЕНЕМ КОМПЬЮТЕРА («Тот компьютер», «Этот компьютер»). `None` — эта колонка компьютером не подписана:
+    /// где стоит её предмет, окно не знает.
+    ///
+    /// **Решение владельца 10.12** (спека локального доступа, 2.5): колонка просителя, пришедшего по адресу, подписана быть не
+    /// может. На канале «тот компьютер» — правда: сторона пришла узлом. Местный агентский клиент на петле стоит на ЭТОЙ машине, и
+    /// подпись ошибается в обе стороны — человек прочтёт «кто-то снаружи» и откажет своему же клиенту, а привыкнув, что «тот
+    /// компьютер» это его ноутбук, однажды разрешит пришедшего из сети. Третьего слова не заводится: колонка несёт предмет и
+    /// отпечаток, направление показывает стрелка — закон окна и так запрещает окну утверждать раскладку, которой оно не знает.
+    pub cap: Option<&'static str>,
     /// Доверенная строка: отпечаток ключа, и только он. `None` — у этой стороны (у нашей) отпечатка нет.
     pub print: Option<String>,
     /// Предмет — существительным: «агентский клиент», «агенты», имя базы, имя компьютера. Никаких глаголов.
@@ -93,7 +105,7 @@ pub fn armed(shown_for: Duration) -> bool {
 ///
 /// `others` — сколько ещё заявок ждёт ответа КРОМЕ этой; `left` — остаток срока этой (`Pending::left`).
 pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
-    let print = r.who.print();
+    let print = r.who.short();
     let queue = (others > 0).then(|| format!("Следом ждут ответа ещё {others} {}. О них спросят после этого.", requests(others)));
     let term = term_words(left);
     match &r.about {
@@ -103,9 +115,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
             let c = cfg.current();
             Ask {
                 event: "С другого компьютера запрашивают разрешение на подключение агента к вашей базе".into(),
-                left: Party {
-                    cap: THAT, print: Some(format!("отпечаток {print}")), name: "агентский клиент".into(), what: None
-                },
+                left: Party { cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: AGENT_CLIENT.into(), what: None },
                 right: base_party(crate::cfg::base_name(&c.base_path)),
                 toward: Toward::Base,
                 means: vec![rights_here("агент", cfg.may_write(c))],
@@ -118,25 +128,31 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
         // пользователей разными сценариями» (решение владельца 10.12).
         //
         // Событие названо БЕЗЛИЧНО: откуда клиент пришёл, мы не знаем — ни «с другого компьютера», ни «с этого». Он пришёл
-        // по адресу, и единственное, что о нём известно, стоит доверенной строкой выше имени.
+        // по адресу, и единственное, что о нём известно, стоит доверенной строкой выше имени. Тем же незнанием его колонка не
+        // подписана компьютером вовсе (решение владельца 10.12, довод целиком — у `Party::cap`).
         //
-        // Второй ветви «а если база не здесь» тут нет: дорога по адресу ведёт только к базе ТЕКУЩЕЙ карточки с базой здесь
-        // (спека, часть 3 — у прочих поля адреса и ключа не показываются вовсе), а что заявка дождалась переключения
-        // карточки, сторожит сам стук (задача 3, шаг 5).
+        // **Про базу спрашивается то же, что у партнёра, и той же мерой** (`Combo::base_is_here` через `Connection`): карточку
+        // человек правит когда хочет, а заявка ждёт ответа пять минут — за это время он может и переключить текущую, и снять
+        // «база здесь». Сторож задачи 3 (шаг 5) стоит у СТУКА и у ответа, а не у показа, и экран без своего вопроса продолжал бы
+        // называть базу, которой карточка уже не обслуживает. Второй ветви «а если база там» у этой дороги при этом нет и быть не
+        // может: клиент пришёл по адресу ЗА базой этой карточки, и сочетания 3 («агенты здесь, база там») он не просит вовсе —
+        // нечего нам о той раскладке и сказать. Поэтому «базы здесь нет» сводится к тому же, к чему сведена удалённая карточка:
+        // предмет назван, а имени базы и обещаний о правах нет (`base_party` с пустым именем, `rights_here` без записи).
         About::LocalAgent { card_name, card, says_name } => {
-            let here = cfg.connections.iter().find(|c| &c.id() == card);
+            let here = cfg.connections.iter().find(|c| &c.id() == card).filter(|c| c.base_is_here());
             let name = here.map(|c| crate::cfg::base_name(&c.base_path)).unwrap_or_default();
+            // Имени клиент мог не прислать — тогда строки самоназвания нет ВОВСЕ (решение владельца 10.12), и колонка несёт
+            // предмет, как у гостя. Выдумывать «компьютер без имени» нечем: про его компьютер нам не известно ничего.
+            let (said, what) = match crate::enroll::maybe_says(says_name) {
+                Some(said) => (said, Some(AGENT_CLIENT.to_string())),
+                None => (AGENT_CLIENT.to_string(), None),
+            };
             Ask {
                 event: format!("Запрашивают разрешение подключить агентский клиент к соединению «{card_name}»"),
-                left: Party {
-                    cap: THAT,
-                    print: Some(format!("отпечаток {print}")),
-                    name: crate::enroll::who_says(says_name),
-                    what: Some("агентский клиент".into()),
-                },
+                left: Party { cap: None, print: Some(format!("отпечаток {print}")), name: said, what },
                 right: base_party(name),
                 toward: Toward::Base,
-                means: vec![rights_here("агентский клиент", here.is_some_and(|c| cfg.may_write(c)))],
+                means: vec![rights_here(AGENT_CLIENT, here.is_some_and(|c| cfg.may_write(c)))],
                 queue,
                 term,
             }
@@ -152,7 +168,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 Ask {
                     event,
                     left: Party {
-                        cap: THAT, print: Some(format!("отпечаток {print}")), name: them, what: Some("агенты".into())
+                        cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: them, what: Some("агенты".into())
                     },
                     right: base_party(name),
                     toward: Toward::Base,
@@ -166,8 +182,8 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 let what = if theirs.is_empty() { "база".to_string() } else { format!("база «{theirs}»") };
                 Ask {
                     event,
-                    left: Party { cap: THAT, print: Some(format!("отпечаток {print}")), name: them, what: Some(what) },
-                    right: Party { cap: THIS, print: None, name: "агенты".into(), what: None },
+                    left: Party { cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: them, what: Some(what) },
+                    right: Party { cap: Some(THIS), print: None, name: "агенты".into(), what: None },
                     toward: Toward::Agents,
                     means: vec![
                         "После разрешения агенты этого компьютера смогут работать с базой на том компьютере.".into(),
@@ -184,9 +200,9 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
 /// Сторона с базой: имя базы предметом, а пустое имя не превращается в кавычки вокруг пустоты.
 fn base_party(name: &str) -> Party {
     if name.is_empty() {
-        Party { cap: THIS, print: None, name: "база".into(), what: None }
+        Party { cap: Some(THIS), print: None, name: "база".into(), what: None }
     } else {
-        Party { cap: THIS, print: None, name: name.to_string(), what: Some("база".into()) }
+        Party { cap: Some(THIS), print: None, name: name.to_string(), what: Some("база".into()) }
     }
 }
 
@@ -356,7 +372,7 @@ mod tests {
             },
         };
         let a = ask_of(&r, &card, 0, Duration::from_secs(300));
-        let real = r.who.print();
+        let real = r.who.short();
         assert_eq!(a.left.print.as_deref(), Some(format!("отпечаток {real}").as_str()), "наш отпечаток — своей строкой и первым");
         assert!(a.left.name.contains("…0000"), "фикстура: имя и правда дорисовывает отпечаток — {:?}", a.left.name);
         // Строка с именем идёт НИЖЕ доверенной и в кавычках (`who_says`): подделать прочитанное выше нечем.
@@ -388,12 +404,69 @@ mod tests {
         assert!(!all.contains(&full), "полного отпечатка на экране не бывает (закон окна 6): {all}");
         assert!(a.event.contains(&cfg.current().name), "соединение названо в самом вопросе: {}", a.event);
         assert_eq!(a.toward, Toward::Base, "стрелка смотрит на базу: она здесь");
-        assert!(a.means[0].contains("читать"), "права названы словами: {:?}", a.means);
+        assert_eq!(
+            a.means,
+            vec!["После разрешения агентский клиент сможет читать и записывать данные этой базы."],
+            "потолок карточки назван словами целиком"
+        );
+        assert_eq!(a.left.what.as_deref(), Some("агентский клиент"), "предмет — под именем, которое он себе дал");
 
-        // Имени клиент не прислал — выдумывать его нечем, и кавычкам тут нечего обнимать.
+        // **Колонка просителя компьютером НЕ подписана** (решение владельца 10.12): он пришёл по адресу, и на петле стоит на этой
+        // же машине — «тот компьютер» было бы утверждением о факте, которого мы не знаем.
+        assert_eq!(a.left.cap, None, "{:?}", a.left);
+        assert_eq!(a.right.cap, Some(THIS), "а база и правда здесь — её колонка подписана");
+        let shown = format!("{} {:?} {:?} {}", a.event, a.left, a.right, a.means.join(" "));
+        assert!(!shown.contains(THAT), "слова «{THAT}» на этом экране нет вовсе: {shown}");
+
+        // **Имени клиент не прислал — строки самоназвания нет ВОВСЕ** (решение владельца 10.12, спека 2.5). Прежде тут стоял
+        // `assert!(!name.contains("«»"))`, и он проходил при любом непустом выводе — в том числе на выдуманном «Компьютер без
+        // имени», которое и стояло. Стережётся теперь то, что сказано: колонка несёт предмет, и подробности под ним нет.
         let quiet = ask_of(&a_local_client(&cfg, ""), &cfg, 0, Duration::from_secs(300));
-        assert!(!quiet.left.name.contains("«»"), "{:?}", quiet.left.name);
+        assert_eq!(quiet.left.name, "агентский клиент", "строка самоназвания не выдумывается: {:?}", quiet.left);
+        assert_eq!(quiet.left.what, None, "и предмет не повторяется второй строкой: {:?}", quiet.left);
         assert!(quiet.left.print.is_some(), "а отпечаток на месте: он и есть личность этого просителя");
+    }
+
+    /// **Потолок записи у местного клиента назван СВОИМИ словами, а не «читать» вообще** (третий из тестов, ничего не стерёгших:
+    /// `means[0].contains("читать")` проходил и на «только читать», и на «читать и записывать»).
+    ///
+    /// Потолок один на весь продукт (`Cfg::may_write` — машина, свёрнутая с карточкой), и экран местного клиента спрашивает его
+    /// тем же вызовом, что экран партнёра. Разойдись они — человек разрешил бы запись, читая «только читать».
+    #[test]
+    fn the_ceiling_of_a_local_client_is_said_in_full_words() {
+        let write = cfg_with_base(true, true);
+        assert_eq!(
+            ask_of(&a_local_client(&write, "Клиент"), &write, 0, Duration::from_secs(300)).means,
+            vec!["После разрешения агентский клиент сможет читать и записывать данные этой базы."]
+        );
+        let read = cfg_with_base(true, false);
+        assert_eq!(
+            ask_of(&a_local_client(&read, "Клиент"), &read, 0, Duration::from_secs(300)).means,
+            vec!["После разрешения агентский клиент сможет только читать данные этой базы: запись в базу на этом компьютере запрещена."],
+            "снятый потолок называет и сторону, которая его сняла"
+        );
+    }
+
+    /// **Сняли «база здесь», пока клиент ждёт ответа — экран не называет базу, которой карточка больше не обслуживает**
+    /// (находка 4 ревью задачи 2).
+    ///
+    /// Достижимо это так: стук поднимает вопрос, человек думает до пяти минут (`enroll::DECISION`) и за это время правит карточку
+    /// — переключает текущую или снимает «база здесь». Сторож задачи 3 стоит у стука и у ответа, а не у показа. Прежде ветвь
+    /// местного клиента про базу не спрашивала вовсе и печатала имя из `base_path` как факт: человек читал «агентский клиент →
+    /// UNF-edu, этот компьютер» про базу, которой тут уже нет, и разрешал подключение к ней.
+    ///
+    /// Второй ветви «а если база там» у этой дороги нет: клиент пришёл ЗА базой этой карточки, сочетания 3 он не просит, и
+    /// сказать нам о той раскладке нечего. Поэтому случай сведён к тому же, к чему сведена исчезнувшая карточка, — предмет назван,
+    /// имени базы и обещаний о правах нет.
+    #[test]
+    fn a_base_that_left_the_machine_is_not_named_to_a_waiting_local_client() {
+        let cfg = cfg_with_base(false, true);
+        let a = ask_of(&a_local_client(&cfg, "Клиент"), &cfg, 0, Duration::from_secs(300));
+        assert_eq!(a.right.name, "база", "предмет назван, а имени у него нет: {:?}", a.right);
+        assert_eq!(a.right.what, None, "{:?}", a.right);
+        let all = format!("{} {:?} {:?} {}", a.event, a.left, a.right, a.means.join(" "));
+        assert!(!all.contains("UNF-edu"), "имя базы, которой карточка не обслуживает, на экране не стоит: {all}");
+        assert!(!a.means[0].contains("записывать"), "и записи в такую базу экран не обещает: {:?}", a.means);
     }
 
     /// Местный клиент — отдельный СЛУЧАЙ заявки: узла у него нет вовсе, и выдуманного `EndpointId` в ней не лежит.

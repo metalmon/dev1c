@@ -2259,7 +2259,10 @@ fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .child(div().text_size(px(12.)).text_color(caption).child(p.cap))
+            // Подписи может не быть вовсе: колонку просителя, пришедшего по адресу, компьютером не подписывают (решение
+            // владельца 10.12, довод целиком — у `ask::Party::cap`). Пустой строкой этого не сделать — она оставила бы в
+            // раскладке зазор ростом в строку и тем сказала бы, что подпись есть, да не прочиталась.
+            .when_some(p.cap, |d, c| d.child(div().text_size(px(12.)).text_color(caption).child(c)))
             // Отпечаток — ПЕРВЫМ и своей строкой: он проверен, а имя ниже сочиняет та сторона (довод целиком — у `ask::Party`).
             .when_some(p.print.clone(), |d, k| d.child(div().text_size(px(12.)).text_color(caption).child(k)))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))

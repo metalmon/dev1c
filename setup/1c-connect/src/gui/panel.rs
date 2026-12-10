@@ -2446,8 +2446,10 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
         // Удача: ответ известен точно, и диск о нём не спрашивают.
         Some((id, shown)) => ui.agent_key = Some((id, Some(shown))),
         // Отказ: что в карточке на самом деле — неизвестно, и это как раз
-        // повод спросить заново.
-        None => gui::reread_agent_key(ui),
+        // повод спросить заново. Стенные часы спрашиваются здесь: у щелчка
+        // своего мига нет, а тому, кто решает о сроке, он приходит параметром
+        // (`gui::save::reread_agent_key`).
+        None => gui::reread_agent_key(ui, std::time::SystemTime::now()),
     }
 }
 
@@ -7993,7 +7995,7 @@ mod tests {
         // отрисовке его не спрашивают вовсе, там диск под межпроцессным замком.
         let now = SystemTime::now();
         assert_eq!(local_access(&ui, &current, Some(PORT), now).and_then(|l| l.key), None, "до снимка показывать нечего");
-        crate::gui::reread_agent_key(&mut ui);
+        crate::gui::reread_agent_key(&mut ui, now);
 
         let shown = local_access(&ui, &current, Some(PORT), now).expect("у текущей карточки с базой здесь они работают");
         assert_eq!(shown.address, crate::http::address(PORT), "адрес собирает та же дорога, которая по нему и отвечает");
@@ -8041,7 +8043,7 @@ mod tests {
         };
         assert_eq!(local_access(&ui, &there, Some(PORT), now), None, "база на другом компьютере — ни адреса, ни ключа у такой карточки");
         // И снимок у такой карточки не держится вовсе: ключ есть только там, где дорога работает.
-        crate::gui::reread_agent_key(&mut ui);
+        crate::gui::reread_agent_key(&mut ui, now);
         assert_eq!(ui.agent_key, None, "у карточки с базой на том компьютере ключа не бывает");
     }
 
@@ -8065,7 +8067,7 @@ mod tests {
         let card = ui.cfg.current().clone();
         let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT), SystemTime::now()).expect("дорога работает").key;
         // Первый ключ рождается на той же дороге, которой окно держит снимок, — не на отрисовке (находка 2 ревью задачи 4).
-        crate::gui::reread_agent_key(&mut ui);
+        crate::gui::reread_agent_key(&mut ui, SystemTime::now());
         let first = key_now(&ui).expect("первый ключ рождается сам");
 
         // Перевыпуск кладёт новую строку в снимок САМ: человек нажал кнопку и смотрит в поле, а не ждёт такта.
@@ -8103,7 +8105,7 @@ mod tests {
         // пустым, причём НАВСЕГДА: такт не трогает карточку, ответ про которую у него формально есть.
         let body = fn_body("fn new_agent_key");
         assert!(body.contains("ui.agent_key = Some((id, Some(shown)))"), "удача обязана класть строку в снимок сама: {body}");
-        assert!(body.contains("None => gui::reread_agent_key(ui)"), "а перечитывание остаётся только для отказа: {body}");
+        assert!(body.contains("None => gui::reread_agent_key(ui,"), "а перечитывание остаётся только для отказа: {body}");
     }
 
     /// **Значок копирования не рапортует об удаче, которой не было** (находка

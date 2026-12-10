@@ -2421,28 +2421,43 @@ fn a_freed_name_taken_by_a_new_card_does_not_inherit_its_enrolments() {
 /// тот ни был: окно, открытое дольше суток, вечно держало в поле строку, которой
 /// слушатель уже отказывал. Теперь срок приезжает вместе со строкой
 /// (`agentkey::Pending`), и ответ с вышедшим сроком ответом не числится.
+///
+/// **И проверяется это ПЕРЕХОДОМ, а не снимком, собранным руками** (находка 4
+/// повторного ревью задачи 1): миг приходит такту параметром, и прогон двигает
+/// его на сутки — ровно то, что делает с окном, открытым дольше суток, сама
+/// жизнь. Прежде такт брал стенные часы внутри, подсунуть ему вышедший срок
+/// было нечем, и ради этой ветви в хранилище стояла калитка
+/// `#[cfg(test)] Pending::expired`; с параметром она стала лишней и снята.
+///
+/// Протухшее поле ПУСТЕЕТ, а не наполняется новой строкой (решение владельца
+/// 10.12): саморождения на протухании нет ни на одной из двух дорог.
 #[test]
 fn the_tick_does_not_touch_the_disk_once_it_holds_an_answer() {
     let mut ui = Ui::for_test();
     with_params_file(&ui);
     let id = ui.cfg.current().id();
+    let now = std::time::SystemTime::now();
+    let tomorrow = now + crate::ticket::LIFETIME + std::time::Duration::from_secs(1);
 
     // Ответ уже держим, и он «показывать нечего» — ровно состояние карточки, все ключи которой предъявлены и одобрены.
     ui.agent_key = Some((id.clone(), None));
     let behind_its_back = crate::agentkey::shared(ui.kit.state()).unwrap().issue(&id).unwrap();
 
-    refresh_agent_key_on_tick(&mut ui);
+    refresh_agent_key_on_tick(&mut ui, now);
     assert_eq!(ui.agent_key, Some((id.clone(), None)), "такт к диску не ходил: ответ у него уже был");
 
-    reread_agent_key(&mut ui);
+    reread_agent_key(&mut ui, now);
     assert_eq!(ui.agent_key, Some((id.clone(), Some(behind_its_back.clone()))), "а по событию спрос идёт заново");
 
-    // Протухшая строка в снимке — повод переспросить диск, а не ответ. Иначе
-    // человек копировал бы из поля мёртвое и получал отказ на то, что окно
-    // только что выдало за рабочее.
-    ui.agent_key = Some((id.clone(), Some(crate::agentkey::Pending::expired("была-да-вышла"))));
-    refresh_agent_key_on_tick(&mut ui);
-    assert_eq!(ui.agent_key, Some((id, Some(behind_its_back))), "такт переспросил диск: у показанной строки вышел срок");
+    // Такт живой строки диска не касается: ответ у него есть, и он ещё жив.
+    refresh_agent_key_on_tick(&mut ui, now);
+    assert_eq!(ui.agent_key, Some((id.clone(), Some(behind_its_back))), "живая строка — ответ, и переспрашивать её незачем");
+
+    // А через сутки показанной строке вышел срок: такт идёт к диску, и поле
+    // ПУСТЕЕТ. Иначе человек копировал бы из поля мёртвое и получал отказ на
+    // то, что окно только что выдало за рабочее.
+    refresh_agent_key_on_tick(&mut ui, tomorrow);
+    assert_eq!(ui.agent_key, Some((id, None)), "такт переспросил диск, и в поле пусто: протухшее заново не рождается");
 }
 
 /// `Partners::forget` в продукте не звалась НИ РАЗУ. Удалили зовущую карточку —
@@ -3194,7 +3209,7 @@ fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
     crate::enrolled::Book::open(ui.kit.state()).expect("книга допуска").revoke(&card, key).expect("отзыв записался");
     assert_eq!(ui.book.as_ref().expect("книга у окна").of(&card).len(), 1, "снимок окна устарел — иначе мере нечего ловить");
 
-    super::refresh_book_on_tick(&mut ui);
+    super::refresh_book_on_tick(&mut ui, std::time::SystemTime::now());
     assert!(ui.book.as_ref().expect("книга у окна").of(&card).is_empty(), "за один такт окно обязано узнать об отзыве");
     assert!(ui.log.is_empty(), "удавшийся такт молчит: журнал носит строки человеку, а не отчёт о своём здоровье");
 
@@ -3207,5 +3222,8 @@ fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
     // Строки комментариев выброшены, и это не придирка: закомментированный вызов сторож прошёл бы, а имя функции стоит ещё и в
     // прозе над ним (проба краснотой: закомментируй вызов — без этой чистки тест остаётся зелёным).
     let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    assert!(code.contains("refresh_book_on_tick(ui)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
+    assert!(code.contains("refresh_book_on_tick(ui, wall)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
+    // И стенные часы у тика ОДНИ на всё, что ниже решает о сроке: два зова `SystemTime::now()` в одном тике — две меры на вопрос
+    // «который час» (находка 4 повторного ревью задачи 1).
+    assert_eq!(code.matches("SystemTime::now()").count(), 1, "стенные часы тик спрашивает один раз:\n{code}");
 }

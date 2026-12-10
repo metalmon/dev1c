@@ -210,35 +210,21 @@ pub(crate) enum Verdict {
     ToBridge(CardId),
 }
 
-/// Ключ из запроса — заголовком или строкой запроса.
+/// Ключ из запроса — ТОЛЬКО заголовком `Authorization: Bearer` (спека, 2.2):
+/// замерено по клиенту владельца, он везёт именно заголовок.
 ///
-/// **Оба способа принимаются** (спека, 2.2): замерено по клиенту владельца —
-/// он везёт `Authorization: Bearer`; строка запроса `?k=` остаётся тем
-/// клиентам, у которых отдельного поля нет вовсе.
-///
-/// **Строка запроса раскодируется по правилам URL** (мелочь 2 ревью задачи 3).
-/// Выданный ключ — base64url, и кодировать в нём нечего; но клиент, который
-/// кодирует значения не глядя (`%41` вместо `A` — так делают многие), получал
-/// бы «ключ не подошёл» и ни следа, почему. Раскодировать нечего — строка
-/// остаётся собой, так что второго поведения это не заводит. `+` пробелом НЕ
-/// считаем: в алфавите ключа его нет, а значит и обратного преобразования для
-/// него быть не может.
-///
-/// Не-UTF-8 после раскодировки — не наш ключ (алфавит ключа весь в ASCII), и
-/// дальше про него скажет `Keys::knocking` теми же словами, что про любой чужой.
-pub(crate) fn key_of(auth: Option<&str>, query: Option<&str>) -> Option<String> {
-    if let Some(bearer) = auth.and_then(|a| a.trim().strip_prefix("Bearer ")) {
-        let bearer = bearer.trim();
-        if !bearer.is_empty() {
-            return Some(bearer.to_string());
-        }
-    }
-    query?
-        .split('&')
-        .filter_map(|p| p.strip_prefix("k="))
-        .filter_map(|v| percent_encoding::percent_decode_str(v).decode_utf8().ok())
-        .map(|v| v.trim().to_string())
-        .find(|v| !v.is_empty())
+/// Пустой заголовок — это «ключа нет», а не ключ из нуля знаков: дальше про
+/// него скажет `verdict` теми же словами, что про любой чужой.
+//
+// Строки запроса (`?k=…`) здесь НЕТ, и это не недосмотр: прежние редакции
+// спеки её принимали «для клиентов без отдельного поля», а договор MCP
+// запрещает прямо — «Access tokens MUST NOT be included in the URI query
+// string». Довод не формальный: строка запроса оседает в журналах
+// веб-серверов, в истории обращений и в заголовке `Referer`. Вместе с ней ушла
+// и раскодировка `%XX` — она жила ровно ради неё: в заголовке ключ едет собой.
+pub(crate) fn key_of(auth: Option<&str>) -> Option<String> {
+    let bearer = auth?.trim().strip_prefix("Bearer ")?.trim();
+    (!bearer.is_empty()).then(|| bearer.to_string())
 }
 
 /// Разбор запроса в решение. Проверки — по порядку спеки (2.4), и каждый
@@ -630,7 +616,7 @@ async fn answer(
     let auth = parts.headers.get(hyper::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
     let sse =
         parts.headers.get(hyper::header::ACCEPT).and_then(|v| v.to_str().ok()).map(|a| a.contains("text/event-stream")).unwrap_or(false);
-    let key = key_of(auth.as_deref(), parts.uri.query());
+    let key = key_of(auth.as_deref());
     let (card, knocking) = match verdict(parts.method.as_str(), parts.uri.path(), key.as_deref(), &keys, &serve) {
         // Тела у 404 нет (спека, 1.1): сказать нечего — такого пути у нас не
         // бывает, и объяснять чужому сканеру устройство программы незачем.
@@ -1646,27 +1632,16 @@ mod tests {
         assert_eq!(listed[0].print, print);
     }
 
-    /// Ключ принимается ОБОИМИ способами (спека, 2.2) — и это один разбор, а
-    /// не два: заголовок везёт клиент владельца, строку запроса — тот, у кого
-    /// отдельного поля нет.
+    /// Ключ предъявляется ЕДИНСТВЕННЫМ способом — заголовком (спека, 2.2).
     #[test]
-    fn a_key_arrives_either_by_header_or_by_query() {
-        assert_eq!(super::key_of(Some("Bearer ключ"), None).as_deref(), Some("ключ"));
-        assert_eq!(super::key_of(None, Some("k=ключ")).as_deref(), Some("ключ"));
-        assert_eq!(super::key_of(None, Some("что-то=1&k=ключ")).as_deref(), Some("ключ"));
-        // Заголовок сильнее строки запроса: он и есть замеренная дорога.
-        assert_eq!(super::key_of(Some("Bearer этот"), Some("k=тот")).as_deref(), Some("этот"));
+    fn a_key_arrives_by_the_header_and_only_by_it() {
+        assert_eq!(super::key_of(Some("Bearer ключ")).as_deref(), Some("ключ"));
+        assert_eq!(super::key_of(Some("  Bearer aB9-_x  ")).as_deref(), Some("aB9-_x"));
         // Пустое — это «ключа нет», а не ключ из нуля знаков.
-        assert_eq!(super::key_of(Some("Bearer    "), None), None);
-        assert_eq!(super::key_of(None, Some("k=")), None);
-        assert_eq!(super::key_of(None, None), None);
-        // Закодированное по правилам URL раскодируется (мелочь 2 ревью задачи
-        // 3): клиент, кодирующий значения не глядя, иначе получал бы «ключ не
-        // подошёл» без следа почему.
-        assert_eq!(super::key_of(None, Some("k=%41-%5Fz")).as_deref(), Some("A-_z"));
-        assert_eq!(super::key_of(None, Some("k=%D0%BA%D0%BB%D1%8E%D1%87")).as_deref(), Some("ключ"));
-        // А кодировать в base64url нечего, и такая строка остаётся собой —
-        // второго поведения раскодировка не заводит.
-        assert_eq!(super::key_of(None, Some("k=aB9-_x")).as_deref(), Some("aB9-_x"));
+        assert_eq!(super::key_of(Some("Bearer    ")), None);
+        assert_eq!(super::key_of(Some("")), None);
+        assert_eq!(super::key_of(None), None);
+        // Другой способ назвать ключ — не способ: разбирается только `Bearer`.
+        assert_eq!(super::key_of(Some("Basic ключ")), None);
     }
 }

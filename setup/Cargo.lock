@@ -6193,7 +6193,6 @@ dependencies = [
  "iroh-blobs",
  "iroh-tickets",
  "libc",
- "percent-encoding",
  "raw-window-handle",
  "reqwest 0.12.28",
  "serde",

@@ -729,7 +729,9 @@ fn revoke_agent_for(kit: &Kit, peer: &crate::peer::Peer, fingerprint: &str) -> R
     // сторож самой двери (`guest::until_revoked` читает тот же файл); у местного клиента запись делает хранилище, а живой мост
     // выметает уборка слушателя, спросив тот же список (`http::Children::sweep`). Второй раз эту запись здесь не переписываем.
     crate::enroll::revoke_allowed(one, kit.state(), Some(peer))?;
-    Ok(format!("Агент {} отозван.", one.short()))
+    // Слова — общие с кнопкой окна (`enroll::agent_revoked_words`), как у партнёрской половины общие `enrolled::revoked_words`:
+    // случай для человека один, и читать он обязан одно и то же, какой бы рукой ни отозвал.
+    Ok(crate::enroll::agent_revoked_words(one))
 }
 
 /// Отпечаток не называет ни одного разрешённого агентского клиента. Свои слова, а не `NO_SUCH_PARTY`: у агента нет карточки, и
@@ -2408,7 +2410,12 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains(&print)), "отпечаток напечатан целиком — им и отзывают: {lines:?}");
 
         let revoked = ask_at(&stand.name, Ask::Revoke { card: None, fingerprint: print.clone() });
-        assert!(matches!(revoked, Ok(Answer::Done(Ok(_)))), "{revoked:?}");
+        let Ok(Answer::Done(Ok(words))) = revoked else {
+            panic!("отзыв обязан состояться словами: {revoked:?}")
+        };
+        // Слова — те же, что говорит кнопка окна, и литерал здесь НЕЗАВИСИМАЯ их копия (тот же приём, что у сторожа словаря):
+        // заведи терминалу свои слова — и один случай читался бы двумя рассказами, смотря какой рукой отозвали.
+        assert_eq!(words, format!("Агент {} больше не подключится", crate::enroll::short_key(&print)), "{words}");
         assert!(keys.clients(&card).expect("замок свободен").is_empty(), "запись снята в том хранилище, где она и лежала");
 
         // Второй отзыв — слова, а не молчаливый успех, и те же, что у гостя: случай для человека один.

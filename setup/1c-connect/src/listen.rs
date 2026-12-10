@@ -313,16 +313,26 @@ pub type ToChannel =
 /// Отказ открытия приезжает сюда `Err`, а не пустотой: «ключи не открылись» и
 /// «дорога по адресу не нужна» — разные случаи, и у первого свои слова.
 ///
+/// `waiting` — общий список заявок, ждущих ответа человека: в него слушатель
+/// кладёт СТУК местного агентского клиента (`http::knock`). Один на окно,
+/// командную строку и эту дорогу — довод целиком у `session::Wiring::waiting`.
+///
 /// `agent` — ячейка, в которую уезжает номер, ЗАНЯТЫЙ слушателем агентского
 /// клиента (`AgentListener`): её и читает тот, кто показывает человеку адрес
 /// (`gui::panel::agents_now` через `Session::agent_port`).
 /// Пустая она во всех случаях, когда слушателя нет, — включая неудавшийся
 /// `bind`, о котором прежде говорилось только строкой в журнале.
+// Восемь — состояние ОДНОГО поднятого сеанса, и группировать их в структуру
+// ради одного вызова значило бы заводить тип без собственного смысла (тот же
+// довод и тот же приём, что у `bridge::pipe_jsonrpc`). Восьмым стала очередь
+// заявок: без неё стук местного клиента некуда класть.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     serve: Arc<Serve>,
     ports: Ports,
     toward: Toward,
     keys: Result<Arc<crate::agentkey::Keys>, String>,
+    waiting: crate::enroll::Requests,
     agent: AgentListener,
     on_event: impl Fn(Event),
     mut stop: watch::Receiver<bool>,
@@ -367,14 +377,14 @@ pub async fn run(
     let agent_listener = match (&toward, keys) {
         (Toward::Child, Ok(keys)) => match bind_loopback_all(ports.agent).await {
             Ok(listeners) => {
-                let (serve, stop) = (serve.clone(), stop.clone());
+                let (serve, stop, waiting) = (serve.clone(), stop.clone(), waiting.clone());
                 // Номер объявляется ПОСЛЕ удавшегося `bind` и только им: до
                 // этой строки его не знает никто, кроме подбора. Снимается он
                 // сторожем, уходящим вместе с кадром этой функции, — чем бы
                 // она ни кончилась (`AgentListener::announce`).
                 let announced = agent.announce(ports.agent);
                 let task = tokio::spawn(async move {
-                    if let Err(why) = crate::http::serve_http(listeners, keys, serve, stop).await {
+                    if let Err(why) = crate::http::serve_http(listeners, keys, serve, waiting, stop).await {
                         crate::debug::aside(|| format!("слушатель агента кончился: {why}"));
                     }
                 });
@@ -641,7 +651,17 @@ mod tests {
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
         let task = tokio::spawn(async move {
-            run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), move |e| on_event(e), stop_rx).await
+            run(
+                serve,
+                run_ports,
+                Toward::Child,
+                Ok(keys),
+                crate::enroll::Requests::default(),
+                AgentListener::default(),
+                move |e| on_event(e),
+                stop_rx,
+            )
+            .await
         });
 
         // Ждём, пока оба слушателя поднимутся, вместо фиксированной паузы.
@@ -799,7 +819,9 @@ mod tests {
         let agent = AgentListener::default();
         let task = {
             let agent = agent.clone();
-            tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), agent, move |e| on_event(e), stop_rx).await })
+            tokio::spawn(async move {
+                run(serve, ports, Toward::Child, Ok(keys), crate::enroll::Requests::default(), agent, move |e| on_event(e), stop_rx).await
+            })
         };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
@@ -843,7 +865,9 @@ mod tests {
         let agent = AgentListener::default();
         let task = {
             let agent = agent.clone();
-            tokio::spawn(async move { run(serve, ports, Toward::Child, Ok(keys), agent, move |e| on_event(e), stop_rx).await })
+            tokio::spawn(async move {
+                run(serve, ports, Toward::Child, Ok(keys), crate::enroll::Requests::default(), agent, move |e| on_event(e), stop_rx).await
+            })
         };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
@@ -892,7 +916,19 @@ mod tests {
         let agent = AgentListener::default();
         let task = {
             let agent = agent.clone();
-            tokio::spawn(async move { run(serve, ports, Toward::Channel(channel), Ok(keys), agent, move |e| on_event(e), stop_rx).await })
+            tokio::spawn(async move {
+                run(
+                    serve,
+                    ports,
+                    Toward::Channel(channel),
+                    Ok(keys),
+                    crate::enroll::Requests::default(),
+                    agent,
+                    move |e| on_event(e),
+                    stop_rx,
+                )
+                .await
+            })
         };
         for _ in 0..100 {
             if events.lock().unwrap().iter().any(|e| matches!(e, Event::Ok(_))) {
@@ -928,7 +964,17 @@ mod tests {
 
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let r = run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await;
+        let r = run(
+            serve,
+            run_ports,
+            Toward::Child,
+            Ok(keys),
+            crate::enroll::Requests::default(),
+            AgentListener::default(),
+            |_: Event| {},
+            stop_rx,
+        )
+        .await;
         let err = r.unwrap_err().to_string();
         assert!(err.contains(&vrunner_port.to_string()), "{err}");
 
@@ -978,10 +1024,19 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task =
-            tokio::spawn(
-                async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await },
-            );
+        let task = tokio::spawn(async move {
+            run(
+                serve,
+                run_ports,
+                Toward::Child,
+                Ok(keys),
+                crate::enroll::Requests::default(),
+                AgentListener::default(),
+                |_: Event| {},
+                stop_rx,
+            )
+            .await
+        });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", mcp_port)).await {
@@ -1020,10 +1075,19 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let run_ports = Ports { mcp: mcp_port, vrunner: vrunner_port, agent: agent_port };
         let keys = Arc::new(crate::agentkey::Keys::open(kit.state()).unwrap());
-        let task =
-            tokio::spawn(
-                async move { run(serve, run_ports, Toward::Child, Ok(keys), AgentListener::default(), |_: Event| {}, stop_rx).await },
-            );
+        let task = tokio::spawn(async move {
+            run(
+                serve,
+                run_ports,
+                Toward::Child,
+                Ok(keys),
+                crate::enroll::Requests::default(),
+                AgentListener::default(),
+                |_: Event| {},
+                stop_rx,
+            )
+            .await
+        });
 
         let mut client = loop {
             match TcpStream::connect(("127.0.0.1", vrunner_port)).await {

@@ -59,7 +59,9 @@
 //!
 //! **Кто это зовёт.** `knocking` — слушатель агентского клиента на каждый
 //! запрос (`http::verdict`), `child_started` — он же при подъёме ребёнка
-//! (`http::talk`); `forget` — удаление карточки
+//! (`http::talk`); `approve` — применение ответа человека на стук, и ровно из
+//! одного места (`enroll::Taken::apply`: через него идут и окно, и набранный
+//! `1c-connect allow`); `forget` — удаление карточки
 //! (`gui::save::access_follows_delete`, рядом с чисткой книги допуска и
 //! партнёров: отпечаток, переживший карточку, называл бы клиенту карточку,
 //! которой в настройках уже нет). `pending` — снимок окна, на событиях и такте
@@ -69,10 +71,10 @@
 //! окна, довод целиком у зовущей), `issue` — кнопка «Выдать новый ключ»
 //! (`gui::panel::new_agent_key`).
 //!
-//! **Ждут своей задачи** `approve` (задача 3 — ответ человека на стук),
-//! `clients` и `revoke` (задача 4 — список и «Отозвать разрешение») и `known`
-//! (задача 5 — перед подъёмом слушателя в сеть). У каждой это сказано в её
-//! докстроке; временных вызовов ради «чтобы не висело» здесь нет нарочно.
+//! **Ждут своей задачи** `clients` и `revoke` (задача 4 — список и «Отозвать
+//! разрешение») и `known` (задача 5 — перед подъёмом слушателя в сеть). У
+//! каждой это сказано в её докстроке; временных вызовов ради «чтобы не висело»
+//! здесь нет нарочно.
 //!
 //! **Экземпляр один на процесс** — `shared` ниже, и довод у неё в докстроке.
 
@@ -103,24 +105,15 @@ const FILE: &str = "agentkey.toml";
 /// **Срок — у этой половины файла, и только у неё** (`alive`). Сутки от
 /// `issued`; одобренный клиент (`ClientRow`) срока не имеет вовсе.
 ///
-/// `issued` и `child_started` — unix-секунды, та же точность, с какой время
-/// хранит книга зачислений (`enrolled::IssuedTicket::until`).
+/// `issued` — unix-секунды, та же точность, с какой время хранит книга
+/// зачислений (`enrolled::IssuedTicket::until`).
 ///
-/// **`child_started` — «когда по ключу последний раз ПОДНИМАЛИ `mcp-1c`», а не
-/// «когда последний раз приходил клиент»** (мелочь 1 ревью задачи 3). Имя
-/// называет то, что есть: отметка ложится при подъёме ребёнка, а не на каждый
-/// запрос — писать файл состояния на каждый вызов агента незачем, читателя у
-/// той секунды нет ни одного. Прежнее имя `seen` обещало приход и тем лгало:
-/// клиент, работающий третий час по уже поднятому ребёнку, не двигает её ни
-/// разу. Прода у этого файла нет (заведён 9.12 этой же работой), поэтому
-/// переименование — переименование, а не перенос.
-///
-/// `None` — по этому ключу ребёнка не поднимали ни разу: это «ни разу», а не
-/// «давно», и выдумывать ему ноль значило бы сказать про 1970 год.
-///
-/// **Отметка стоит на ПРИГЛАШЕНИИ**, и одобренный клиент её не носит: кому
-/// принадлежит ребёнок после шестой редакции — клиенту, а не карточке (спека,
-/// 2.5), и решает это задача 3, которая `Children` и перекладывает.
+/// **Отметки о поднятом ребёнке здесь НЕТ, и это переезд задачи 3, а не
+/// пропажа.** Жила она тут, пока ребёнок принадлежал КАРТОЧКЕ, а по её
+/// приглашению клиент заходил сразу. С шестой редакцией спеки (2.5) ребёнок
+/// принадлежит одобренному КЛИЕНТУ, и по приглашению ребёнка не поднимают
+/// вовсе: предъявивший его — стучащийся. Отметка переехала туда, где она
+/// теперь правда (`ClientRow::child_started`).
 // `PartialEq` — для сравнения «а менять-то есть что» в `Keys::mutate`: без него правка писала бы файл и тогда, когда не изменила
 // в нём ничего.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,8 +123,6 @@ struct Invitation {
     issued: u64,
     /// Шифртекст выданной строки (`secrets::Store::seal`, поле `SEALED`).
     sealed: String,
-    #[serde(default)]
-    child_started: Option<u64>,
 }
 
 /// Что остаётся на диске от ОДОБРЕННОГО клиента: отпечаток, его карточка,
@@ -169,6 +160,27 @@ struct ClientRow {
     fingerprint: String,
     says_name: SaysName,
     since: u64,
+    /// Когда по этому клиенту последний раз ПОДНИМАЛИ `mcp-1c`, unix-секундами
+    /// — и ровно это, а не «когда он последний раз приходил» (мелочь 1 ревью
+    /// задачи 3). Имя называет то, что есть: отметка ложится при подъёме
+    /// ребёнка, а не на каждый запрос — писать файл состояния на каждый вызов
+    /// агента незачем, читателя у той секунды нет ни одного. Прежнее имя `seen`
+    /// обещало приход и тем лгало: клиент, работающий третий час по уже
+    /// поднятому ребёнку, не двигает её ни разу.
+    ///
+    /// На диске она затем, что по ней разбирают беду: клиент разрешён, а
+    /// ребёнка по нему не поднимали ни разу — это другая беда, чем «поднимали,
+    /// но давно». `None` — ни разу, и выдумывать ему ноль значило бы сказать
+    /// про 1970 год.
+    ///
+    /// **Стоит она у КЛИЕНТА, и это переезд задачи 3** (прежде — у
+    /// `Invitation`): ребёнок принадлежит одобренному клиенту (спека, 2.5), а
+    /// по приглашению ребёнка не поднимают вовсе — предъявивший его стучится.
+    /// Останься отметка на приглашении, подъём ребёнка одного клиента помечал
+    /// бы невостребованное приглашение той же карточки, то есть совсем чужую
+    /// запись.
+    #[serde(default)]
+    child_started: Option<u64>,
 }
 
 impl ClientRow {
@@ -343,7 +355,42 @@ impl Keys {
     /// карантин, и лучше узнать об этом при старте, чем на первом щелчке
     /// человека.
     pub fn open(state_dir: &Path) -> Result<Keys, String> {
-        let keys = Keys { path: state_dir.join(FILE), store: crate::secrets::Store::system(state_dir)? };
+        #[cfg(not(test))]
+        let store = crate::secrets::Store::system(state_dir)?;
+        // Прогон берёт подложку ФАЙЛОМ, и это не послабление: `Store::file`
+        // шифрует по-настоящему (её докстрока), просто ключом из каталога, а
+        // не из хранилища учётной записи машины. Системное хранилище на
+        // Windows — DPAPI, и ему нужен загруженный профиль пользователя;
+        // прогон, который этого требует, падает целиком, стоит сеансу на
+        // машине сборки смениться. Замер 10.12: 33 зелёных теста разом стали
+        // красными при неизменном коде — то же падение воспроизвелось на
+        // последнем зелёном коммите.
+        //
+        // Боевой путь (`Store::system`) при этом остаётся единственным: его
+        // держит `shared`, через которую ходит вся программа.
+        #[cfg(test)]
+        let store = crate::secrets::Store::file(state_dir);
+        Self::with_store(state_dir, store)
+    }
+
+    /// То же, но с НАЗВАННЫМ хранилищем секретов — общее тело для боя и
+    /// прогона.
+    ///
+    /// **Зачем раздельно, замер 10.12.** Прежде `open` прибивала `Store::system`
+    /// намертво, и вместе с нею это делали ВСЕ тесты ключей: на Windows
+    /// системное хранилище — DPAPI, а он требует загруженного профиля
+    /// пользователя. Профиль на второй машине пропал (сеанс там держит задача
+    /// планировщика, не ssh), и 33 зелёных теста разом стали красными с
+    /// «DPAPI отказался шифровать значение (код 5)» — при неизменном коде:
+    /// проверено прогоном того же набора на последнем зелёном коммите.
+    ///
+    /// Прогон не вправе зависеть от хранилища паролей машины, на которой он
+    /// идёт. Для этого в `secrets` давно лежит `Store::file` — «честная
+    /// пустышка для тестов на любой платформе, проверяющая настоящий путь
+    /// шифрования, а не притворяющаяся» (её докстрока), и соседи по дереву
+    /// (`cfg`) ею и пользуются. Ключи были единственными, кто этого не делал.
+    pub fn with_store(state_dir: &Path, store: crate::secrets::Store) -> Result<Keys, String> {
+        let keys = Keys { path: state_dir.join(FILE), store };
         keys.read()?;
         Ok(keys)
     }
@@ -414,7 +461,7 @@ impl Keys {
         let key = crate::ticket::b64::encode(&bytes);
         bytes.zeroize();
         let sealed = self.store.seal(SEALED, &key).map_err(|e| format!("ключ для агента не запечатался: {e}"))?;
-        let row = Invitation { card: card.clone(), fingerprint: fingerprint(&key), issued: now_secs(), sealed, child_started: None };
+        let row = Invitation { card: card.clone(), fingerprint: fingerprint(&key), issued: now_secs(), sealed };
         let shown = Pending { key, until: until_secs(&row) };
         Ok((row, shown))
     }
@@ -630,14 +677,25 @@ impl Keys {
     /// при этом НЕ переписывается — оно взято из того рукопожатия, которое
     /// человек видел на экране, когда отвечал.
     ///
-    /// **Звать её обязана задача 3, и ровно из ОДНОГО места** — `enroll::Taken::apply`,
-    /// случай `Who::LocalKey` (шаг 11 плана, там же довод). Через него проходят
-    /// оба отвечающих на «Разрешить»: окно (`gui::save::answer_request`) и
-    /// набранный `1c-connect allow` (`door::answer_for`). Назначь этот вызов
-    /// окну — на набранную команду клиент получил бы «разрешено», удостоверения
+    /// **Зовёт её ровно ОДНО место** — `enroll::Taken::apply`, случай
+    /// `Who::LocalKey` (шаг 11 плана, там же довод). Через него проходят оба
+    /// отвечающих на «Разрешить»: окно (`gui::save::answer_request`) и
+    /// набранный `1c-connect allow` (`door::answer_for`). Напиши разрешение у
+    /// окна — на набранную команду клиент получил бы «разрешено», удостоверения
     /// в хранилище не было бы, и после перезапуска он постучался бы снова
-    /// (находка 5 ревью задачи 2). Сегодня вызывающего у неё нет нарочно,
-    /// временного ради «чтобы не висело» не заводим.
+    /// (находка 5 ревью задачи 2).
+    ///
+    /// **Отпечаток, а не предъявленная строка** (правка задачи 3, и это
+    /// расхождение плана с кодом названо вслух). План задачи 1 объявил
+    /// `approve(presented, …)`, то есть «хэшируй то, что предъявили». Но
+    /// единственный зовущий — `Taken::apply`, а туда приходят ОБА отвечающих, и
+    /// у набранного `1c-connect allow` строки ключа нет вовсе: человек набирает
+    /// отпечаток, который видит на экране (`door::answer_for` → `enroll::names`).
+    /// Строку пришлось бы везти в заявке через пять минут ожидания — ровно то,
+    /// что `enroll::Who::LocalKey` запрещает прямо («секрет в заявке не ездит»).
+    /// Отпечаток же у местного клиента и есть имя записи: им его отзывают
+    /// (`revoke`), им адресуют заявку, им он стоит в списке. Считает отпечаток
+    /// по-прежнему одно место (`fingerprint_of`) — у того, кто держит строку.
     ///
     /// **Снимок окна гасит окно, и это НЕ второе место записи** (`gui::Ui::agent_key`
     /// у этой карточки), как это делает сама за себя выдача
@@ -650,8 +708,8 @@ impl Keys {
     /// **Самоназвание приходит ТИПОМ, а не строкой** (`wire::SaysName`): чужая
     /// строка чистится один раз и до всего прочего, и другой дороги в запись
     /// у неё нет (довод целиком — у `ClientRow::says_name`).
-    pub fn approve(&self, presented: &str, says_name: &SaysName, now: SystemTime) -> Result<(), String> {
-        let want = fingerprint(presented.trim());
+    pub fn approve(&self, print: &str, says_name: &SaysName, now: SystemTime) -> Result<(), String> {
+        let want = print.trim().to_string();
         let since = secs_of(now);
         let says_name = says_name.clone();
         self.mutate(move |data| {
@@ -667,7 +725,7 @@ impl Keys {
                 return Err(NOT_INVITED.to_string());
             };
             let row = data.invitations.remove(at);
-            data.clients.push(ClientRow { card: row.card, fingerprint: row.fingerprint, says_name, since });
+            data.clients.push(ClientRow { card: row.card, fingerprint: row.fingerprint, says_name, since, child_started: None });
             Ok(())
         })?
     }
@@ -702,7 +760,7 @@ impl Keys {
         })
     }
 
-    /// Отмечает, что по ключу этой карточки ПОДНЯЛИ `mcp-1c`.
+    /// Отмечает, что по ЭТОМУ одобренному клиенту подняли `mcp-1c`.
     ///
     /// **Имя говорит ровно это, и не больше** (мелочь 1 ревью задачи 3).
     /// Зовётся при подъёме ребёнка (`http::talk`), а не на каждый запрос:
@@ -712,15 +770,18 @@ impl Keys {
     /// приходил клиент» — неправда: клиент, работающий третий час по уже
     /// поднятому ребёнку, отметку не двигает ни разу.
     ///
-    /// На диске она затем, что по ней разбирают беду: ключ выдан, а ребёнка по
-    /// нему не поднимали ни разу — это другая беда, чем «поднимали, но давно».
+    /// **Адресуется КЛИЕНТОМ, а не карточкой** (переезд задачи 3, довод целиком
+    /// — у `ClientRow::child_started`): ребёнок принадлежит одобренному клиенту
+    /// (спека, 2.5), и карточкой его не назвать — клиентов у неё бывает
+    /// несколько, а невостребованное приглашение ребёнка не поднимает вовсе.
     ///
-    /// Приглашения у карточки нет — не беда и не отказ: отмечать нечего.
-    pub fn child_started(&self, card: &CardId) -> Result<(), String> {
+    /// Такого клиента уже нет (разрешение отозвали, пока ребёнок поднимался) —
+    /// не беда и не отказ: отмечать нечего.
+    pub fn child_started(&self, print: &str) -> Result<(), String> {
         let now = now_secs();
-        let card = card.clone();
+        let want = print.trim().to_string();
         self.mutate(move |data| {
-            if let Some(row) = data.invitations.iter_mut().find(|r| r.card == card) {
+            if let Some(row) = data.clients.iter_mut().find(|r| crate::enrolled::constant_time_eq(&r.fingerprint, &want)) {
                 row.child_started = Some(now);
             }
         })
@@ -993,7 +1054,7 @@ mod tests {
     #[test]
     fn an_invitation_dies_after_a_day_but_an_approved_client_does_not() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
@@ -1011,7 +1072,7 @@ mod tests {
         );
 
         let second = keys.issue(&card).unwrap().key;
-        keys.approve(&second, &"Клиент владельца".into(), now).unwrap();
+        keys.approve(&fingerprint(&second), &"Клиент владельца".into(), now).unwrap();
         assert_eq!(
             keys.knocking(&second, tomorrow).unwrap(),
             Knock::Approved(Client {
@@ -1040,12 +1101,12 @@ mod tests {
     #[test]
     fn a_new_key_kills_pending_invitations_and_spares_approved_clients() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
 
         let working = keys.issue(&card).unwrap().key;
-        keys.approve(&working, &"Первый".into(), now).unwrap();
+        keys.approve(&fingerprint(&working), &"Первый".into(), now).unwrap();
 
         let leaked = keys.issue(&card).unwrap().key;
         let fresh = keys.issue(&card).unwrap().key;
@@ -1064,7 +1125,7 @@ mod tests {
     #[test]
     fn each_card_has_its_own_invitations() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let (one, two): (CardId, CardId) = ("b1".into(), "b2".into());
         let now = SystemTime::now();
 
@@ -1089,11 +1150,16 @@ mod tests {
     #[test]
     fn the_invitation_lies_on_the_disk_sealed_and_never_in_the_clear() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let (one, two): (CardId, CardId) = ("b1".into(), "b2".into());
         let first = keys.issue(&one).unwrap().key;
         let second = keys.issue(&two).unwrap().key;
-        keys.child_started(&one).unwrap();
+        // Отметка о поднятом ребёнке стоит у одобренного клиента (`ClientRow`),
+        // и пишется она тут затем, чтобы правка файла случилась и по этой
+        // дороге: вопрос теста — не уехала ли строка на диск открытой хоть
+        // каким-нибудь путём.
+        keys.approve(&fingerprint(&first), &"Клиент".into(), SystemTime::now()).unwrap();
+        keys.child_started(&fingerprint(&first)).unwrap();
 
         let text = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(!text.contains(&first), "выданной строки открытым текстом в файле быть не может:\n{text}");
@@ -1114,7 +1180,7 @@ mod tests {
     #[test]
     fn the_invitation_string_leaves_the_disk_when_it_becomes_a_credential() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let key = keys.issue(&card).unwrap().key;
@@ -1122,7 +1188,7 @@ mod tests {
         let sealed = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(sealed.contains(crate::secrets::PREFIX), "пока это приглашение — шифртекст на диске есть");
 
-        keys.approve(&key, &"Клиент".into(), now).unwrap();
+        keys.approve(&fingerprint(&key), &"Клиент".into(), now).unwrap();
 
         let after = std::fs::read_to_string(d.join(FILE)).unwrap();
         assert!(!after.contains(crate::secrets::PREFIX), "а у удостоверения строки нет вовсе, даже запечатанной:\n{after}");
@@ -1144,10 +1210,10 @@ mod tests {
         let d = tmp();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
-        let key = Keys::open(&d).unwrap().issue(&card).unwrap().key;
+        let key = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap().issue(&card).unwrap().key;
 
         // Перезапуск: та же папка, другой объект.
-        let again = Keys::open(&d).unwrap();
+        let again = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         assert_eq!(shown(&again, &card, now), Some(key.clone()), "строку приглашения обязано быть чем показать и после перезапуска");
         assert_eq!(again.knocking(&key, now).unwrap(), Knock::Invited(card.clone()), "и стучаться ею тоже");
         assert!(again.known(&card, now).unwrap(), "дорога у карточки есть");
@@ -1164,7 +1230,7 @@ mod tests {
     #[test]
     fn the_first_invitation_is_born_with_the_card() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         assert!(!keys.known(&card, now).unwrap(), "у новой карточки дороги ещё нет");
@@ -1199,7 +1265,7 @@ mod tests {
     #[test]
     fn an_expired_invitation_empties_the_field_and_is_not_born_again() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
@@ -1249,7 +1315,7 @@ mod tests {
     #[test]
     fn a_live_invitation_that_cannot_be_unsealed_shows_nothing_and_stays_on_the_disk() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let (one, two): (CardId, CardId) = ("b1".into(), "b2".into());
         let now = SystemTime::now();
         let mine = keys.issue(&one).unwrap().key;
@@ -1287,8 +1353,8 @@ mod tests {
         let path = d.join(FILE);
         let now = SystemTime::now();
         // Приглашение на диске есть — ровно как после перезапуска программы.
-        let key = Keys::open(&d).unwrap().issue(&card).unwrap().key;
-        let again = Keys::open(&d).unwrap();
+        let key = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap().issue(&card).unwrap().key;
+        let again = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
 
         let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let f = std::fs::File::options().write(true).open(&path).unwrap();
@@ -1319,8 +1385,8 @@ mod tests {
     fn an_invitation_written_behind_our_back_is_shown_not_replaced() {
         let d = tmp();
         let card: CardId = "race".into();
-        let theirs = Keys::open(&d).unwrap();
-        let ours = Keys::open(&d).unwrap();
+        let theirs = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
+        let ours = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let now = SystemTime::now();
 
         let written = theirs.issue(&card).unwrap().key;
@@ -1342,7 +1408,7 @@ mod tests {
     #[test]
     fn a_vanished_file_brings_a_fresh_invitation() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "vanished".into();
         let now = SystemTime::now();
         let first = keys.issue(&card).unwrap().key;
@@ -1365,14 +1431,14 @@ mod tests {
     #[test]
     fn several_clients_live_on_one_card_at_once() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
 
         let mut theirs = Vec::new();
         for name in ["Первый", "Второй", "Третий"] {
             let key = keys.issue(&card).unwrap().key;
-            keys.approve(&key, &name.into(), now).unwrap();
+            keys.approve(&fingerprint(&key), &name.into(), now).unwrap();
             theirs.push((key, name));
         }
         for (key, name) in &theirs {
@@ -1399,18 +1465,26 @@ mod tests {
     #[test]
     fn approving_what_is_no_longer_invited_refuses_with_words() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
         let key = keys.issue(&card).unwrap().key;
 
-        assert_eq!(keys.approve(&key, &"Клиент".into(), tomorrow), Err(NOT_INVITED.to_string()), "протухшее приглашение одобрить нельзя");
-        assert_eq!(keys.approve("чужая-строка", &"Клиент".into(), now), Err(NOT_INVITED.to_string()), "и чужую строку тоже");
+        assert_eq!(
+            keys.approve(&fingerprint(&key), &"Клиент".into(), tomorrow),
+            Err(NOT_INVITED.to_string()),
+            "протухшее приглашение одобрить нельзя"
+        );
+        assert_eq!(
+            keys.approve(&fingerprint("чужая-строка"), &"Клиент".into(), now),
+            Err(NOT_INVITED.to_string()),
+            "и чужой отпечаток тоже"
+        );
         assert!(keys.clients(&card).unwrap().is_empty(), "в списке разрешённых от этого никто не появился");
 
-        keys.approve(&key, &"Клиент".into(), now).unwrap();
-        keys.approve(&key, &"Переназвался".into(), now).unwrap();
+        keys.approve(&fingerprint(&key), &"Клиент".into(), now).unwrap();
+        keys.approve(&fingerprint(&key), &"Переназвался".into(), now).unwrap();
         let listed = keys.clients(&card).unwrap();
         assert_eq!(listed.len(), 1, "повторное одобрение второй записи не заводит");
         assert_eq!(
@@ -1432,11 +1506,11 @@ mod tests {
     #[test]
     fn forgetting_a_card_takes_its_invitation_and_its_clients() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "gone".into();
         let now = SystemTime::now();
         let client = keys.issue(&card).unwrap().key;
-        keys.approve(&client, &"Клиент".into(), now).unwrap();
+        keys.approve(&fingerprint(&client), &"Клиент".into(), now).unwrap();
         let invitation = keys.issue(&card).unwrap().key;
 
         keys.forget(&card).unwrap();
@@ -1458,7 +1532,7 @@ mod tests {
     #[test]
     fn the_shown_invitation_carries_its_own_deadline() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + Duration::from_secs(1);
@@ -1487,7 +1561,7 @@ mod tests {
     #[test]
     fn a_stranger_string_knocks_as_nobody() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let now = SystemTime::now();
         let mine = keys.issue(&card).unwrap().key;
@@ -1509,7 +1583,7 @@ mod tests {
     #[test]
     fn an_occupied_lock_is_not_an_answer() {
         let d = tmp();
-        let keys = Keys::open(&d).unwrap();
+        let keys = Keys::with_store(&d, crate::secrets::Store::file(&d)).unwrap();
         let card: CardId = "b1".into();
         let key = keys.issue(&card).unwrap().key;
 

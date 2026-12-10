@@ -816,9 +816,11 @@ fn an_issued_code_puts_the_card_first_whatever_the_word_says() {
     // висящей заявки (находка 31).
     assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
 
-    // А локальная карточка наверх не всплывает ни при каком `Enroll`:
-    // зачисления у неё нет и быть не может, и ждать ей нечего.
-    let everyone = |_: &str| Enroll { code_issued: true, waiting: true, ..Default::default() };
+    // А локальная карточка наверх не всплывает за ВЫДАННЫЙ КОД: кода у неё не
+    // бывает вовсе, и застрявший в файле признак не вправе её поднимать.
+    // Стуком — всплывает, и это другой случай: его проверяет
+    // `a_local_card_keeps_its_own_two_words_whatever_the_book_says`.
+    let everyone = |_: &str| Enroll { code_issued: true, ..Default::default() };
     let l = super::list(&cfg, &none, &everyone);
     let names: Vec<&str> = l
         .iter()
@@ -920,23 +922,30 @@ fn a_waiting_request_still_wins_over_a_live_stream() {
 #[test]
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
     let c = Connection { mode: "local".into(), ..Default::default() };
-    let noisy = Enroll { waiting: true, agent_waiting: false, declined: true, code_issued: true, enrolled: 2, flow: Some(Flow::Up) };
+    let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, code_issued: true, enrolled: 2, flow: Some(Flow::Up) };
     assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &noisy).state, "выключено");
     assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
-
-    // **Единственное, что локальная карточка у `Enroll` всё-таки слушает, — стук АГЕНТА** (круг правок 2 задачи 5 работы 7.12).
-    // К ней он приходит законно: база здесь, и пускает его владелец базы. «Выключено» вместо «ждёт разрешения» спрятало бы от
-    // человека единственное, что от него сейчас требуется, — а окно обычно показывает список, не раскрытую карточку.
-    let knocking = Enroll { agent_waiting: true, ..Enroll::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &knocking).state, "ждёт разрешения");
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
-        "ждёт разрешения",
-        "и при поднятых слушателях тоже: ответа ждут от человека, а не от программы"
-    );
-    // И строка такой карточки идёт ПЕРВОЙ — тем же правилом, каким её поднимает всякая ждущая ответа заявка.
-    assert!(super::waits_for_answer(&c, None, &knocking), "ждущий агент поднимает строку списка");
     assert!(!super::waits_for_answer(&c, None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
+
+    // **Единственное, что локальная карточка у `Enroll` всё-таки слушает, — СТУК** (круг правок 2 задачи 5 работы 7.12; правка
+    // задачи 3 плана локального одобрения). К ней он приходит законно: база здесь, и пускает его владелец базы. «Выключено»
+    // вместо «ждёт разрешения» спрятало бы от человека единственное, что от него сейчас требуется, — а окно обычно показывает
+    // список, не раскрытую карточку.
+    //
+    // **И стук этот ДВУХ родов**, а строка у них одна: незнакомый агент идёт гостевой дверью (`agent_waiting`), свой агентский
+    // клиент — по адресу с ключом этой карточки, и его заявка носит карточку, то есть ставит `waiting` (`enroll::About::LocalAgent`).
+    // Пока «висит ли стук» отвечали два выражения, второй род молча проваливался под слово «включено» — находка ревью 10.12, и
+    // ровно тот случай, ради которого ритуал одобрения на этой дороге и заведён.
+    for knocking in [Enroll { agent_waiting: true, ..Enroll::default() }, Enroll { waiting: true, ..Enroll::default() }] {
+        assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &knocking).state, "ждёт разрешения", "{knocking:?}");
+        assert_eq!(
+            super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
+            "ждёт разрешения",
+            "и при поднятых слушателях тоже: ответа ждут от человека, а не от программы ({knocking:?})"
+        );
+        // И строка такой карточки идёт ПЕРВОЙ — тем же правилом, каким её поднимает всякая ждущая ответа заявка.
+        assert!(super::waits_for_answer(&c, None, &knocking), "стук поднимает строку списка: {knocking:?}");
+    }
 }
 
 /// **Окно рассказывает управляющей двери о связи КАЖДОЙ карточки, и теми же словами, что строка списка** (задача 9: прежде оно клало

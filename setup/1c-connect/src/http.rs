@@ -11,18 +11,31 @@
 //! значит выключатель, потолок записи, страж публикации и журнал действуют и
 //! на этой дороге, и действуют они одной мерой, а не похожей.
 //!
-//! **Личность клиента — его ключ** (`agentkey::Keys`), а не сессия MCP: сессия
-//! про разговор, а не про того, кто пришёл.
+//! **Личность клиента — его ключ** (`agentkey::Keys`), и только он: ключ
+//! приезжает на КАЖДОМ запросе (спека, 2.2), по нему же запрос находит своего
+//! ребёнка. Сеанса MCP (`Mcp-Session-Id`) эта дорога не выдаёт вовсе, и это
+//! решение, а не пропуск, — довод у `Children`.
 //!
 //! **Ритуал разрешения у этой дороги ЕСТЬ** — тот же, что на канале: стук,
 //! экран одобрения, список разрешённых, «Отозвать разрешение» (решение
 //! владельца 10.12, спека 2.5). Прежнее «кто знает ключ, тот и заходит» снято
-//! его же словами. Сам ритуал заводит задача 3 плана
-//! `2026-12-10-local-approval.md`: сегодня `verdict` ведёт в мост и
-//! приглашение, и одобренного клиента, то есть ведёт себя как прежде.
+//! его же словами. Приглашение в мост больше не ведёт: предъявивший его —
+//! стучащийся (`Verdict::Knocking`), а в мост идёт только одобренный клиент.
+//!
+//! **Цена этой дороги, названная спекой вслух (2.1): скопированный ключ — это
+//! РАЗДЕЛЁННОЕ удостоверение.** Унесли строку одобренного клиента в другую
+//! программу — она войдёт как он, и различить их здесь нечем: предъявленное
+//! узнаётся отпечатком строки, а строка у них одна. Человеку на экране это
+//! выглядит как «одобрил одного, а вошли двое»: два клиента с одной строкой
+//! дадут два стука, и одобрение первого молча впустит второго. Лечения в этой
+//! работе нет (отпечаток процесса-стучащегося как сторож подмены предложен и
+//! отклонён владельцем 10.12: «не усложняй»), и читателю кода это сказано
+//! здесь нарочно — чтобы не считалось дефектом. На канале такого нет: там код
+//! можно скопировать, а ключ узла нет.
 
 use crate::agentkey::{Keys, Knock};
 use crate::cfg::CardId;
+use crate::enroll::{About, Decision, Pending, Request, Requests, Who};
 use crate::ops_host::McpServer;
 use crate::session::{Incoming, Serve, Served};
 use http_body_util::BodyExt;
@@ -75,14 +88,31 @@ pub fn address(port: u16) -> String {
 pub const NO_KEY: &str =
     "Ключ для агента не подошёл. Скопируйте строку «Ключ для агента» из карточки в программе на этом компьютере и вставьте её в настройки своего клиента.";
 
-/// Второй одновременный клиент по тому же ключу.
+/// Человек на этот стук ответил «не пускать».
 ///
-/// **Отказ, а не очередь, и довод не вкусовой** (спека, 1.2): мост держит ОДНО
-/// рукопожатие на ребёнка и ключует незавершённые вызовы номером JSON-RPC — у
-/// двух независимых клиентов номера столкнутся, и ответ уедет не тому.
-/// Переразметки номеров эта работа не делает.
-pub const BUSY_KEY: &str =
-    "По этому ключу прямо сейчас идёт другой разговор. Дождитесь ответа на него и повторите: одним ключом работает один клиент.";
+/// **Свои слова, а не слова канала** (`enroll::DECLINED_TEXT` говорит «человек,
+/// который выдал вам код» — а здесь ни кода, ни той стороны: человек и клиент
+/// на одной машине, и предъявлен был ключ). Тот же довод, по которому сюда не
+/// годятся и слова гостевой двери (спека, 2.4).
+///
+/// Совет ведёт к тому, что человек правда может сделать, и ни к чему больше:
+/// ключ отказом не сгорает — приглашение живёт свои сутки, — поэтому повторный
+/// запрос поднимет вопрос снова. Выдавать новый ключ незачем, и советовать это
+/// значило бы послать человека чинить не ту беду.
+pub const REFUSED_BY_PERSON: &str = "Подключение отклонено: в программе на этом компьютере на запрос разрешения ответили «не пускать». Если это недоразумение, ответьте «Разрешить» и повторите запрос.";
+
+/// Человек не ответил на стук за срок (`enroll::DECISION`) — или закрыл вопрос,
+/// не решив.
+///
+/// **Оба случая одними словами, и это не экономия.** Клиенту они
+/// неразличимы — ответа не пришло, — и делать ему в них ровно одно: повторить
+/// запрос, чтобы вопрос встал снова. Разные слова на одно действие были бы
+/// обещанием разницы, которой нет.
+///
+/// Срока числом в словах нет нарочно: число живёт в одном месте
+/// (`enroll::DECISION`), а переписанное сюда рукой разошлось бы с ним на первой
+/// же правке.
+pub const WAITED_TOO_LONG: &str = "Ответа на запрос разрешения не дождались. Повторите запрос: в программе на этом компьютере снова спросят, пускать ли этот клиент, — ответьте сразу.";
 
 /// Наша беда, а не беда пришедшего: ключи карточек не прочитались (занятый
 /// замок файла — это «не знаю», а не «нет», `Keys::knocking`).
@@ -104,10 +134,9 @@ pub const NOT_ONE_MESSAGE: &str = "Запрос не понят: ожидает�
 /// конфигурации и тяжёлый запрос к базе идут минутами, а оборванный на
 /// середине вызов человек прочитает как «инструменты не работают».
 ///
-/// Срок истёк — ребёнок уходит целиком (`Children::drop_card`), а не остаётся
-/// с неприбранным ответом в трубе: та строка была бы прочитана как ответ на
-/// СЛЕДУЮЩИЙ запрос, то есть ответ уехал бы не тому — ровно то, против чего
-/// стоит `BUSY_KEY`.
+/// Срок истёк — ребёнок уходит целиком (`Children::forget`), а не остаётся с
+/// неприбранным ответом в трубе: та строка была бы прочитана как ответ на
+/// СЛЕДУЮЩИЙ запрос, то есть ответ уехал бы не тому.
 const ANSWER_WAIT: Duration = Duration::from_secs(600);
 
 /// Через сколько молчания ребёнок неиспользуемого ключа уходит сам. Срок
@@ -117,10 +146,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(600);
 ///
 /// **Больше `ANSWER_WAIT`, и это обязательно** (мелочь 4 ревью задачи 3,
 /// сторожит тест `the_idle_deadline_outlives_the_wait_for_one_answer`). Стань
-/// срок простоя короче срока одного ответа, и уборка вымела бы запись карточки,
-/// пока по её трубе ИДЁТ разговор: следующий запрос поднял бы ВТОРОГО ребёнка
-/// на тот же ключ, а `BUSY_KEY` — замок той самой трубы — молча перестал бы
-/// стеречь, потому что стерёг бы уже чужую.
+/// срок простоя короче срока одного ответа, и уборка вымела бы запись клиента,
+/// пока по его трубе ИДЁТ разговор: следующий запрос поднял бы ВТОРОГО ребёнка
+/// на тот же ключ, и два разговора пошли бы по двум трубам с одним
+/// рукопожатием — ровно то, от чего ребёнок и заведён на клиента.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
 /// Как часто уборка обходит живые мосты сама, без запроса.
@@ -152,6 +181,10 @@ pub(crate) enum Verdict {
     WrongWay,
     /// Отказ словами — с кодом, который этим словам подходит.
     Refused(u16, &'static str),
+    /// Ключ наш, а клиент ещё не разрешён — это СТУК, а не отказ (спека, 2.5):
+    /// в окне встаёт тот же вопрос, что по заявке канала, и запрос ждёт ответа
+    /// человека.
+    Knocking(CardId),
     /// В мост, и вот чья это карточка.
     ToBridge(CardId),
 }
@@ -200,18 +233,17 @@ pub(crate) fn verdict(method: &str, path: &str, key: Option<&str>, keys: &Keys, 
     // Кто пришёл — спрашивается ЕДИНСТВЕННОЙ мерой хранилища
     // (`Keys::knocking`): она же и решает, живо ли приглашение.
     //
-    // Приглашение и одобренный клиент сегодня ведут в мост ОДИНАКОВО, и это
-    // ровно нынешнее поведение дороги: ключ впускает. Разделить их — задача 3
-    // плана `2026-12-10-local-approval.md`: `Invited` станет стуком
-    // (`Verdict::Knocking`), а в мост пойдёт только одобренный.
-    let card = match keys.knocking(key, std::time::SystemTime::now()) {
+    // Приглашение и одобренный клиент ведут в РАЗНОЕ (спека, 2.5): по
+    // приглашению стучатся, в мост идёт только одобренный. Решает эту разницу
+    // один вариант ответа хранилища, а не признак рядом с ним.
+    let (card, knocking) = match keys.knocking(key, std::time::SystemTime::now()) {
         // Наша беда отделена от «ключ не наш» нарочно: занятый замок — это «не
         // знаю», и сворачивать его в отказ пришедшему значило бы лгать ему о
         // его же ключе (тот же довод, что у `Keys::knocking`).
         Err(_) => return Verdict::Refused(503, NOT_SURE),
         Ok(Knock::Unknown) => return Verdict::Refused(401, NO_KEY),
-        Ok(Knock::Invited(card)) => card,
-        Ok(Knock::Approved(client)) => client.card,
+        Ok(Knock::Invited(card)) => (card, true),
+        Ok(Knock::Approved(client)) => (client.card, false),
     };
     // Та ли это карточка, что обслуживается прямо сейчас, — спрашивается
     // ЕДИНСТВЕННОЙ мерой крейта (`Serve::is_for`, её же читает
@@ -221,23 +253,86 @@ pub(crate) fn verdict(method: &str, path: &str, key: Option<&str>, keys: &Keys, 
     if !serve.is_for(&card) {
         return Verdict::Refused(401, NO_KEY);
     }
+    if knocking {
+        return Verdict::Knocking(card);
+    }
     Verdict::ToBridge(card)
+}
+
+/// Как клиент себя назвал — `clientInfo.name` рукопожатия MCP, и это ЧУЖИЕ
+/// слова: проверить их нечем, человеку они показываются в кавычках и вторыми,
+/// после отпечатка (спека, 2.5).
+///
+/// Чистит их ТИП (`wire::SaysName`) — своей чистки здесь нет ни строки, и это
+/// то же правило, по которому чищено самоназвание стороны канала: чужая строка
+/// чистится один раз и до всего прочего.
+///
+/// Не прислал — пусто, и выдумывать нечем: строки самоназвания на экране тогда
+/// нет вовсе (`enroll::maybe_says`). Тело не разобралось или это не
+/// `initialize` — то же самое пусто: стук бывает на ЛЮБОМ запросе (разрешения у
+/// клиента может не быть и к середине разговора), а имя говорят только в
+/// рукопожатии.
+fn says_name_of(body: &[u8]) -> crate::wire::SaysName {
+    let said = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|msg| Some(msg.get("params")?.get("clientInfo")?.get("name")?.as_str()?.to_string()))
+        .unwrap_or_default();
+    crate::wire::SaysName::new(&said)
+}
+
+/// Стук: вопрос встаёт перед человеком, а запрос ждёт его ответа тот же срок,
+/// что заявка канала (`enroll::DECISION`).
+///
+/// **Заявка кладётся в ТОТ ЖЕ список, что у канала** (`enroll::Requests`,
+/// приходит сюда параметром — довод у `session::Wiring::waiting`): человек
+/// видит один сценарий, и отвечают на эту заявку оба отвечающих — окно и
+/// набранный `1c-connect allow`.
+///
+/// **Разрешение пишет не эта функция.** Она только спрашивает и ждёт; пишет его
+/// применение ответа (`enroll::Taken::apply` → `agentkey::Keys::approve`), и
+/// хранилище уезжает туда вместе с заявкой (`Pending::approving`). Напиши
+/// удостоверение здесь — на набранную команду клиент получил бы «разрешено» без
+/// записи на диске и после перезапуска постучался бы снова (шаг 11 плана,
+/// находка 5 ревью задачи 2).
+///
+/// Ответ человека «разрешить» доезжает сюда уже ПОСЛЕ записи — порядок держит
+/// `apply`, — поэтому вернувшемуся отсюда `Ok` в хранилище всегда есть что
+/// найти.
+async fn knock(
+    keys: &Arc<Keys>,
+    serve: &Arc<Serve>,
+    waiting: &Requests,
+    card: &CardId,
+    print: &str,
+    body: &[u8],
+) -> Result<(), (u16, &'static str)> {
+    let (answer, wait) = tokio::sync::oneshot::channel();
+    let request = Request {
+        who: Who::LocalKey(print.to_string()),
+        about: About::LocalAgent { card: card.clone(), card_name: serve.current_card_name(), says_name: says_name_of(body) },
+    };
+    waiting.take(Pending::new(request, answer).approving(keys.clone()));
+    match tokio::time::timeout(crate::enroll::DECISION, wait).await {
+        Ok(Ok(Decision::Allow)) => Ok(()),
+        Ok(Ok(Decision::Deny)) => Err((403, REFUSED_BY_PERSON)),
+        // Закрыл вопрос, не решив; уборка сняла заявку; срок вышел — клиенту
+        // это одно и то же: ответа не пришло (довод у `WAITED_TOO_LONG`).
+        Ok(Ok(Decision::NoAnswer)) | Ok(Err(_)) | Err(_) => Err((403, WAITED_TOO_LONG)),
+    }
 }
 
 /// Наша половина трубы к мосту: запрос пишется в неё, ответ читается из неё.
 type Pipe = Arc<tokio::sync::Mutex<tokio::io::BufReader<tokio::io::DuplexStream>>>;
 
-/// Живой мост по карточке — один дочерний `mcp-1c` на ключ (спека, 1.3).
+/// Живой мост одного одобренного клиента — один дочерний `mcp-1c` на клиента
+/// (спека, 1.2 и 2.5).
 struct Child {
-    /// Отпечаток ключа, которым этот ребёнок рождён.
-    ///
-    /// Нужен затем, что перевыпуск — это отзыв (спека, 2.1): новый ключ той же
-    /// карточки даёт другой отпечаток, и ребёнок прежнего обязан уйти, а не
-    /// достаться предъявившему новый. Отпечаток, а не сама строка: секрета мы
-    /// не держим нигде, даже в памяти слушателя.
-    fingerprint: String,
+    /// Чья это карточка. Нужна уборке: ребёнок карточки, которую перестали
+    /// обслуживать, обязан уйти (`sweep`), иначе клиент продолжил бы работать с
+    /// базой, которую уже отключили.
+    card: CardId,
     pipe: Pipe,
-    /// Когда по этому ключу приходили последний раз — по нему ребёнок уходит
+    /// Когда по этому клиенту приходили последний раз — по нему ребёнок уходит
     /// за молчанием (`IDLE`).
     ///
     /// Время — `tokio::time::Instant`, а не `std`: в бою они одно и то же, а
@@ -246,25 +341,45 @@ struct Child {
     last: Instant,
 }
 
-/// Живые мосты этого слушателя — по одному на карточку.
+/// Живые мосты этого слушателя — по одному на ОДОБРЕННОГО КЛИЕНТА.
 ///
-/// **Ключ карты — карточка, а не строка ключа**, и это то же самое: у карточки
-/// ключ один (спека, 2.1), а строку секрета в памяти держать незачем.
-/// Перевыпуск различается отпечатком в `Child`.
+/// **Ключ карты — отпечаток ключа клиента, а не карточка** (спека, 2.5; шаг 7
+/// плана локального одобрения). Прежде это было одно и то же: ключ у карточки
+/// был один. С шестой редакцией клиентов у карточки сколько угодно, и держать
+/// их в одном ребёнке тесно — мост держит ОДНО рукопожатие на ребёнка и
+/// помечает незавершённые вызовы номером JSON-RPC: у двух независимых клиентов
+/// номера столкнутся, и ответ уедет не тому.
+///
+/// **«Какому ребёнку отдать запрос» отвечает ОДИН** — предъявленный ключ, и
+/// отсюда же то, чего здесь нет: сеанса MCP (`Mcp-Session-Id`). Спека (2.5)
+/// называет сеанс маршрутизацией, но ключ приезжает на КАЖДОМ запросе (2.2) и
+/// отвечает на тот же вопрос — то есть второй ответчик на него был бы ровно
+/// «две меры на один вопрос», главный разряд дефектов этого дерева. Договор MCP
+/// сеанс не требует: сервер, не выдавший `Mcp-Session-Id` в ответе на
+/// `initialize`, разговаривает без сеанса, и клиент обязан его не присылать.
+/// Личность сеанс всё равно задать не может: клиент перезапустился — сеанс
+/// новый, а разрешение то же (`a_restarted_client_keeps_its_permission`).
+///
+/// Строки ключа в памяти нет и здесь: отпечаток обратно в строку не собирается
+/// никак.
+///
+/// Отозванного клиента (`agentkey::Keys::revoke`) уборка пока не метёт — это
+/// задача 4 (шаг 5: «отзыв рвёт живого ребёнка»), и ключ карты заведён здесь
+/// именно таким, чтобы ей было чем его назвать.
 #[derive(Default)]
-pub struct Children(Mutex<HashMap<CardId, Child>>);
+pub struct Children(Mutex<HashMap<String, Child>>);
 
 impl Children {
-    /// Труба к живому мосту этой карточки: уже поднятая или только что
+    /// Труба к живому мосту ЭТОГО клиента: уже поднятая или только что
     /// поднятая. Второй ответ — поднимали ли её сейчас (тогда вызывающий
     /// отмечает подъём дороги, `Keys::child_started`).
     ///
     /// **Уборка здесь же, одним проходом, и поводов у неё два** — и оба те
     /// самые, что назвали «на что смотреть ревьюеру»:
     ///
-    /// - человек сменил текущую карточку: ребёнок прежней обязан уйти, иначе
-    ///   клиент продолжил бы работать с базой, которую уже отключили;
-    /// - по ключу долго не приходили: держать `mcp-1c` и сеанс 1С под ним не
+    /// - человек сменил текущую карточку: ребёнок клиента прежней обязан уйти,
+    ///   иначе тот продолжил бы работать с базой, которую уже отключили;
+    /// - по клиенту долго не приходили: держать `mcp-1c` и сеанс 1С под ним не
     ///   за что.
     ///
     /// Уборка зовётся и на запрос (здесь), и своим тактом
@@ -272,23 +387,18 @@ impl Children {
     /// запрос она затем, что смена текущей карточки обязана доходить до
     /// клиента немедленно, а тактом — затем, что случай срока простоя ровно
     /// тот, когда запросов больше нет вовсе (находка 4 ревью задачи 3).
-    fn pipe_for(&self, card: &CardId, fingerprint: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
+    fn pipe_for(&self, card: &CardId, print: &str, serve: &Arc<Serve>) -> (Pipe, bool) {
         let mut all = self.sweep(serve);
-        if let Some(ch) = all.get_mut(card) {
-            if ch.fingerprint == fingerprint {
-                ch.last = Instant::now();
-                return (ch.pipe.clone(), false);
-            }
-            // Ключ перевыпустили — прежний ребёнок уходит с роняемой трубой:
-            // мост увидит конец потока и опустит `mcp-1c` своим же порядком.
-            all.remove(card);
+        if let Some(ch) = all.get_mut(print) {
+            ch.last = Instant::now();
+            return (ch.pipe.clone(), false);
         }
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         // Своего способа поднимать ребёнка здесь нет: дорога одна и та же, что
         // у петли и у гостевой двери, — `Serve::serve`.
         drop(serve.serve(Served::Mcp(McpServer::OneC), Incoming::AgentClient(theirs)));
         let pipe: Pipe = Arc::new(tokio::sync::Mutex::new(tokio::io::BufReader::new(ours)));
-        all.insert(card.clone(), Child { fingerprint: fingerprint.to_string(), pipe: pipe.clone(), last: Instant::now() });
+        all.insert(print.to_string(), Child { card: card.clone(), pipe: pipe.clone(), last: Instant::now() });
         (pipe, true)
     }
 
@@ -298,18 +408,18 @@ impl Children {
     /// **Поводов два, и оба те самые, что назвали «на что смотреть
     /// ревьюеру».** Мера на оба одна, и живёт она здесь — у двух её
     /// вызывающих (запрос и такт) своей копии правила нет.
-    fn sweep(&self, serve: &Arc<Serve>) -> std::sync::MutexGuard<'_, HashMap<CardId, Child>> {
+    fn sweep(&self, serve: &Arc<Serve>) -> std::sync::MutexGuard<'_, HashMap<String, Child>> {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|whose, ch| ch.last.elapsed() < IDLE && serve.is_for(whose));
+        all.retain(|_, ch| ch.last.elapsed() < IDLE && serve.is_for(&ch.card));
         all
     }
 
-    /// Забыть мост этой карточки — труба роняется, мост видит конец потока и
+    /// Забыть мост этого клиента — труба роняется, мост видит конец потока и
     /// опускает ребёнка. Зовётся, когда разговор по трубе сорвался на
     /// середине: оставить её значило бы отдать недочитанный ответ следующему
     /// запросу (см. `ANSWER_WAIT`).
-    fn drop_card(&self, card: &CardId) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(card);
+    fn forget(&self, print: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(print);
     }
 
     /// Сколько мостов живо — тестам, которым нужно увидеть ушедшего ребёнка.
@@ -330,14 +440,11 @@ impl Children {
     /// приём, которым `bridge` поднимает фиктивного ребёнка, только дешевле:
     /// процесс здесь не нужен — нужен собеседник.
     #[cfg(test)]
-    fn plant(&self, card: &CardId, fingerprint: &str) -> tokio::io::DuplexStream {
+    fn plant(&self, card: &CardId, print: &str) -> tokio::io::DuplexStream {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
-        let child = Child {
-            fingerprint: fingerprint.to_string(),
-            pipe: Arc::new(tokio::sync::Mutex::new(tokio::io::BufReader::new(ours))),
-            last: Instant::now(),
-        };
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(card.clone(), child);
+        let child =
+            Child { card: card.clone(), pipe: Arc::new(tokio::sync::Mutex::new(tokio::io::BufReader::new(ours))), last: Instant::now() };
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(print.to_string(), child);
         theirs
     }
 }
@@ -357,7 +464,7 @@ async fn talk(
     keys: &Arc<Keys>,
     serve: &Arc<Serve>,
     card: &CardId,
-    fingerprint: &str,
+    print: &str,
     body: &[u8],
 ) -> Result<Option<String>, (u16, &'static str)> {
     let Ok(msg) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -371,21 +478,29 @@ async fn talk(
     // пятью строками, ни одна из которых не сообщение.
     let line = format!("{msg}\n");
     let want = id_of(&msg).cloned();
-    let (pipe, raised) = children.pipe_for(card, fingerprint, serve);
+    let (pipe, raised) = children.pipe_for(card, print, serve);
     if raised {
-        // Подъём ребёнка — в дневник ключа, и отметка названа тем, что она есть
-        // (`Keys::child_started`): на каждый ЗАПРОС тут не пишется ничего —
-        // читателя у той секунды нет ни одного. Отказывать человеку из-за того,
-        // что отметка не легла, не за что: разговор от неё не зависит.
-        let _ = keys.child_started(card);
+        // Подъём ребёнка — в дневник КЛИЕНТА, и отметка названа тем, что она
+        // есть (`Keys::child_started`): на каждый ЗАПРОС тут не пишется ничего
+        // — читателя у той секунды нет ни одного. Отказывать человеку из-за
+        // того, что отметка не легла, не за что: разговор от неё не зависит.
+        let _ = keys.child_started(print);
     }
-    // `try_lock`, а не ожидание: второй одновременный клиент получает отказ
-    // СЛОВАМИ (`BUSY_KEY`) — довод в его докстроке.
-    let Ok(mut guard) = pipe.try_lock() else {
-        return Err((409, BUSY_KEY));
-    };
+    // **Запросы ОДНОГО клиента идут по его трубе чередом, а не отказом.**
+    // Правило «этим ключом уже работают» (`BUSY_KEY` и его 409) снято вместе с
+    // «ребёнок на карточку» (шаг 9 плана): оно стерегло столкновение номеров
+    // JSON-RPC у двух НЕЗАВИСИМЫХ клиентов, а теперь у каждого клиента свой
+    // ребёнок, и столкнуться им нечем. Своих запросов у клиента может быть два
+    // разом — и замок трубы выстраивает их в очередь: в ней ждут того же, чего
+    // ждал бы отказ, только без потери запроса.
+    //
+    // Цена названа: пока по трубе идёт долгий вызов, второй запрос того же
+    // клиента ждёт его до `ANSWER_WAIT`. Разводить их по двум трубам нельзя —
+    // это второй ребёнок на одно удостоверение, то есть второе рукопожатие и
+    // второй сеанс 1С.
+    let mut guard = pipe.lock().await;
     if guard.write_all(line.as_bytes()).await.is_err() || guard.flush().await.is_err() {
-        children.drop_card(card);
+        children.forget(print);
         return Err((503, NO_ANSWER));
     }
     let Some(want) = want else { return Ok(None) };
@@ -398,7 +513,7 @@ async fn talk(
             // что разговор по этой трубе продолжать нельзя.
             _ => {
                 drop(guard);
-                children.drop_card(card);
+                children.forget(print);
                 return Err((503, NO_ANSWER));
             }
         }
@@ -444,6 +559,7 @@ async fn answer(
     req: hyper::Request<hyper::body::Incoming>,
     keys: Arc<Keys>,
     serve: Arc<Serve>,
+    waiting: Requests,
     children: Arc<Children>,
 ) -> Result<Reply, std::convert::Infallible> {
     let (parts, body) = req.into_parts();
@@ -451,7 +567,7 @@ async fn answer(
     let sse =
         parts.headers.get(hyper::header::ACCEPT).and_then(|v| v.to_str().ok()).map(|a| a.contains("text/event-stream")).unwrap_or(false);
     let key = key_of(auth.as_deref(), parts.uri.query());
-    let card = match verdict(parts.method.as_str(), parts.uri.path(), key.as_deref(), &keys, &serve) {
+    let (card, knocking) = match verdict(parts.method.as_str(), parts.uri.path(), key.as_deref(), &keys, &serve) {
         // Тела у 404 нет (спека, 1.1): сказать нечего — такого пути у нас не
         // бывает, и объяснять чужому сканеру устройство программы незачем.
         Verdict::NoSuchPath => {
@@ -463,17 +579,38 @@ async fn answer(
             return Ok(r);
         }
         Verdict::Refused(code, text) => return Ok(words(code, text)),
-        Verdict::ToBridge(card) => card,
+        // Стук решается ниже: ему нужно тело запроса — оттуда берётся
+        // самоназвание клиента, которое человек увидит на экране.
+        Verdict::Knocking(card) => (card, true),
+        Verdict::ToBridge(card) => (card, false),
     };
     // Отпечаток считается от той же строки, что предъявлена, и тем же
     // приёмом, каким его считает хранилище ключей: второй способ «узнать
     // ключ» здесь завести было бы ровно «две меры на один вопрос».
-    let fingerprint = crate::agentkey::fingerprint_of(key.as_deref().unwrap_or_default());
+    let print = crate::agentkey::fingerprint_of(key.as_deref().unwrap_or_default());
     let body = match body.collect().await {
         Ok(b) => b.to_bytes(),
         Err(_) => return Ok(words(400, NOT_ONE_MESSAGE)),
     };
-    match talk(&children, &keys, &serve, &card, &fingerprint, &body).await {
+    if knocking {
+        if let Err((code, text)) = knock(&keys, &serve, &waiting, &card, &print, &body).await {
+            return Ok(words(code, text));
+        }
+        // **Карточку могли переключить, пока человек думал** (пункт 3 «на что
+        // смотреть ревьюеру»), и спрашивается это ТОЙ ЖЕ мерой, что до стука
+        // (`Serve::is_for` — единственная в крейте). Слова те же, что у чужого
+        // ключа: клиент пришёл за базой, которой эта машина больше не
+        // обслуживает, и рассказывать ему, какая карточка стала текущей,
+        // незачем.
+        //
+        // Удостоверение при этом остаётся записанным, и это правда, а не
+        // недосмотр: человек ответил «разрешить» про КЛИЕНТА, а не про минуту
+        // — вернут карточку, и он войдёт без нового стука.
+        if !serve.is_for(&card) {
+            return Ok(words(401, NO_KEY));
+        }
+    }
+    match talk(&children, &keys, &serve, &card, &print, &body).await {
         // Уведомление принято, отвечать нечем — 202 без тела, как велит
         // договор провода.
         Ok(None) => Ok(hyper::Response::builder().status(202).body(http_body_util::Full::default()).expect("пустой ответ")),
@@ -499,9 +636,10 @@ pub async fn serve_http(
     listeners: Vec<tokio::net::TcpListener>,
     keys: Arc<Keys>,
     serve: Arc<Serve>,
+    waiting: Requests,
     stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
-    serve_on(listeners, keys, serve, Arc::new(Children::default()), stop).await
+    serve_on(listeners, keys, serve, waiting, Arc::new(Children::default()), stop).await
 }
 
 /// То же, но с уже заведённой снаружи картой живых мостов — ею тест смотрит,
@@ -511,6 +649,7 @@ pub(crate) async fn serve_on(
     listeners: Vec<tokio::net::TcpListener>,
     keys: Arc<Keys>,
     serve: Arc<Serve>,
+    waiting: Requests,
     children: Arc<Children>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
@@ -534,7 +673,7 @@ pub(crate) async fn serve_on(
         }));
     }
     for listener in listeners {
-        let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
+        let (keys, serve, waiting, children) = (keys.clone(), serve.clone(), waiting.clone(), children.clone());
         let mut stop = stop.clone();
         accepting.push(tokio::spawn(async move {
             let mut errors = 0u32;
@@ -543,11 +682,11 @@ pub(crate) async fn serve_on(
                     r = listener.accept() => match r {
                         Ok((stream, _)) => {
                             errors = 0;
-                            let (keys, serve, children) = (keys.clone(), serve.clone(), children.clone());
+                            let (keys, serve, waiting, children) = (keys.clone(), serve.clone(), waiting.clone(), children.clone());
                             let io = hyper_util::rt::TokioIo::new(stream);
                             tokio::spawn(async move {
                                 let service = hyper::service::service_fn(move |req| {
-                                    answer(req, keys.clone(), serve.clone(), children.clone())
+                                    answer(req, keys.clone(), serve.clone(), waiting.clone(), children.clone())
                                 });
                                 // Причина с провода — человеку не говорится: он
                                 // её не чинит, а свой клиент о разрыве узнаёт
@@ -654,6 +793,10 @@ mod tests {
         stop: tokio::sync::watch::Sender<bool>,
         serve: Arc<crate::session::Serve>,
         children: Arc<super::Children>,
+        /// Общий список заявок — тот самый, который в живой программе читает
+        /// окно и которым отвечает набранная команда. Стук местного клиента
+        /// встаёт сюда (`super::knock`).
+        waiting: crate::enroll::Requests,
     }
 
     impl Stand {
@@ -668,14 +811,30 @@ mod tests {
             let (stop, stop_rx) = tokio::sync::watch::channel(false);
             let listeners = crate::listen::bind_loopback_all(port).await.unwrap();
             let children = Arc::new(super::Children::default());
-            let (k, s, c) = (keys.clone(), serve.clone(), children.clone());
-            tokio::spawn(async move { super::serve_on(listeners, k, s, c, stop_rx).await });
+            let waiting = crate::enroll::Requests::default();
+            let (k, s, w, c) = (keys.clone(), serve.clone(), waiting.clone(), children.clone());
+            tokio::spawn(async move { super::serve_on(listeners, k, s, w, c, stop_rx).await });
             // Слушатель уже занял порт к этой минуте: `bind` случился до `spawn`.
-            Stand { port, keys, state: kit.state().to_path_buf(), cfg, dir, stop, serve, children }
+            Stand { port, keys, state: kit.state().to_path_buf(), cfg, dir, stop, serve, children, waiting }
         }
 
         async fn one_card() -> Stand {
             Stand::with(&["Buh"]).await
+        }
+
+        /// Ключ УЖЕ ОДОБРЕННОГО клиента: приглашение выдано и стало
+        /// удостоверением той же единственной дорогой, какой его пишет ответ
+        /// человека (`agentkey::Keys::approve` — у неё один вызывающий,
+        /// `enroll::Taken::apply`).
+        ///
+        /// Нужен почти всем тестам этого файла: по приглашению в мост больше не
+        /// ходят вовсе — по нему СТУЧАТСЯ (спека, 2.5).
+        fn approved(&self, card: &crate::cfg::CardId, says_name: &str) -> String {
+            let key = self.keys.issue(card).unwrap().key;
+            self.keys
+                .approve(&crate::agentkey::fingerprint_of(&key), &says_name.into(), std::time::SystemTime::now())
+                .expect("свежее приглашение обязано одобряться");
+            key
         }
 
         fn card(&self, name: &str) -> crate::cfg::CardId {
@@ -806,7 +965,7 @@ mod tests {
     async fn a_whole_conversation_reaches_the_bridge_and_the_answer_comes_back() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         // Красиво напечатанный JSON — ровно то, что пришлёт клиент, которому
@@ -835,7 +994,7 @@ mod tests {
     async fn the_same_answer_goes_as_one_event_when_the_client_asks_for_a_stream() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         let head = format!("Authorization: Bearer {key}\r\nAccept: text/event-stream\r\n");
@@ -854,7 +1013,7 @@ mod tests {
     async fn a_notification_is_taken_without_an_answer() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         let child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await;
@@ -874,7 +1033,7 @@ mod tests {
     async fn a_body_that_is_not_one_message_is_refused_in_words() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
 
         for body in ["", "не json вовсе", r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#, "42"] {
@@ -892,7 +1051,7 @@ mod tests {
     async fn a_bridge_that_falls_silent_is_answered_in_words_and_its_pipe_forgotten() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         // Второй конец трубы роняется сразу: для `talk` это конец потока.
         drop(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
         assert_eq!(stand.children.live(), 1);
@@ -960,7 +1119,7 @@ mod tests {
     async fn the_idle_deadline_sweeps_a_child_with_no_request_at_all() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
+        let key = stand.approved(&card, "Клиент владельца");
         let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
         assert_eq!(stand.children.live(), 1);
 
@@ -969,12 +1128,12 @@ mod tests {
     }
 
     /// **`ANSWER_WAIT` обязан быть КОРОЧЕ `IDLE`** (мелочь 4 ревью задачи 3).
-    /// Инвариант этот держит `BUSY_KEY`: разговор по трубе длится до
-    /// `ANSWER_WAIT`, а уборка снимает запись после `IDLE` молчания. Поменяй их
-    /// местами — и уборка вымела бы запись карточки, пока по её трубе идёт
-    /// разговор; следующий запрос поднял бы ВТОРОГО ребёнка на тот же ключ, а
-    /// `BUSY_KEY` (замок той самой трубы) молча перестал бы стеречь, потому что
-    /// стерёг бы уже чужую.
+    /// Разговор по трубе длится до `ANSWER_WAIT`, а уборка снимает запись после
+    /// `IDLE` молчания. Поменяй их местами — и уборка вымела бы запись клиента,
+    /// пока по его трубе идёт разговор; следующий запрос поднял бы ВТОРОГО
+    /// ребёнка на то же удостоверение, то есть второе рукопожатие и второй
+    /// сеанс 1С на одного клиента — ровно то, от чего ребёнок заведён на
+    /// клиента (спека, 1.2).
     #[test]
     fn the_idle_deadline_outlives_the_wait_for_one_answer() {
         assert!(
@@ -985,35 +1144,70 @@ mod tests {
         );
     }
 
-    /// Второй одновременный клиент по тому же ключу — отказ СЛОВАМИ, а не
-    /// чужой ответ (спека, 1.2; пункт 1 «на что смотреть ревьюеру»).
+    /// **У двух одобренных клиентов одной карточки — два своих ребёнка** (шаг 7
+    /// плана; спека, 1.2 и 2.5). Прежде ребёнок был один на карточку, и второму
+    /// клиенту отказывали словами «этим ключом уже работают»; теперь клиентов у
+    /// карточки сколько угодно, и держать их в одном ребёнке нельзя — мост
+    /// держит ОДНО рукопожатие и помечает незавершённые вызовы номером
+    /// JSON-RPC, то есть номера столкнулись бы и ответ уехал бы не тому.
     ///
-    /// **Чем занят первый — трубой, и она берётся прямо.** Первым замыслом
-    /// теста был живой первый запрос, который «висит, пока не придёт ответ», —
-    /// и он не висел: комплект стенда поддельный, страж публикации отказывает
-    /// ДО запуска ребёнка (`bridge::mcp_command_guarded`), и мост отвечает
-    /// ошибкой немедленно. Правда дороги от этого не меняется: занято —
-    /// значит по трубе идёт разговор, и тест ставит ровно это положение, а не
-    /// обход к нему через чужую медлительность.
+    /// Сверяется не только ЧИСЛО живых мостов, но и то, что труба у каждого
+    /// СВОЯ: одно число сошлось бы и у двух записей на одну трубу.
     #[tokio::test]
-    async fn a_second_client_on_the_same_key_is_refused_in_words() {
+    async fn two_approved_clients_get_their_own_children() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let key = stand.keys.issue(&card).unwrap().key;
-        let (pipe, _) = stand.children.pipe_for(&card, &crate::agentkey::fingerprint_of(&key), &stand.serve);
-        let busy = pipe.lock().await;
-        // Срок — чтобы поломка КРАСНЕЛА, а не вешала прогон (находка ревью
-        // задачи 3). Сними `try_lock`, и сервер стал бы ждать замок, который
-        // тест отпускает только после `assert`: тест без срока висел бы
-        // навсегда, а висящий тест не говорит, что он сломан.
-        let (code, raw) =
-            tokio::time::timeout(Duration::from_secs(10), ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))
-                .await
-                .expect("занятая труба обязана отвечать СРАЗУ и словами, а не ждать замка");
-        assert_eq!(code, 409, "{raw}");
-        assert!(raw.contains(super::BUSY_KEY), "{raw}");
-        no_latin(&raw);
-        drop(busy);
+        let first = crate::agentkey::fingerprint_of(&stand.approved(&card, "Первый"));
+        let second = crate::agentkey::fingerprint_of(&stand.approved(&card, "Второй"));
+        assert_ne!(first, second, "два клиента — два отпечатка");
+
+        let (one, raised) = stand.children.pipe_for(&card, &first, &stand.serve);
+        assert!(raised, "первый спрос поднимает мост");
+        let (two, raised) = stand.children.pipe_for(&card, &second, &stand.serve);
+        assert!(raised, "и второй клиент поднимает СВОЙ, а не достаёт чужой");
+        assert_eq!(stand.children.live(), 2, "оба живы разом");
+        assert!(!Arc::ptr_eq(&one, &two), "и трубы у них разные, а не одна на двоих");
+
+        // Повторный спрос того же клиента мост не поднимает заново: один живой
+        // ребёнок на клиента, а не на запрос.
+        let (again, raised) = stand.children.pipe_for(&card, &first, &stand.serve);
+        assert!(!raised, "второй спрос идёт в того же ребёнка");
+        assert!(Arc::ptr_eq(&one, &again), "и в ту же трубу");
+        assert_eq!(stand.children.live(), 2);
+    }
+
+    /// **Перезапущенный клиент разрешение не теряет** (шаг 8 плана; решение
+    /// владельца 10.12 — его вопрос «а если клиент выключили и включили, будет
+    /// дальше работать?»): он приходит новым соединением, своей очереди к
+    /// человеку не занимает и попадает в СВОЕГО же ребёнка — личность у него
+    /// ключ, а не разговор.
+    ///
+    /// **Сеанса MCP (`Mcp-Session-Id`) эта дорога не выдаёт**, и шаг 8 плана
+    /// обещал обратное — расхождение названо вслух (довод целиком у
+    /// `Children`): ключ приезжает на каждом запросе и на вопрос «какому
+    /// ребёнку отдать» отвечает сам, а второй ответчик на один вопрос — главный
+    /// разряд дефектов этого дерева. Сверяется это здесь же: заголовка сеанса в
+    /// ответе нет, и клиент, значит, не вправе его присылать.
+    #[tokio::test]
+    async fn a_restarted_client_keeps_its_permission_and_its_child() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.approved(&card, "Клиент владельца");
+        let print = crate::agentkey::fingerprint_of(&key);
+        let _child = fake_child(stand.children.plant(&card, &print));
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+        let (code, raw) = ask(stand.port, Some(&key), body).await;
+        assert_eq!(code, 200, "{raw}");
+        assert!(!raw.to_lowercase().contains("mcp-session-id"), "сеанса эта дорога не выдаёт: {raw}");
+
+        // «Перезапустился» — это новое соединение с тем же ключом и без всякой
+        // памяти о прошлом разговоре. Ровно так приходит и заново открытый
+        // клиент.
+        let (code, raw) = ask(stand.port, Some(&key), body).await;
+        assert_eq!(code, 200, "по тому же ключу он входит без стука: {raw}");
+        assert!(stand.waiting.lock().is_empty(), "и очереди к человеку не занимает");
+        assert_eq!(stand.children.live(), 1, "и ребёнок у него тот же, а не второй");
     }
 
     /// Человек сменил текущую карточку — ребёнок прежней уходит (пункт 2 «на
@@ -1027,40 +1221,260 @@ mod tests {
     async fn switching_the_current_card_drops_the_child() {
         let stand = Stand::with(&["Buh", "Zup"]).await;
         let buh = stand.card("Buh");
-        let key = stand.keys.issue(&buh).unwrap().key;
-        let fingerprint = crate::agentkey::fingerprint_of(&key);
-        let (_, raised) = stand.children.pipe_for(&buh, &fingerprint, &stand.serve);
+        let print = crate::agentkey::fingerprint_of(&stand.approved(&buh, "Клиент"));
+        let (_, raised) = stand.children.pipe_for(&buh, &print, &stand.serve);
         assert!(raised, "первый спрос поднимает мост");
-        assert_eq!(stand.children.live(), 1);
-        // Повторный спрос той же карточкой мост НЕ поднимает заново: один
-        // живой ребёнок на ключ, а не на запрос.
-        let (_, again) = stand.children.pipe_for(&buh, &fingerprint, &stand.serve);
-        assert!(!again, "второй спрос идёт в того же ребёнка");
         assert_eq!(stand.children.live(), 1);
 
         stand.make_current("Zup");
         let zup = stand.card("Zup");
-        let zup_key = stand.keys.issue(&zup).unwrap().key;
-        stand.children.pipe_for(&zup, &crate::agentkey::fingerprint_of(&zup_key), &stand.serve);
-        assert_eq!(stand.children.live(), 1, "ребёнок прежней карточки ушёл, а не остался вторым");
+        let zup_print = crate::agentkey::fingerprint_of(&stand.approved(&zup, "Клиент"));
+        stand.children.pipe_for(&zup, &zup_print, &stand.serve);
+        assert_eq!(stand.children.live(), 1, "ребёнок клиента прежней карточки ушёл, а не остался вторым");
     }
 
-    /// Перевыпуск ключа рвёт ЕГО ребёнка (спека, 2.1: «перевыпуск и есть
-    /// отзыв»). Карточка та же, значит узнаётся это отпечатком, а не именем.
+    /// Дождаться стука в ОБЩЕМ списке заявок — там, где его увидит человек, — и
+    /// отдать полную строку личности: ею заявку и адресуют (`enroll::names`).
+    ///
+    /// Опрос, а не подписка: подписки у списка нет ни у окна (оно спрашивает
+    /// его отрисовкой и тактом), ни у управляющей двери, и заводить её ради
+    /// прогона значило бы проверять не ту дорогу. Предел по времени — чтобы
+    /// поломка КРАСНЕЛА, а не вешала прогон.
+    async fn knocked(waiting: &crate::enroll::Requests) -> String {
+        for _ in 0..600 {
+            if let Some(who) = waiting.lock().iter().find(|p| p.reachable()).map(|p| p.request.who.full()) {
+                return who;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("стук обязан встать в общий список заявок");
+    }
+
+    /// **Приглашение — это стук, и клиент ждёт человека** (спека, 2.5; шаг 1
+    /// задачи 3). По порядку: запрос не отвечен, пока в списке не ответили
+    /// «Разрешить»; на экран уехало то, чем клиент назвался; после ответа
+    /// запрос идёт в мост, а клиент стоит в списке разрешённых.
+    ///
+    /// Отвечается заявка той же единственной дорогой, какой на неё отвечают и
+    /// окно, и набранная команда (`enroll::Requests::answer` → `Taken::apply`):
+    /// второго способа ответить человеку в продукте нет.
     #[tokio::test]
-    async fn a_reissued_key_drops_the_child_of_the_previous_one() {
+    async fn an_invited_client_waits_for_the_person_and_then_gets_in() {
         let stand = Stand::one_card().await;
         let card = stand.card("Buh");
-        let first = stand.keys.issue(&card).unwrap().key;
-        let before = crate::agentkey::fingerprint_of(&first);
-        stand.children.pipe_for(&card, &before, &stand.serve);
-        assert_eq!(stand.children.live(), 1);
-        let second = stand.keys.issue(&card).unwrap().key;
-        let after = crate::agentkey::fingerprint_of(&second);
-        assert_ne!(before, after, "новый ключ — новый отпечаток");
-        let (_, raised) = stand.children.pipe_for(&card, &after, &stand.serve);
-        assert!(raised, "по новому ключу поднимается новый мост, а не достаётся прежний");
-        assert_eq!(stand.children.live(), 1, "прежний ребёнок ушёл");
+        let key = stand.keys.issue(&card).unwrap().key;
+        let print = crate::agentkey::fingerprint_of(&key);
+        let _child = fake_child(stand.children.plant(&card, &print));
+
+        let waiting = stand.waiting.clone();
+        let answered = tokio::spawn(async move {
+            let who = knocked(&waiting).await;
+            // Самоназвание, которое человек увидел бы на экране, — чужие слова
+            // из рукопожатия, и они доехали сюда вместе с заявкой.
+            let said = waiting
+                .lock()
+                .iter()
+                .find_map(|p| match &p.request.about {
+                    crate::enroll::About::LocalAgent { says_name, card_name, .. } => {
+                        Some((says_name.as_str().to_string(), card_name.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("стук местного клиента — свой род заявки, а не партнёрская");
+            waiting.answer(&who, crate::enroll::Whose::Any, crate::enroll::Decision::Allow).expect("ответ обязан примениться");
+            (who, said)
+        });
+
+        let (code, raw) = ask(
+            stand.port,
+            Some(&key),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Клиент владельца"}}}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "после «Разрешить» запрос идёт дальше, в мост: {raw}");
+        let (who, (said, card_name)) = answered.await.unwrap();
+        assert_eq!(who, print, "заявка адресована ПОЛНЫМ отпечатком ключа, а не узлом и не коротким хвостом");
+        assert_eq!(said, "Клиент владельца", "самоназвание из рукопожатия MCP доехало до экрана");
+        assert_eq!(card_name, "Buh", "и карточка названа той, чей ключ предъявлен");
+
+        let listed = stand.keys.clients(&card).unwrap();
+        assert_eq!(listed.len(), 1, "клиент стоит в списке разрешённых: {listed:?}");
+        assert_eq!(listed[0].print, print);
+        assert_eq!(listed[0].says_name.as_str(), "Клиент владельца");
+    }
+
+    /// **Отклонили и не ответили — для клиента кончается одинаково** (шаг 4;
+    /// пункт 2 «на что смотреть ревьюеру»): отказ СЛОВАМИ, и записи в списке
+    /// разрешённых не появляется ни в том случае, ни в другом.
+    ///
+    /// Молчание ставится роняемой заявкой, а не настоящими пятью минутами:
+    /// заявка, которой больше некуда отвечать, — это ровно то, чем кончается
+    /// вышедший срок (`Pending::reachable`), и уборка снимает её тем же
+    /// признаком. Ждать `enroll::DECISION` прогон не станет, а подменять сам
+    /// срок значило бы проверять не то правило, которое работает в бою.
+    #[tokio::test]
+    async fn a_refusal_and_a_silence_end_the_same_way_for_the_client() {
+        for silence in [false, true] {
+            let stand = Stand::one_card().await;
+            let card = stand.card("Buh");
+            let key = stand.keys.issue(&card).unwrap().key;
+
+            let waiting = stand.waiting.clone();
+            let answered = tokio::spawn(async move {
+                let who = knocked(&waiting).await;
+                if silence {
+                    // Человек не ответил вовсе: заявка уходит со списка, и
+                    // отвечать по ней больше некуда.
+                    waiting.lock().clear();
+                } else {
+                    waiting.answer(&who, crate::enroll::Whose::Any, crate::enroll::Decision::Deny).expect("отказ — тоже ответ");
+                }
+            });
+
+            let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).await;
+            answered.await.unwrap();
+            assert_eq!(code, 403, "молчание={silence}: {raw}");
+            let words = if silence { super::WAITED_TOO_LONG } else { super::REFUSED_BY_PERSON };
+            assert!(raw.contains(words), "молчание={silence}: {raw}");
+            no_latin(&raw);
+            assert!(stand.keys.clients(&card).unwrap().is_empty(), "молчание={silence}: в списке разрешённых никого");
+            assert_eq!(stand.children.live(), 0, "молчание={silence}: и ребёнка не поднимали");
+        }
+    }
+
+    /// **Карточку переключили, пока клиент ждёт ответа** — он не входит (шаг 5;
+    /// пункт 3 «на что смотреть ревьюеру»): база, за которой он пришёл, этой
+    /// машиной больше не обслуживается.
+    ///
+    /// Мера та же, что до стука, — `session::Serve::is_for`, единственная в
+    /// крейте; слова те же, что у чужого ключа. А удостоверение остаётся
+    /// записанным: человек ответил «разрешить» про КЛИЕНТА, и вернут карточку —
+    /// он войдёт без нового стука.
+    #[tokio::test]
+    async fn switching_the_current_card_while_a_client_waits_does_not_let_it_in() {
+        let stand = Stand::with(&["Buh", "Zup"]).await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap().key;
+
+        let waiting = stand.waiting.clone();
+        let cfg = stand.cfg.clone();
+        let answered = tokio::spawn(async move {
+            let who = knocked(&waiting).await;
+            // Человек переключил текущую карточку и только потом ответил.
+            let mut c = cfg.get().1;
+            c.current = "Zup".to_string();
+            cfg.set(c);
+            waiting.answer(&who, crate::enroll::Whose::Any, crate::enroll::Decision::Allow).expect("ответ обязан примениться");
+        });
+
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).await;
+        answered.await.unwrap();
+        assert_eq!(code, 401, "{raw}");
+        assert!(raw.contains(super::NO_KEY), "и слова те же, что у чужого ключа: {raw}");
+        no_latin(&raw);
+        assert_eq!(stand.children.live(), 0, "в базу, которую уже не обслуживают, его не пустили");
+        assert_eq!(stand.keys.clients(&card).unwrap().len(), 1, "а разрешение, которое человек дал, записано: оно про клиента");
+    }
+
+    /// **Одобренный клиент проходит без стука и после перезапуска программы**
+    /// (шаг 6; пункт 4 «на что смотреть ревьюеру»): его держит список на диске,
+    /// а не память процесса.
+    ///
+    /// Перезапуск ставится СВЕЖИМ `Keys` на том же каталоге состояния — ровно
+    /// то, что делает заново запущенная программа. Своей памяти у хранилища
+    /// нет вовсе (докстрока `agentkey::shared`), и этот тест сторожит, чтобы
+    /// она не завелась снова.
+    #[tokio::test]
+    async fn an_approved_client_is_let_in_without_a_knock_after_a_restart() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.approved(&card, "Клиент владельца");
+        let print = crate::agentkey::fingerprint_of(&key);
+
+        let after_restart = Keys::open(&stand.state).expect("хранилище открывается заново, как при запуске программы");
+        assert_eq!(
+            after_restart.knocking(&key, std::time::SystemTime::now()).unwrap(),
+            crate::agentkey::Knock::Approved(after_restart.clients(&card).unwrap().remove(0)),
+            "свежее хранилище узнаёт одобренного — и это не стук"
+        );
+
+        let _child = fake_child(stand.children.plant(&card, &print));
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).await;
+        assert_eq!(code, 200, "{raw}");
+        assert!(stand.waiting.lock().is_empty(), "и человека ни о чём не спросили");
+    }
+
+    /// **Три отказа 401 — ПОБАЙТОВО одни** (шаг 10; пункт 1 «на что смотреть
+    /// ревьюеру»): ключа нет вовсе, ключ не наш, приглашение протухло.
+    ///
+    /// Сегодня эти случаи сведены ВАРИАНТОМ хранилища (`Knock::Unknown`), и это
+    /// верная одна мера — но на уровне самого ОТКАЗА теста не было, а эту ветвь
+    /// делит стук: разойдись слова, и отказ стал бы способом перебирать чужие
+    /// строки, узнавая, какая из них «почти подошла» (спека, 2.4). Сверяется и
+    /// код ответа, и тело.
+    #[tokio::test]
+    async fn an_expired_invitation_and_a_stranger_string_are_refused_byte_for_byte_alike() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+        // Протухшее приглашение: выдано вчера. Часы здесь не сдвигаются — файл
+        // состояния пишется с отметкой выдачи, и тест ставит ровно её.
+        let stale = stand.keys.issue(&card).unwrap().key;
+        let path = stand.state.join("agentkey.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let long_ago = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .saturating_sub(crate::ticket::LIFETIME + Duration::from_secs(60))
+            .as_secs();
+        let aged = text.lines().map(|l| if l.starts_with("issued") { format!("issued = {long_ago}") } else { l.to_string() });
+        std::fs::write(&path, aged.collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!(
+            stand.keys.knocking(&stale, std::time::SystemTime::now()).unwrap(),
+            crate::agentkey::Knock::Unknown,
+            "фикстура: приглашение и правда протухло"
+        );
+
+        let (no_key, no_key_raw) = ask(stand.port, None, body).await;
+        let (foreign, foreign_raw) = ask(stand.port, Some("этой-строки-мы-не-выдавали"), body).await;
+        let (expired, expired_raw) = ask(stand.port, Some(&stale), body).await;
+        assert_eq!((no_key, foreign, expired), (401, 401, 401), "{expired_raw}");
+        assert_eq!(said(&foreign_raw), said(&no_key_raw), "«ключ не наш» говорится словами «ключа нет»");
+        assert_eq!(said(&expired_raw), said(&no_key_raw), "и протухшее приглашение — теми же, побайтово");
+    }
+
+    /// **Разрешение пишет ОДНО место, и набранная команда идёт через него же**
+    /// (шаг 11). `1c-connect allow`, набранный на живой стук, оставляет клиента
+    /// в `Keys::clients` ровно так же, как ответ в окне: оба отвечающих проходят
+    /// через `enroll::Requests::answer` → `Taken::apply`, и удостоверение
+    /// пишется там.
+    ///
+    /// Второй записи этого не бывает по построению: у `Keys::approve` ровно один
+    /// вызывающий — то самое `apply`. Напиши разрешение у окна — на набранную
+    /// команду клиент получил бы «разрешено» без удостоверения в хранилище и
+    /// после перезапуска постучался бы снова (находка 5 ревью задачи 2).
+    #[tokio::test]
+    async fn allow_typed_in_the_command_line_writes_the_credential_just_like_the_window() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.keys.issue(&card).unwrap().key;
+        let print = crate::agentkey::fingerprint_of(&key);
+        let _child = fake_child(stand.children.plant(&card, &print));
+
+        let waiting = stand.waiting.clone();
+        let typed = tokio::spawn(async move {
+            let who = knocked(&waiting).await;
+            // Ровно то, что делает набранный `1c-connect allow <отпечаток>`:
+            // своей дороги к ответу у командной строки нет.
+            crate::door::answer_for(&waiting, &crate::codes::Codes::default(), &who, None, crate::door::Said::Allow)
+        });
+
+        let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).await;
+        assert_eq!(code, 200, "{raw}");
+        typed.await.unwrap().expect("набранный allow обязан ответить словами удачи");
+        let listed = stand.keys.clients(&card).unwrap();
+        assert_eq!(listed.len(), 1, "удостоверение записано набранной командой: {listed:?}");
+        assert_eq!(listed[0].print, print);
     }
 
     /// Ключ принимается ОБОИМИ способами (спека, 2.2) — и это один разбор, а

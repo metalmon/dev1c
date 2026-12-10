@@ -79,18 +79,23 @@ fn dot_of(k: Option<Contract>) -> crate::gui::facts::Dot {
 /// случай, у которого состояния контракта нет. Цвет берёт `dot_of` — по варианту, а не по слову.
 pub fn row(cfg: &crate::cfg::Cfg, c: &Connection, current: bool, l: Option<&State>, e: &Enroll) -> Row {
     use crate::gui::facts::Dot;
-    // Стук агента перебивает слово про слушатели: у карточки «всё на одной машине» состояния контракта нет и не бывает (второй
+    // Стук перебивает слово про слушатели: у карточки «всё на одной машине» состояния контракта нет и не бывает (второй
     // стороны у неё нет), а агент к ней приходит — и «включено» вместо «ждёт разрешения» спрятало бы от человека единственное, что
     // от него сейчас требуется. Слово и цвет берутся общей дорогой (`contract_of` → `contract_word`/`dot_of`), а не вторым
     // литералом здесь: второй разошёлся бы с первым на первой правке (круг правок 2 задачи 5 работы 7.12).
-    let (state, dot) = if c.mode == "local" && !e.agent_waiting {
+    //
+    // **Стук — ЛЮБОЙ, и спрашивается он одним ответчиком** (`Contract::Waiting`, правка задачи 3 плана локального одобрения): он
+    // складывает и заявку карточки, и гостя. Прежде здесь стоял `!e.agent_waiting`, то есть второе выражение того же вопроса, — и
+    // стук МЕСТНОГО агентского клиента (он ставит `waiting`, а не `agent_waiting`) прятался под словом «включено». Тот же довод и
+    // та же правка — у `contract::waits_for_answer`, который решает МЕСТО этой строки.
+    let k = contract_of(l, e);
+    let (state, dot) = if c.mode == "local" && k != Some(Contract::Waiting) {
         if l.is_some_and(State::is_up) {
             ("включено", Dot::Up)
         } else {
             ("выключено", Dot::Off)
         }
     } else {
-        let k = contract_of(l, e);
         (k.and_then(contract_word).unwrap_or("не подключено"), dot_of(k))
     };
     let base = if current {
@@ -613,7 +618,9 @@ pub fn restart_session(ui: &mut Ui, base_path: String) {
     let (cfg, kit, tx, enabled) = (ui.cfg.clone(), ui.kit.clone(), ui.tx.clone(), ui.enabled.clone());
     // Обслуживающая половина объявляется сеансом и читается потоком узла: вызовы по каналу обслуживает тот же мост, что и местные.
     let serving = ui.serving.clone();
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None };
+    // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
+    // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });
@@ -693,7 +700,9 @@ pub fn start_session(ui: &mut Ui) -> Result<(), String> {
     let (cfg, kit, tx, enabled) = (ui.cfg.clone(), ui.kit.clone(), ui.tx.clone(), ui.enabled.clone());
     // Обслуживающая половина объявляется сеансом и читается потоком узла: вызовы по каналу обслуживает тот же мост, что и местные.
     let serving = ui.serving.clone();
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None };
+    // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
+    // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });

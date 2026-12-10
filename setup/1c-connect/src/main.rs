@@ -658,6 +658,7 @@ fn peer_wiring(ctx: &Ctx, requests: &enroll::Requests) -> anyhow::Result<(peer::
     // отдать.
     let secret = one_c_connect::node::key(ctx.kit.state()).map_err(|e| anyhow::anyhow!(e))?;
     let node = peer::start(&ctx.kit, out_tx, serving.clone(), secret);
+    let waiting = requests.clone();
     let (kit, sink, requests) = (ctx.kit.clone(), ctx.sink.clone(), requests.clone());
     std::thread::spawn(move || {
         futures::executor::block_on(async move {
@@ -692,7 +693,9 @@ fn peer_wiring(ctx: &Ctx, requests: &enroll::Requests) -> anyhow::Result<(peer::
         let (node, card) = (node.clone(), ctx.cfg.current().id().clone());
         Arc::new(move |kind, stream| node.calls(&card, kind, stream))
     };
-    Ok((node, session::Wiring { serving, to_channel, ports: None }))
+    // Список заявок — ТОТ ЖЕ, что отдан управляющей двери: стук местного агентского клиента встаёт в него рядом с заявками канала, и
+    // набранный `1c-connect allow` отвечает обоим одним списком (спека локального доступа, 2.5).
+    Ok((node, session::Wiring { serving, to_channel, ports: None, waiting }))
 }
 
 /// Туннель плюс мост, пока не нажмут Ctrl+C или сеанс не упадёт сам.

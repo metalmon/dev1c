@@ -236,9 +236,9 @@ pub enum Answer {
 /// Одна заявка словами для списка: к какой карточке стучатся, отпечаток той стороны, как она себя назвала и сколько у человека
 /// осталось на ответ. Ровно то, что названо в спеке шагом четвёртым зачисления, и ничего сверх.
 ///
-/// Готовые слова, а не сырые поля: отпечаток считает `enroll::short_key`, самоназвание — `enroll::who_says`, и обе строки едут отсюда
-/// такими же, какими их показывает окно в диалоге разрешения (`gui::save::permission_question`). Второго словаря на то же самое в
-/// командной строке не заводится (решение 7 задачи 7).
+/// Готовые слова, а не сырые поля: отпечаток считает `enroll::short_key`, самоназвание — `enroll::who_says`/`maybe_says` (второе —
+/// для тех, кому безымянность нельзя подписать выдумкой), и обе строки едут отсюда такими же, какими их показывает окно в экране
+/// запроса разрешения (`gui::ask::ask_of`). Второго словаря на то же самое в командной строке не заводится (решение 7 задачи 7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestView {
     /// Имя карточки, к которой пришла заявка, — локальное, как его видит человек в списке. `None` — заявка агентского клиента:
@@ -451,6 +451,10 @@ fn sweep(kit: &Kit, requests: &crate::enroll::Requests) {
 /// Истёкшая и отвеченная живыми не показываются, и мера у этого одна, та же, что у экрана: заявка, которой некуда ответить, не
 /// поднимает строку первой и не зажигает «Разрешить». Своего счётчика срока здесь нет — `left` только рассказывает, сколько от
 /// `enroll::DECISION` осталось (см. `Pending::left`).
+/// Чем называется в списке тот, у кого самоназвания нет: предметом, а не выдуманным именем. Слово одно на оба таких случая —
+/// гостя и безымянного местного клиента.
+const AGENT_CLIENT: &str = "Агентский клиент";
+
 pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
     requests
         .lock()
@@ -462,13 +466,16 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
             // идёт он к той базе, которая открыта сейчас. Поэтому не «компьютер без имени» (это слова о партнёре, не назвавшем себя),
             // а то, что о нём известно: это агентский клиент.
             //
-            // У МЕСТНОГО клиента самоназвание есть (`clientInfo.name` рукопожатия MCP), и говорится оно теми же словами и тем же
-            // приёмом, что у партнёра: вторых слов для чужого имени в продукте нет.
+            // У МЕСТНОГО клиента самоназвание есть (`clientInfo.name` рукопожатия MCP), и названное говорится теми же словами и тем
+            // же приёмом, что у партнёра: вторых слов для чужого имени в продукте нет. А вот БЕЗЫМЯННОМУ слова о партнёре не
+            // годятся — решение владельца 10.12 (спека, 2.5): про его компьютер нам не известно ничего, он пришёл по адресу. Не
+            // прислал имени — говорится то же, что о госте: это агентский клиент (`maybe_says` — там правило целиком).
             let (card, says_name) = match &p.request.about {
-                crate::enroll::About::Card { card_name, says_name, .. } | crate::enroll::About::LocalAgent { card_name, says_name, .. } => {
-                    (Some(card_name.clone()), crate::enroll::who_says(says_name))
+                crate::enroll::About::Card { card_name, says_name, .. } => (Some(card_name.clone()), crate::enroll::who_says(says_name)),
+                crate::enroll::About::LocalAgent { card_name, says_name, .. } => {
+                    (Some(card_name.clone()), crate::enroll::maybe_says(says_name).unwrap_or_else(|| AGENT_CLIENT.to_string()))
                 }
-                crate::enroll::About::Guest => (None, "Агентский клиент".to_string()),
+                crate::enroll::About::Guest => (None, AGENT_CLIENT.to_string()),
             };
             RequestView { card, short: crate::enroll::short_key(&full), fingerprint: full, says_name, left: p.left() }
         })
@@ -496,8 +503,10 @@ pub fn answer_for(
     // «любая» и «про гостя» — РАЗНЫЕ состояния, а не одно `None`).
     let whose = card.map_or(crate::enroll::Whose::Any, crate::enroll::Whose::Card);
     let done = requests.answer(fingerprint, whose, d)?;
-    // Гасить нечего, если карточки нет: кода агентский клиент не вставлял вовсе (`enroll::About::Guest`).
-    if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.landed.done(), d, &done.card) {
+    // Гасить нечего, если кода при заявке не было: ответчик на это один и общий с окном (`enroll::Request::code_card`, там правило
+    // целиком). Кода не вставляли ни под гостя (`About::Guest` — у него и карточки нет), ни под местный агентский клиент
+    // (`About::LocalAgent` — карточка у него есть, а пришёл он по адресу со своим ключом, и код карточки не его дорога).
+    if let (true, crate::enroll::Decision::Allow, Some(card)) = (done.landed.done(), d, &done.code_card) {
         codes.forget(card);
     }
     let (kind, text) = crate::enroll::answered(done.name.as_deref(), d, done.landed);

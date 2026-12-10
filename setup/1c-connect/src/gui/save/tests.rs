@@ -3116,6 +3116,60 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
     assert_eq!(ui.codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
 }
 
+/// Заявка МЕСТНОГО агентского клиента к той же карточке: узла у него нет вовсе,
+/// личность — отпечаток предъявленного ключа (`enroll::Who::LocalKey`), а кода
+/// подключения он не вставлял — он пришёл по адресу.
+fn a_local_client_request() -> crate::enroll::Request {
+    crate::enroll::Request {
+        who: crate::enroll::Who::LocalKey(crate::enrolled::fingerprint("ключ местного клиента".as_bytes())),
+        about: crate::enroll::About::LocalAgent {
+            card: "ИДЕНТИФИКАТОР-БАЗЫ-7731".into(),
+            card_name: "Ромашка".into(),
+            says_name: "Клиент владельца".into(),
+        },
+    }
+}
+
+/// **Ответ местному агентскому клиенту не трогает ни код карточки, ни её исход**
+/// (находка 1 ревью задачи 2 плана локального одобрения).
+///
+/// Сценарий живой и стоит дорого: человек выдал код подключения партнёру, а
+/// постучался местный клиент — тот пришёл по адресу со своим ключом и к коду
+/// партнёра отношения не имеет. Прежде оба правила спрашивали «есть ли у заявки
+/// карточка» (`Request::card`), а у местного клиента она есть. «Разрешить»
+/// гасило бы код партнёра — вернуть его оттуда нечем, кроме как погасив годный,
+/// — и партнёр подключиться уже не мог; «Отклонить» ставило бы строке карточки
+/// исход «отклонено» про подключение, которого не было. Ответчик на «была ли
+/// тут партнёрская заявка по коду» теперь один (`Request::code_card`).
+#[test]
+fn answering_a_local_client_leaves_the_partner_code_and_the_card_outcome_alone() {
+    use crate::enroll::Decision;
+    let mut ui = Ui::for_test();
+    let card = a_card_key();
+    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
+    ui.codes.lock().push((card.clone(), ticket));
+    let local = a_local_client_request();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    ui.waiting.take(crate::gui::Pending::new(local.clone(), tx));
+
+    answer_request(&mut ui, Some("Ромашка"), &local.who, Decision::Allow);
+    assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "фикстура: ответ и правда дошёл — иначе тест стережёт не то");
+    assert_eq!(ui.codes.lock().len(), 1, "код выдан партнёру и не востребован: местному клиенту гасить его нечем");
+
+    // Отказ местному — тоже не исход карточки: слово «отклонено» на её строке
+    // говорит о партнёрском подключении.
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    ui.waiting.take(crate::gui::Pending::new(local.clone(), tx));
+    answer_request(&mut ui, Some("Ромашка"), &local.who, Decision::Deny);
+    assert!(ui.declined.is_empty(), "отклонённый местный клиент не ставит карточке исхода: {:?}", ui.declined);
+
+    // И приход его заявки прошлого отказа ПАРТНЁРУ не отменяет — тот же вопрос
+    // и тот же ответчик.
+    ui.declined.push(card.clone());
+    take_request(&mut ui, gone_pending(a_local_client_request()));
+    assert_eq!(ui.declined, vec![card], "отказ партнёру на строке остаётся: местный клиент не про него");
+}
+
 /// Разрешения, у которых не осталось карточки, обязаны быть НАЗВАНЫ.
 ///
 /// Книга ключуется ключом карточки, а ключ человек может у карточки отнять:

@@ -306,10 +306,17 @@ async fn knock(
     print: &str,
     body: &[u8],
 ) -> Result<(), (u16, &'static str)> {
+    // Имя карточки берётся ПО КЛЮЧУ и одним чтением с ним (`Serve::current_name_of`, там довод). Отдельное «как зовут текущую»
+    // было вторым чтением живой ячейки: человек успевал переключить карточку между ним и разбором ключа, и экран называл одну
+    // карточку, пока разрешение писалось другой (находка проверки безопасности 10.12).
+    //
+    // Карточка сменилась за время разбора — отказ, и теми же словами, что у чужого ключа: эта дорога обслуживает текущую, а
+    // рассказывать предъявившему, какая из карточек нынче текущая, незачем.
+    let Some(card_name) = serve.current_name_of(card) else { return Err((401, NO_KEY)) };
     let (answer, wait) = tokio::sync::oneshot::channel();
     let request = Request {
         who: Who::LocalKey(print.to_string()),
-        about: About::LocalAgent { card: card.clone(), card_name: serve.current_card_name(), says_name: says_name_of(body) },
+        about: About::LocalAgent { card: card.clone(), card_name, says_name: says_name_of(body) },
     };
     waiting.take(Pending::new(request, answer).approving(keys.clone()));
     match tokio::time::timeout(crate::enroll::DECISION, wait).await {

@@ -946,6 +946,31 @@ mod tests {
         no_latin(&raw);
     }
 
+    /// Ключ СТРОКОЙ ЗАПРОСА (`?k=…`) не принимается — даже верный, даже
+    /// одобренного клиента с живым мостом (спека, 2.2): договор MCP запрещает
+    /// это прямо («Access tokens MUST NOT be included in the URI query
+    /// string»), а на живой машине строка запроса оседает в журналах
+    /// веб-серверов, в истории и в заголовке `Referer`.
+    ///
+    /// Отказ — ТЕ ЖЕ слова, что и «ключа нет»: предъявленного так ключа для нас
+    /// не существует вовсе, а отличать «верный, да не тем способом» от
+    /// «никакого» значило бы рассказывать пришедшему про его строку.
+    #[tokio::test]
+    async fn a_key_in_the_query_string_is_not_accepted() {
+        let stand = Stand::one_card().await;
+        let card = stand.card("Buh");
+        let key = stand.approved(&card, "Клиент владельца");
+        // Мост у клиента живой: иначе красным был бы не способ предъявления, а
+        // отсутствие ребёнка.
+        let _child = fake_child(stand.children.plant(&card, &crate::agentkey::fingerprint_of(&key)));
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let (no_key_code, no_key_raw) = ask(stand.port, None, body).await;
+        let (code, raw) = ask_raw(stand.port, &format!("POST /mcp?k={key}"), "", body).await;
+        assert_eq!(code, no_key_code, "{raw}");
+        assert_eq!(said(&raw), said(&no_key_raw), "слова у обоих отказов одни");
+        no_latin(&raw);
+    }
+
     /// Ключ НЕ текущей карточки — отказ словами. Полей адреса и ключа у
     /// нетекущей карточки не показывается вовсе (`gui::panel::local_access`),
     /// но дорога обязана

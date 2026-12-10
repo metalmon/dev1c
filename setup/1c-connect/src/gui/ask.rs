@@ -120,7 +120,8 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
             Ask {
                 event: "С другого компьютера запрашивают разрешение на подключение агента к вашей базе".into(),
                 left: Party { cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: AGENT_CLIENT.into(), what: None },
-                right: base_party(crate::cfg::base_name(&c.base_path)),
+                // База у гостя — та, что открыта СЕЙЧАС, то есть здесь: подпись колонки правдива, а имя её бывает и пустым.
+                right: base_party(Some(crate::cfg::base_name(&c.base_path))),
                 toward: Toward::Base,
                 means: vec![rights_here("агент", cfg.may_write(c))],
                 queue,
@@ -144,14 +145,14 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
         //
         // Второй ветви «а если база там» у этой дороги нет и быть не может: клиент пришёл по адресу ЗА базой этой карточки, и
         // сочетания 3 («агенты здесь, база там») он не просит вовсе — нечего нам о той раскладке и сказать. Поэтому «базу эта
-        // карточка не обслуживает» сводится к тому же, к чему сведена удалённая карточка: предмет назван, а имени базы нет
-        // (`base_party` с пустым именем) и прав на неё экран не обещает ВОВСЕ — строки прав нет (закон окна, «Имя компьютера над
+        // карточка не обслуживает» сводится к тому же, к чему сведена удалённая карточка: предмет назван, а ни имени базы, ни
+        // подписи компьютером над нею нет (`base_party(None)`) и прав на неё экран не обещает ВОВСЕ — строки прав нет (закон окна, «Имя компьютера над
         // колонкой стоит, только если оно правда известно»: колонка несёт предмет «база» без имени, и прав на неё экран не
         // обещает). Прежде здесь печаталось «сможет только читать данные этой базы: запись в базу на этом компьютере запрещена» —
         // обещание чтения и объяснение запрета, которого никто не ставил, про базу, которой тут нет.
         About::LocalAgent { card_name, card, says_name } => {
             let here = cfg.serves_agents_of(card);
-            let name = here.map(|c| crate::cfg::base_name(&c.base_path)).unwrap_or_default();
+            let base = here.map(|c| crate::cfg::base_name(&c.base_path));
             // Имени клиент мог не прислать — тогда строки самоназвания нет ВОВСЕ (решение владельца 10.12), и колонка несёт
             // предмет, как у гостя. Выдумывать «компьютер без имени» нечем: про его компьютер нам не известно ничего.
             let (said, what) = match crate::enroll::maybe_says(says_name) {
@@ -161,7 +162,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
             Ask {
                 event: format!("Запрашивают разрешение подключить {AGENT_CLIENT} к соединению «{card_name}»"),
                 left: Party { cap: None, print: Some(format!("отпечаток {print}")), name: said, what },
-                right: base_party(name),
+                right: base_party(base),
                 toward: Toward::Base,
                 means: here.map(|c| vec![rights_here(AGENT_CLIENT, cfg.may_write(c))]).unwrap_or_default(),
                 queue,
@@ -173,7 +174,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
             let here = cfg.connections.iter().find(|c| &c.id() == card);
             let base_is_here = here.is_some_and(|c| c.base_is_here());
             let event = format!("С другого компьютера запрашивают подключение к соединению «{card_name}»");
-            let them = crate::enroll::who_says(says_name);
+            let them = crate::enroll::who_says_of_a_node(says_name);
             if base_is_here {
                 let name = here.map(|c| crate::cfg::base_name(&c.base_path)).unwrap_or_default();
                 Ask {
@@ -181,7 +182,8 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                     left: Party {
                         cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: them, what: Some("агенты".into())
                     },
-                    right: base_party(name),
+                    // База у этой карточки ЗДЕСЬ — так сказала она сама (`base_is_here` выше), и подпись колонки это утверждает по праву.
+                    right: base_party(Some(name)),
                     toward: Toward::Base,
                     means: vec![rights_here("агенты того компьютера", here.is_some_and(|c| cfg.may_write(c)))],
                     queue,
@@ -208,12 +210,24 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
     }
 }
 
-/// Сторона с базой: имя базы предметом, а пустое имя не превращается в кавычки вокруг пустоты.
-fn base_party(name: &str) -> Party {
-    if name.is_empty() {
-        Party { cap: Some(THIS), print: None, name: "база".into(), what: None }
-    } else {
-        Party { cap: Some(THIS), print: None, name: name.to_string(), what: Some("база".into()) }
+/// Сторона с базой. `None` — где стоит база, окно НЕ ЗНАЕТ: колонка тогда несёт один предмет, без подписи компьютером и без имени.
+///
+/// **Одним параметром, а не «имя плюс признак»** (сомнение 2 исполнителя задачи 3): вопрос один — знаем ли мы базу этого экрана, —
+/// и отвечает на него один `Option`. Пустое имя у ЗНАЕМОЙ базы (`Some("")`) остаётся прежним случаем: подпись правдива, а имени нет,
+/// и кавычек вокруг пустоты не бывает.
+///
+/// **Почему без подписи, а не «Тот компьютер»** (решение владельца 10.12, закон окна «Имя компьютера над колонкой стоит, только если
+/// оно правда известно»). Это ровно то утверждение о незнаемом, которое снято у колонки ПРОСИТЕЛЯ: сняли у карточки «база здесь»
+/// или переключили текущую, пока вопрос стоит на экране, — и «Этот компьютер» над колонкой утверждает, что база здесь, тогда как
+/// эта машина её уже не обслуживает. Достижимо это теми же пятью минутами, что и всё прочее на этом экране, и стерегут это
+/// `a_base_that_left_the_machine_is_not_named_to_a_waiting_local_client` и
+/// `switching_the_current_card_while_a_local_client_waits_takes_the_base_off_the_screen`. Третьего слова не заводим — подписи нет,
+/// предмет остаётся.
+fn base_party(name: Option<&str>) -> Party {
+    match name {
+        None => Party { cap: None, print: None, name: "база".into(), what: None },
+        Some("") => Party { cap: Some(THIS), print: None, name: "база".into(), what: None },
+        Some(name) => Party { cap: Some(THIS), print: None, name: name.to_string(), what: Some("база".into()) },
     }
 }
 
@@ -386,7 +400,7 @@ mod tests {
         let real = r.who.short();
         assert_eq!(a.left.print.as_deref(), Some(format!("отпечаток {real}").as_str()), "наш отпечаток — своей строкой и первым");
         assert!(a.left.name.contains("…0000"), "фикстура: имя и правда дорисовывает отпечаток — {:?}", a.left.name);
-        // Строка с именем идёт НИЖЕ доверенной и в кавычках (`who_says`): подделать прочитанное выше нечем.
+        // Строка с именем идёт НИЖЕ доверенной и в кавычках (`who_says_of_a_node`): подделать прочитанное выше нечем.
         assert!(a.left.name.starts_with('«') && a.left.name.ends_with('»'), "{:?}", a.left.name);
     }
 
@@ -480,6 +494,10 @@ mod tests {
         let a = ask_of(&a_local_client(&cfg, "Клиент"), &cfg, 0, Duration::from_secs(300));
         assert_eq!(a.right.name, "база", "предмет назван, а имени у него нет: {:?}", a.right);
         assert_eq!(a.right.what, None, "{:?}", a.right);
+        // **И подписи компьютером у неё нет** (сомнение 2 исполнителя задачи 3; то же решение владельца 10.12, что у колонки
+        // просителя). «Этот компьютер» над колонкой утверждает, что база здесь, — а карточка её уже не обслуживает, и это ровно то
+        // утверждение о незнаемом, которое сняли у просителя: подписи нет, предмет остаётся.
+        assert_eq!(a.right.cap, None, "{:?}", a.right);
         let all = format!("{} {:?} {:?} {}", a.event, a.left, a.right, a.means.join(" "));
         assert!(!all.contains("UNF-edu"), "имя базы, которой карточка не обслуживает, на экране не стоит: {all}");
         assert!(a.means.is_empty(), "прав на такую базу экран не обещает — ни записи, ни чтения: {:?}", a.means);
@@ -509,6 +527,7 @@ mod tests {
         let r = a_local_client(&cfg, "Клиент");
         let named = ask_of(&r, &cfg, 0, Duration::from_secs(300));
         assert_eq!(named.right.name, "UNF-edu", "пока карточка текущая, база названа своим именем: {:?}", named.right);
+        assert_eq!(named.right.cap, Some(THIS), "и подписана компьютером по праву: база и правда здесь");
         assert_eq!(named.means.len(), 1, "и права названы словами: {:?}", named.means);
 
         // Человек переключил текущую, не тронув саму «Buh»: обе половины прежней полумеры целы.
@@ -516,6 +535,9 @@ mod tests {
         let a = ask_of(&r, &cfg, 0, Duration::from_secs(300));
         assert_eq!(a.right.name, "база", "предмет назван, имени нет: {:?}", a.right);
         assert_eq!(a.right.what, None, "{:?}", a.right);
+        // Подписи компьютером тоже нет: обслуживает машина ОДНУ карточку, и эту она уже не обслуживает — где её база, окно не знает
+        // (сомнение 2 исполнителя задачи 3).
+        assert_eq!(a.right.cap, None, "{:?}", a.right);
         let all = format!("{} {:?} {:?} {}", a.event, a.left, a.right, a.means.join(" "));
         assert!(!all.contains("UNF-edu"), "имя базы, которой карточка больше не обслуживает, на экране не стоит: {all}");
         assert!(a.means.is_empty(), "и прав на неё экран не обещает: {:?}", a.means);

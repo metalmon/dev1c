@@ -236,7 +236,7 @@ pub enum Answer {
 /// Одна заявка словами для списка: к какой карточке стучатся, отпечаток той стороны, как она себя назвала и сколько у человека
 /// осталось на ответ. Ровно то, что названо в спеке шагом четвёртым зачисления, и ничего сверх.
 ///
-/// Готовые слова, а не сырые поля: отпечаток считает `enroll::short_key`, самоназвание — `enroll::who_says`/`maybe_says` (второе —
+/// Готовые слова, а не сырые поля: отпечаток считает `enroll::short_key`, самоназвание — `enroll::who_says_of_a_node`/`maybe_says` (второе —
 /// для тех, кому безымянность нельзя подписать выдумкой), и обе строки едут отсюда такими же, какими их показывает окно в экране
 /// запроса разрешения (`gui::ask::ask_of`). Второго словаря на то же самое в командной строке не заводится (решение 7 задачи 7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,7 +261,7 @@ pub struct RequestView {
 /// Одна зачисленная сторона словами: к какой карточке допущена, отпечаток, как она себя назвала и что ей действующе дано. То же, что
 /// показывает карточка в окне (`gui::panel::PartyRow`), и теми же словами.
 ///
-/// Готовые слова, а не сырые поля, — тот же довод, что у `RequestView`: самоназвание считает `enroll::who_says`, короткий отпечаток
+/// Готовые слова, а не сырые поля, — тот же довод, что у `RequestView`: самоназвание считает `enroll::who_says_of_a_node`, короткий отпечаток
 /// `enroll::short_key`, право записи `peer::access_label` (все три меры, и он же называет, какая сторона ограничила). Второго словаря
 /// на то же самое в командной строке не заводится.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,7 +471,9 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
             // годятся — решение владельца 10.12 (спека, 2.5): про его компьютер нам не известно ничего, он пришёл по адресу. Не
             // прислал имени — говорится то же, что о госте: это агентский клиент (`maybe_says` — там правило целиком).
             let (card, says_name) = match &p.request.about {
-                crate::enroll::About::Card { card_name, says_name, .. } => (Some(card_name.clone()), crate::enroll::who_says(says_name)),
+                crate::enroll::About::Card { card_name, says_name, .. } => {
+                    (Some(card_name.clone()), crate::enroll::who_says_of_a_node(says_name))
+                }
                 crate::enroll::About::LocalAgent { card_name, says_name, .. } => (
                     Some(card_name.clone()),
                     crate::enroll::maybe_says(says_name).unwrap_or_else(|| crate::enroll::AGENT_CLIENT.to_string()),
@@ -575,8 +577,10 @@ fn party_view(cfg: &crate::cfg::Cfg, c: &crate::cfg::Connection, p: &crate::enro
         // Самоназвание в книге вычищено ТИПОМ (`enrolled::Party::says_name` — `wire::SaysName`), и чистить его здесь нечем: прежде
         // тут стояла `SaysName::new` поверх голой строки, и это была единственная чистка на всей дороге — та, что стоит у ПОКАЗА, а
         // не у записи. СЛОВА о самоназвании — «Компьютер без имени» и кавычки вокруг названного — одни на диалог разрешения, список
-        // заявок и этот список (`enroll::who_says`), и второго их вида здесь нет.
-        says_name: crate::enroll::who_says(&p.says_name),
+        // заявок и этот список (`enroll::who_says_of_a_node`), и второго их вида здесь нет. Зовётся тут именно она, а не
+        // `maybe_says`: в книге зачислений сторона лежит УЗЛОМ, то есть на другом компьютере, — слова о безымянном компьютере ей
+        // впору.
+        says_name: crate::enroll::who_says_of_a_node(&p.says_name),
         access: crate::peer::access_label(cfg, c, p.peer_write).to_string(),
     }
 }

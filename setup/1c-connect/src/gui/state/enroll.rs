@@ -314,7 +314,15 @@ impl EnrollmentData {
     /// поднимается), `live` — кто разговаривает за ней прямо сейчас (теми же
     /// ключами, какими это показывает карточка). Зачем это опрашивается и
     /// почему именно отметкой — у `door_shown`.
-    pub fn note_guest_door(&mut self, code: Option<String>, live: Vec<iroh::EndpointId>) -> bool {
+    ///
+    /// **Список приводится к порядку, и это не причёска** (мелочь первого круга
+    /// ревью задачи 6): живых приносит `Channels::live_peers` из `HashMap::keys`,
+    /// а тот порядка не обещает вовсе — те же два гостя могли приехать иначе
+    /// разложенными и считаться переменой, то есть давать кадр на пустом месте.
+    /// Сравнивать порядок тут и не за чем: карточка показывает, КТО на проводе,
+    /// а не в каком они ряду.
+    pub fn note_guest_door(&mut self, code: Option<String>, mut live: Vec<iroh::EndpointId>) -> bool {
+        live.sort_unstable_by_key(|k| *k.as_bytes());
         let now = (code, live);
         let changed = self.door_shown.as_ref() != Some(&now);
         self.door_shown = Some(now);

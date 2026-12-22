@@ -269,18 +269,22 @@ fn a_progress_event_moves_phase_and_seen() {
 /// и это законно ровно потому, что кадр приходит другим путём: пока операция
 /// идёт, его просит такт (спека, «Троттлинг»).
 ///
-/// **Путь этот задачей 6 стал короче, и проба переписана под него, а не
-/// снята.** Прежде `handle` взводил `ui.dirty`, а такт читал отметку и
-/// перерисовывал ВСЁ окно; отметки больше нет — такт зовёт кадр у сущности
-/// связи по её собственному ответу (`LinkData::clock_runs`). Утверждение
-/// осталось тем же: после события такту ЕСТЬ чем позвать кадр, и держится оно
-/// по-прежнему на одной строке проводки — только теперь это `conn_update` в
-/// `handle`, кладущий фазу в живую карточку хода, а не присваивание в глобал.
+/// Здесь — ПЕРВАЯ половина шва: событие кладёт фазу в ЖИВУЮ карточку хода и
+/// кадра при этом не просит. Вторая половина — что такт этот кадр правда зовёт
+/// — живёт отдельной пробой ниже
+/// (`the_tick_asks_a_frame_while_the_progress_card_is_alive`), и зовёт она
+/// настоящий `tick`.
 ///
-/// Поэтому проба идёт СКВОЗЬ событие (`handle`), а не мимо: предмет здесь —
-/// проводка, а не арифметика (её проверяет соседка выше, по `on_progress`).
+/// **Почему половины разведены** (Important 1 первого круга ревью задачи 6).
+/// Прежняя редакция держала обе в одном утверждении — `assert!(clock_runs())`
+/// после события, — и это была тавтология: карточку хода ставит сама проба,
+/// `handle` её не гасит, и утверждение было истинно независимо от того, что
+/// делает такт. Сними тогда строку `conn_change(cx, |d| d.clock_runs())` из
+/// `tick` — секунды на экране замрут, а прогон останется зелёным. Теперь
+/// падает: положенная сюда фаза проверяется на самой карточке, а зов кадра —
+/// там, где он стоит.
 #[test]
-fn a_progress_event_leaves_the_tick_something_to_draw() {
+fn a_progress_event_puts_the_phase_into_the_live_card_and_asks_no_frame() {
     let now = Instant::now() + Duration::from_secs(3600);
     in_app_with(
         |_| {},
@@ -289,10 +293,69 @@ fn a_progress_event_leaves_the_tick_something_to_draw() {
                 d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Decompile, seen: now, stale_noted: false })
             });
             super::super::handle(Ev::Progress(Progress { phase: Phase::Push, done: None, total: None, note: "x".into() }), cx);
-            assert_eq!(conn(cx).progress.as_ref().unwrap().phase, Phase::Push, "фаза не доехала до карточки хода");
-            assert!(conn(cx).clock_runs(), "такту нечем позвать кадр: карточка хода `notify` не зовёт, и показать фазу будет нечем");
+            // Фаза легла в ту самую карточку, чьи секунды двигает такт: пусти её
+            // мимо (в снятый `ui.dirty`, в своё поле, в никуда) — и показывать
+            // такту станет нечего.
+            let r = conn(cx).progress.as_ref().map(|r| (r.phase, r.started));
+            assert_eq!(
+                r,
+                Some((Phase::Push, now)),
+                "фаза обязана лечь в ТУ ЖЕ живую карточку хода: часы её не перезаводятся, и показывать такту нечего, если фаза ушла мимо"
+            );
         },
     );
+}
+
+/// **Вторая половина шва: кадр карточке хода правда зовёт такт.**
+///
+/// Сторожится ЗОВОМ, а не значением (Important 1 первого круга ревью задачи 6):
+/// проба слушает сущность связи (`cx.observe`) и гоняет настоящий `tick`. Сними
+/// из него строку `conn_change(cx, |d| d.clock_runs())` — и первое утверждение
+/// падает; это единственная проба в доме, которая вообще зовёт `tick`.
+///
+/// Обе стороны ответа под пробой, и вторая не для красоты: верни такту
+/// безусловный кадр — «перерисовать на всякий случай», каким был снятый
+/// `tick_redraw`, — и падёт второе. Ровно от этого фаза и уходила.
+// Имя `gpui` здесь неоднозначно: `use super::*` затаскивает его из глоба
+// `gpui_kit::*` (та же причина, по которой выше явно импортирован `test`).
+// Явный корень возвращает крейт.
+#[::gpui::test]
+async fn the_tick_asks_a_frame_while_the_progress_card_is_alive(cx: &mut ::gpui::TestAppContext) {
+    let woken = std::rc::Rc::new(std::cell::Cell::new(false));
+    // Приложение заводится той же дорогой и в том же порядке, что в `launch`:
+    // `in_app_with` сюда не годится — она держит весь прогон внутри ОДНОГО
+    // обновления, а кадры разносятся на его конце, и «позвал» от «не позвал»
+    // внутри неё не отличить.
+    cx.update(|cx| {
+        crate::gui::state::Journal::install(cx, false);
+        let ui = Ui::for_test();
+        let link = crate::gui::state::LinkData::new(crate::gate::gate_now(&ui.kit, &ui.cfg));
+        cx.set_global(ui);
+        crate::gui::state::Link::install(cx, link);
+        crate::gui::state::Facts::install(cx);
+        crate::gui::state::Enrollment::install(cx, crate::gui::state::EnrollmentData::default());
+        crate::gui::state::View::install(cx);
+        let entity = cx.global::<crate::gui::state::Link>().0.clone();
+        let flag = woken.clone();
+        cx.observe(&entity, move |_, _| flag.set(true)).detach();
+    });
+
+    // Операции нет — часам на экране неоткуда взяться, и кадра такт не просит.
+    // Это и есть снятая перерисовка по сроку: окно в покое больше не рисуется.
+    cx.update(super::super::tick);
+    assert!(!woken.get(), "в покое такт кадра не просит — перерисовки «на всякий случай» у него больше нет");
+
+    // Карточка хода жива. Ставим её МИМО кадра (`conn_of` зовёт запись без
+    // `notify`): иначе сработал бы собственный кадр пробы, а не такт.
+    let now = Instant::now();
+    cx.update(|cx| {
+        conn_of(cx, |d| {
+            d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Decompile, seen: now, stale_noted: false })
+        });
+    });
+    woken.set(false);
+    cx.update(super::super::tick);
+    assert!(woken.get(), "идёт операция — секунды её карточки двигает такт, и кадр обязан позвать он");
 }
 
 #[test]

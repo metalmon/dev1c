@@ -374,7 +374,7 @@ pub fn show_window(cx: &mut App) {
             #[cfg(windows)]
             let _ = handle.update(cx, |_, window, cx| {
                 if let Err(e) = round_corners(window) {
-                    crate::journal::write(&cx.global::<Ui>().kit, Kind::Say, &format!("DWM не скруглил углы флайаута: {e}"));
+                    crate::journal::write(&cx.global::<Ui>().kit, Kind::Warn, &format!("DWM не скруглил углы флайаута: {e}"));
                 }
             });
             let ui = cx.global_mut::<Ui>();

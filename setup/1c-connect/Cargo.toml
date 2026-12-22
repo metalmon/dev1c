@@ -202,7 +202,11 @@ raw-window-handle = { version = "0.6", optional = true }
 # окна» (ложь — единственный зовущий за фичей `gui`), 22.11 — «здесь вообще
 # нет фич за `gui`» (ложь — см. raw-window-handle, строка 130, тот же раздел).
 # Флаг WSF_VISIBLE лежит в уже взятой Win32_UI_WindowsAndMessaging.
-windows-sys ={ version = "0.60", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Pipes", "Win32_System_RemoteDesktop"] }
+# Win32_Graphics_Dwm — ради DwmSetWindowAttribute/DWMWA_WINDOW_CORNER_PREFERENCE
+# (gui::corners::round_corners): угол флайаута режет сама система, без
+# прозрачности окна и без тени, которую та прозрачность приносила (задача 1
+# спеки «Окно уезжает в сущности», 22.12.2026).
+windows-sys ={ version = "0.60", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_Graphics_Dwm"] }
 
 [target.'cfg(windows)'.dependencies.reqwest]
 version = "0.12"

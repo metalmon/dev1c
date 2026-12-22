@@ -25,6 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::SUBJECT;
 
 pub mod ask;
+/// Скругление углов флайаута средствами DWM — Windows-только, зовётся из `window::show_window`.
+#[cfg(windows)]
+pub mod corners;
 pub mod gate;
 pub mod panel;
 /// Конструктор окна: примитивы, из которых собираются экраны. Окно ничего не рисует само.

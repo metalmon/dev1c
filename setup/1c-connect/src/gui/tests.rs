@@ -130,6 +130,68 @@ fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
     );
 }
 
+/// **Правка `toml` руками доезжает до ОТКРЫТОГО окна — и только когда она
+/// правда была.**
+///
+/// `window::show_window` зовёт `reread_and_recheck` на каждый показ, включая
+/// ветвь уже открытого окна (там дальше только `activate_window`), а
+/// `adopt_cfg` кладёт прочитанное в `ui.cfg`. Поле это живёт в глобале, и
+/// кадра у него своего нет (`Ui::cfg`): пока его не позвать руками, человек,
+/// поправивший файл при открытом окне и щёлкнувший «Открыть» в значке, видит
+/// прежние поля и прежнее имя карточки. Прежде зазор затыкал снятый
+/// `tick_redraw`.
+///
+/// **Обе стороны ответа под пробой, и вторая не для красоты.** Безусловный
+/// кадр здесь был бы той же кувалдой в миниатюре: окно перерисовывалось бы на
+/// каждый щелчок по значку, ничего не переменив. Закон ветки — кадр ПО ОТВЕТУ
+/// «переменилось ли».
+///
+/// Панель открывается настоящая (`cx.add_window`), и слушаем именно её
+/// сущность: журнал и зачисление `adopt_cfg` извещает своими дорогами, и
+/// кадр от них был бы не тем, что проверяется.
+// Имя `gpui` здесь неоднозначно: `use super::*` тащит его из глоба
+// `gpui_kit::*`. Явный корень возвращает крейт — тот же приём, что у пробы
+// такта в `gui/log/tests.rs`.
+#[::gpui::test]
+async fn a_settings_edit_on_disk_reaches_the_open_window_only_when_it_changed(cx: &mut ::gpui::TestAppContext) {
+    let woken = std::rc::Rc::new(std::cell::Cell::new(false));
+    // Порядок установки — тот же, что в `launch` и в `in_app_with`; сама
+    // `in_app_with` сюда не годится: она держит прогон внутри ОДНОГО
+    // обновления, а кадры разносятся на его конце (довод целиком — у пробы
+    // такта в `gui/log/tests.rs`).
+    cx.update(|cx| {
+        state::Journal::install(cx, false);
+        let ui = Ui::for_test();
+        let link = state::LinkData::new(gate_now(&ui.kit, &ui.cfg));
+        cx.set_global(ui);
+        state::Link::install(cx, link);
+        state::Facts::install(cx);
+        state::Enrollment::install(cx, state::EnrollmentData::default());
+        state::View::install(cx);
+        gpui_kit::init(cx);
+    });
+    let handle = cx.add_window(|window, cx| panel::Panel::new(window, cx));
+    cx.update(|cx| {
+        let entity = handle.root(cx).expect("панель открытого окна");
+        ui_of(cx).panel = Some(entity.clone());
+        let flag = woken.clone();
+        cx.observe(&entity, move |_, _| flag.set(true)).detach();
+    });
+
+    // Щёлкнули по значку, а файл не трогали: перечитанное совпало с тем, что
+    // уже лежит в окне, — на экране не меняется ничего, и кадра быть не должно.
+    let same = cx.update(|cx| cx.global::<Ui>().cfg.clone());
+    cx.update(|cx| adopt_cfg(cx, same));
+    assert!(!woken.get(), "настройки не переменились — кадр был бы перерисовкой ни на что");
+
+    // А теперь файл правда поправили руками при открытом окне.
+    let mut edited = cx.update(|cx| cx.global::<Ui>().cfg.clone());
+    edited.current_mut().base_path = "E:\\bases\\another".into();
+    woken.set(false);
+    cx.update(|cx| adopt_cfg(cx, edited));
+    assert!(woken.get(), "правка с диска обязана доехать до открытого окна кадром: своей сущности у настроек нет");
+}
+
 // Тест «итог прошлой операции не держит подвал вечно»
 // (`an_operation_result_outlives_the_next_set_but_not_for_long`) убран
 // вместе с самими `status`/`status_tip`/`status_at` и `STATUS_LINGER`

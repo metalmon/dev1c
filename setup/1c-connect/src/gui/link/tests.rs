@@ -46,37 +46,37 @@ fn the_switch_going_off_drops_the_set() {
         },
         |cx| {
             assert!(serving(cx.global::<Ui>(), conn(cx)));
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, bad());
-            let ui = cx.global::<Ui>();
-            assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
-            assert_eq!(problem_count(&ui.facts), 1);
+            let f = readiness(cx);
+            assert_eq!(f.facts.len(), 1, "набор не применился — тест проверяет не то");
+            assert_eq!(problem_count(&f.facts), 1);
             sync_tray(cx, Instant::now());
-            let ui = cx.global::<Ui>();
-            assert_eq!(problem_count(&ui.facts), 1, "набор уронили при живом обслуживании");
-            assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
+            let f = readiness(cx);
+            assert_eq!(problem_count(&f.facts), 1, "набор уронили при живом обслуживании");
+            assert!(matches!(f.verdict, Verdict::NotReady(_)), "{:?}", f.verdict);
 
             // Путь первый: щелчок по переключателю.
             assert!(!flip_enabled_only(cx), "щелчок выключил");
             conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
             sync_tray(cx, Instant::now());
-            let ui = cx.global::<Ui>();
-            assert!(!serving(ui, conn(cx)));
-            assert!(ui.facts.is_empty(), "бейдж и вкладка показывают набор выключенного обслуживания");
-            assert_eq!(problem_count(&ui.facts), 0);
-            assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
-            assert!(ui.facts_at.is_none(), "«проверено в 15:54» при пустом наборе");
+            assert!(!serving(cx.global::<Ui>(), conn(cx)));
+            let f = readiness(cx);
+            assert!(f.facts.is_empty(), "бейдж и вкладка показывают набор выключенного обслуживания");
+            assert_eq!(problem_count(&f.facts), 0);
+            assert_eq!(f.verdict, Verdict::Off, "{:?}", f.verdict);
+            assert!(f.facts_at.is_none(), "«проверено в 15:54» при пустом наборе");
 
             // Путь второй: замок защёлкнулся и погасил обслуживание сам.
-            ui.enabled.store(true, Ordering::Relaxed);
-            let gen = cx.global::<Ui>().facts_gen;
+            cx.global::<Ui>().enabled.store(true, Ordering::Relaxed);
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, bad());
-            assert_eq!(cx.global::<Ui>().facts.len(), 1, "набор не вернулся — второй путь проверять нечем");
+            assert_eq!(readiness(cx).facts.len(), 1, "набор не вернулся — второй путь проверять нечем");
             douse_serving(cx);
-            let ui = cx.global::<Ui>();
-            assert!(!serving(ui, conn(cx)));
-            assert!(ui.facts.is_empty(), "замок погасил обслуживание, а набор остался на экране");
-            assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
+            assert!(!serving(cx.global::<Ui>(), conn(cx)));
+            let f = readiness(cx);
+            assert!(f.facts.is_empty(), "замок погасил обслуживание, а набор остался на экране");
+            assert_eq!(f.verdict, Verdict::Off, "{:?}", f.verdict);
         },
     );
 }
@@ -85,7 +85,7 @@ fn the_switch_going_off_drops_the_set() {
 /// дела, вторая половина — чтобы вкладке «Инструменты» было что показать
 /// ВМЕСТО него. Самый частый путь ровно этот: запуск при включённых MCP —
 /// полный набор ушёл в ветку обслуживания, кит-проход (`spawn_kit_pass`) не
-/// звался ни разу, `ui.kit_facts` пуст; человек щёлкает переключателем при
+/// звался ни разу, `FactsData::kit_facts` пуст; человек щёлкает переключателем при
 /// открытом окне, набор роняется — и вкладка пустеет до следующего
 /// дискретного события. Проверяем сквозь настоящий шов: переход, ответ
 /// потока из канала, `panel::tab_facts`.
@@ -104,18 +104,17 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
         },
         |cx| {
             assert!(serving(cx.global::<Ui>(), conn(cx)));
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
-            let ui = cx.global::<Ui>();
-            assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
-            assert!(ui.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
+            let f = readiness(cx);
+            assert_eq!(f.facts.len(), 1, "набор не применился — тест проверяет не то");
+            assert!(f.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
 
-            ui.enabled.store(false, Ordering::Relaxed);
+            cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
             conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
             sync_tray(cx, Instant::now());
-            let ui = cx.global::<Ui>();
-            assert!(!serving(ui, conn(cx)));
-            assert!(ui.facts.is_empty(), "набор выключенного обслуживания остался на экране");
+            assert!(!serving(cx.global::<Ui>(), conn(cx)));
+            assert!(readiness(cx).facts.is_empty(), "набор выключенного обслуживания остался на экране");
 
             // Ответ кит-прохода — ровно то, что делает с ним `Ev::Kit`. Ждём со
             // сроком, а не `block_on(rx.next())`: отправитель жив в `ui.tx`, и
@@ -133,10 +132,10 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
                 }
             };
             assert!(!facts.is_empty(), "кит-проход ответил пустым набором");
-            let ui = cx.global_mut::<Ui>();
-            ui.kit_facts = facts;
+            readiness_of(cx, |f| f.kit_facts = facts);
+            let f = readiness(cx);
             assert!(
-                !crate::gui::panel::tab_facts(&ui.facts, &ui.kit_facts).is_empty(),
+                !crate::gui::panel::tab_facts(&f.facts, &f.kit_facts).is_empty(),
                 "вкладка «Инструменты» пуста в момент выключения MCP"
             );
         },
@@ -154,28 +153,27 @@ fn the_hour_belongs_to_a_full_set() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
-            assert!(cx.global::<Ui>().facts_at.is_some(), "набор полный, а часа нет");
+            assert!(readiness(cx).facts_at.is_some(), "набор полный, а часа нет");
 
             // Пустой набор при живом обслуживании — часа ему не положено
-            // (`apply_facts`): час ставится только вместе с настоящим набором.
+            // (`FactsData::show`): час ставится только вместе с настоящим набором.
             assert!(serving(cx.global::<Ui>(), conn(cx)), "иначе час уронило бы выключение, а не эта ветка");
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, Vec::new());
-            assert!(cx.global::<Ui>().facts_at.is_none(), "час остался от набора, которого нет");
+            assert!(readiness(cx).facts_at.is_none(), "час остался от набора, которого нет");
 
             // И выключение (`sync_tray`) уносит час вместе с набором.
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
-            let ui = cx.global_mut::<Ui>();
-            assert!(ui.facts_at.is_some());
-            ui.enabled.store(false, Ordering::Relaxed);
+            assert!(readiness(cx).facts_at.is_some());
+            cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
             conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
             sync_tray(cx, Instant::now());
-            let ui = cx.global::<Ui>();
-            assert!(ui.facts.is_empty());
-            assert!(ui.facts_at.is_none(), "«проверено в 15:54» при выключенном обслуживании");
+            let f = readiness(cx);
+            assert!(f.facts.is_empty());
+            assert!(f.facts_at.is_none(), "«проверено в 15:54» при выключенном обслуживании");
         },
     );
 }

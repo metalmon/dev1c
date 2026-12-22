@@ -34,7 +34,9 @@ pub mod panel;
 pub mod parts;
 /// Состояние окна в сущностях GPUI — там же сторож состава глобала.
 pub mod state;
-pub use state::{conn, conn_change, conn_update, Journal, JournalData, Link, LinkData};
+pub use state::{
+    conn, conn_change, conn_update, readiness, readiness_change, readiness_update, Facts, FactsData, Journal, JournalData, Link, LinkData,
+};
 pub mod theme;
 pub mod tray;
 pub mod window;
@@ -180,92 +182,25 @@ pub struct Ui {
     /// вызовов приходит в канал, а обслуживает его сеанс — вот одна явная ручка между ними. Пусто — доступ к 1С выключен, и вызов
     /// получает отказ словами.
     pub serving: session::Serving,
-    /// Набор фактов последнего расчёта (`verify::gather`/`verify::cheap`) —
-    /// ОДИН набор, из которого выведен и вердикт (`verdict_of`), и всё, что
-    /// показывают поверхности (карточка, вкладка «Инструменты», журнал, значок).
-    /// Пуст, пока ничего не посчитано, либо когда обслуживание выключено
-    /// (`apply_facts`).
-    pub facts: Vec<Check>,
-    /// Состояние комплекта — два факта (`verify::kit_facts`), которые от
-    /// настроек не зависят вовсе: доехал ли `mcp-1c` и полон ли комплект.
-    /// Живёт отдельно от `facts` нарочно: вкладка «Инструменты» показывает
-    /// их и при выключенных MCP (спека 31.10, повод 1), а вердикт, значок,
-    /// бейдж «Проблем: N» и час «проверено в 15:54» остаются при своём —
-    /// они про полный набор, и подмешивать в них два факта о комплекте
-    /// значило бы сказать «проверено» там, где проверяли одну десятую.
-    /// Показываются, только когда полного набора нет (`panel`): в нём те же
-    /// два факта уже есть, и два списка дали бы их дважды.
-    pub kit_facts: Vec<Check>,
-    /// Вердикт — чистая функция от `facts` и того, обслуживаем ли мы вызовы
-    /// (`verdict_of`). Хранится здесь, а не пересчитывается на каждый показ,
-    /// только чтобы не гонять `verdict_of` по кругу — источник правды всё
-    /// равно один: `facts`.
-    pub verdict: Verdict,
-    /// На какой час верен набор (`journal::clock`, «15:54»); `None` — набора нет
-    /// (`facts` пуст). Пересчитывается по событиям и по такту, а не
-    /// непрерывно (спека, «Чем за это платим»), значит бывает устаревшим —
-    /// и человек должен видеть, на какой момент он верен. Пишется там же,
-    /// где набор становится известен: `apply_facts`.
-    pub facts_at: Option<String>,
-    /// Поколение набора: растёт на каждый начатый расчёт и на каждый итог
-    /// «Проверить». Ответ чужого поколения отбрасывается — так же, как
-    /// хвостовое событие прежнего сеанса (`session_gen`): набор считается
-    /// десяток секунд, и окно для гонки широкое.
-    pub facts_gen: u64,
-    /// Расчёт набора идёт прямо сейчас — второй поток не заводится ни по
-    /// такту, ни по кнопке «Проверить» (задача 6: «один расчёт в полёте, не
-    /// два») — обе защёлка общая.
-    pub facts_pending: bool,
-    /// Когда начался идущий расчёт. Нужен сторожу `readiness_lost`: поток
-    /// может не ответить никогда (бюджет проверяется **до** факта, а не
-    /// прерывает его, и `holder::of_port` поднимает `ss`/`netstat` вовсе без
-    /// срока), а залипшая защёлка `facts_pending` означала бы набор, который
-    /// больше не посчитается ни разу, и точку, которая никогда не станет
-    /// зелёной (находка S10).
-    pub facts_since: Option<Instant>,
-    /// Пока поток считал, почва сдвинулась ещё раз: пересчитать один раз по
-    /// его возвращении. Иначе цепочка «Сохранить → публикация → операция»
-    /// поднимала бы три пробы подряд.
-    pub facts_again: bool,
-    /// Кнопка «Проверить» попросила громкий (с отчётом и строками в журнал)
-    /// показ — если защёлка (`facts_pending`) была занята чужим расчётом
-    /// (тактом или прежней кнопкой), сама кнопка второй поток не заводит
-    /// (задача 6, «Добавлено управляющим»): она либо начинает его сама
-    /// (защёлка была свободна), либо просит громкий показ у того расчёта,
-    /// что уже идёт (`facts_again` вместе с этим флагом). Снимается тем
-    /// проходом, чей результат наконец применится (`Ev::Ready`), не раньше.
-    pub check_requested: bool,
-    /// Дешёвый набор прошлого такта (`verify::cheap`) — с ним сравнивает
-    /// следующий такт (`needs_full_pass`), не изменился ли исход дешёвого
-    /// факта (скажем, открыли/закрыли базу между тактами).
-    ///
-    /// Пишется только вместе с расчётом, который его прочёл (`on_cheap`,
-    /// Minor 11 ревью задач 5+6): запомнить изменение, по которому расчёт
-    /// только помечен повтором, значит потерять его между тактом и
-    /// применённым набором.
-    pub prev_cheap: Vec<Check>,
-    /// Число открытых сеансов 1С с последнего опроса; `None` — не спрашивали
-    /// ни разу. Это то единственное, ради чего нужен секундный такт (спека,
-    /// цель 6: «человек закрыл Предприятие — через секунду-две позеленело»):
-    /// его смена и есть повод пойти за дорогими фактами.
-    pub sessions: Option<usize>,
-    /// Дешёвый такт считается прямо сейчас в своём потоке — второго не
-    /// заводим. На потоке окна такт не считает ничего (Important 4 ревью
-    /// задач 5+6): `verify::cheap` стоит 230–330 мс, а
-    /// `bridge::configurator_count` на Windows стоил до половины секунды, и
-    /// всё это шло на потоке окна ровно когда человек на него смотрит.
-    pub cheap_pending: bool,
-    /// Когда последний раз считался ВЕСЬ дешёвый набор (`verify::cheap`).
-    /// `None` — ни разу: первый же такт обязан посчитать его целиком.
-    pub cheap_at: Option<Instant>,
+    // Готовность (оба набора фактов, вердикт, час набора, поколение расчёта,
+    // обе защёлки с их отметками времени, обе просьбы о повторе и громком
+    // показе, память дешёвого такта и число открытых сеансов) здесь больше не
+    // живёт: четырнадцать полей уехали в сущность GPUI (`state::FactsData`) за
+    // своим глобалом `state::Facts`. Довод — тот же, что у журнала и связи
+    // выше и целиком в `state/mod.rs`: глобал окно о своей перемене известить
+    // не может (`App::global` в `accessed_entities` не пишет), сущность может,
+    // и карточка готовности, бейдж «Проблем: N» и вкладка «Инструменты»
+    // перерисовываются теперь своим `cx.notify()`, а не перерисовкой всего
+    // окна. Читают их через `readiness(cx)`, пишут через
+    // `readiness_change`/`readiness_update`. Сторож состава (`state/tests.rs`)
+    // следит, чтобы ни одно из этих полей сюда не вернулось: две копии одного
+    // состояния расходятся молча — а снимок набора рядом с живым набором и был
+    // тем самым расхождением, ради которого весь переезд затевался (зелёная
+    // карточка при «Проблем: 2» рядом).
     /// Когда такт последний раз перерисовывал окно в покое. Шаг такта при
     /// открытом окне — секунда, а перерисовка от этого учащаться не должна:
     /// в покое её ждёт только счётчик минут в карточке связи (`tick_redraw`).
     pub redraw_at: Option<Instant>,
-    /// Когда закончился последний полный (с дорогими фактами) расчёт.
-    /// `None` — ни разу: такт обязан пойти за дорогими фактами на первом же
-    /// такте, а не считать себя «только что посчитавшим».
-    pub facts_full_at: Option<Instant>,
     pub tab: Tab,
     /// Каталог проекта, перечитанный в своём потоке (`refresh_project`);
     /// `None` — ещё не спрашивали.
@@ -670,7 +605,7 @@ pub enum Ev {
     /// при ВЫКЛЮЧЕННЫХ MCP (`spawn_kit_pass`): вкладка «Инструменты» говорит
     /// о комплекте всегда, а не только при обслуживании. Поколения этому
     /// событию не нужно: набор оно не трогает и вердикта не красит — кладётся
-    /// в отдельное поле `Ui::kit_facts`, а запоздавший ответ отличается от
+    /// в отдельное поле `state::FactsData::kit_facts`, а запоздавший ответ отличается от
     /// свежего разве что версией инструментов, прочитанной секундой раньше.
     Kit(Vec<Check>),
 }
@@ -949,14 +884,19 @@ fn quiet_ctx_with(ui: &Ui, cfg: Cfg) -> Ctx {
 /// гостевом, ни о партнёрском, одинаково. Второй меры под гостя здесь не
 /// заводим: `knocking_now` читает то же состояние контракта, что уже
 /// поднимает строку списка (`link::waits_for_answer`).
-fn tray_state_now(ui: &Ui, d: &LinkData, now: Instant) -> TrayState {
+/// Вердикт приходит ПАРАМЕТРОМ, а не читается из приложения: функция
+/// читающая, и закон этой фазы — «читающая берёт состояние параметрами,
+/// пишущая берёт `cx`». Ради него весь переезд и затеян: так пробы значка
+/// (их семь в `tray.rs` и одна в `facts/tests.rs`) остаются без приложения
+/// GPUI вовсе.
+fn tray_state_now(ui: &Ui, d: &LinkData, verdict: &Verdict, now: Instant) -> TrayState {
     if d.busy.is_some() {
         return TrayState::Busy;
     }
     if tray::knocking_now(ui, d) {
         return TrayState::Warn;
     }
-    tray::tray_state_of(panel::card(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now).dot)
+    tray::tray_state_of(panel::card(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, verdict, d.gate.as_deref(), now).dot)
 }
 
 /// Синхронизировать трей с `Ui`: состояние (по точке карточки) и подсказка
@@ -986,15 +926,14 @@ fn sync_tray(cx: &mut App, now: Instant) {
     // требует, и забыть один из них нельзя.
     let on = serving(cx.global::<Ui>(), conn(cx));
     if !on {
-        let ui = cx.global_mut::<Ui>();
-        ui.facts = Vec::new();
-        // Час без набора ни к чему: он — момент, когда набор стал полным.
-        ui.facts_at = None;
+        // Набор и его час роняет сама сущность (`FactsData::drop_set`), и кадр
+        // просит по ОТВЕТУ: ронять было нечего — экран не переменился.
+        readiness_change(cx, |f| f.drop_set());
         // ...и тут же заводим кит-проход, иначе вкладка «Инструменты»
         // пустеет ровно в момент щелчка переключателем (круг исправления
         // 31.10, пункт 2). Самый частый путь именно такой: запуск при
         // включённых MCP → полный набор ушёл в ветку обслуживания, кит-проход
-        // не звался ни разу, `ui.kit_facts` пуст → человек выключает MCP при
+        // не звался ни разу, набор комплекта в сущности пуст → человек выключает MCP при
         // открытом окне, набор роняется строкой выше, и показывать становится
         // нечего до следующего дискретного события. Комплект от настроек не
         // зависит вовсе (спека 31.10, повод 1) — сказать о нём можно всегда.
@@ -1004,7 +943,7 @@ fn sync_tray(cx: &mut App, now: Instant) {
         // своей ветки на каждый путь выключения не нужно. Такт здесь ничего
         // не плодит — `tick_facts` при `!serving` выходит раньше (как и
         // `on_cheap`), так что это дискретные переходы, а не поток в секунду.
-        spawn_kit_pass(ui);
+        spawn_kit_pass(cx.global::<Ui>());
     }
     // Вердикт считается ЗДЕСЬ, на каждом переходе, а не только при
     // выключении. Прежде включение его не трогало: он оставался `Off` с
@@ -1018,15 +957,22 @@ fn sync_tray(cx: &mut App, now: Instant) {
     //
     // ПЕРЕД видом значка, а не после: вид читает вердикт и точкой карточки, и
     // подсказкой, и прочитать он обязан сегодняшний.
-    let ui = cx.global_mut::<Ui>();
-    ui.verdict = crate::gui::facts::verdict_of(on, &ui.facts);
+    //
+    // Кадр — по ОТВЕТУ записи: вердикт пересчитывается на каждом переходе, а
+    // переходов этих десятки, и тот же самый вердикт, положенный на место
+    // самого себя, экрана не меняет ничем.
+    readiness_change(cx, |f| {
+        let v = verdict_of(on, &f.facts);
+        f.set_verdict(v)
+    });
     // Вид собирается до единственной мутации ниже: `tray_state_now` и
-    // `knocking_now` просят `&App` целиком (связь — из сущности, вердикт и
+    // `knocking_now` просят `&App` целиком (связь и готовность — из сущностей,
     // настройки — из глобала), и держать разом с ними `&mut Ui` нельзя.
     let d = conn(cx);
+    let verdict = readiness(cx).verdict.clone();
     let ui = cx.global::<Ui>();
     let knocking = tray::knocking_now(ui, d);
-    let state = tray_state_now(ui, d, now);
+    let state = tray_state_now(ui, d, &verdict, now);
     let view = TrayView {
         state,
         on: d.link.is_on(),
@@ -1038,7 +984,7 @@ fn sync_tray(cx: &mut App, now: Instant) {
         tooltip: if knocking {
             tray::knock_tooltip()
         } else {
-            tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now)
+            tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &verdict, d.gate.as_deref(), now)
         },
     };
     // Заодно и мост: причина отказа агенту меняется ровно тогда же, когда
@@ -1839,9 +1785,7 @@ pub fn run_check(cx: &mut App) {
     mark_journal_read(cx);
     // Остаётся ради `ui.tab`, как в `run_op`: «Проверяю…» о себе сказало само.
     cx.refresh_windows();
-    let publishing = conn(cx).publishing;
-    let ui = cx.global_mut::<Ui>();
-    if let Some(gen) = request_check(ui, publishing, Instant::now()) {
+    if let Some(gen) = request_check(cx, Instant::now()) {
         spawn_full_pass(cx.global::<Ui>(), conn(cx), gen, true);
     }
 }
@@ -2046,8 +1990,9 @@ fn tick(cx: &mut App) {
         let due = cx.global::<Ui>().tooltip_at.map(|at| now.saturating_duration_since(at) >= TOOLTIP_EVERY).unwrap_or(true);
         if due {
             let d = conn(cx);
+            let verdict = readiness(cx).verdict.clone();
             let ui = cx.global::<Ui>();
-            let text = tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now);
+            let text = tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &verdict, d.gate.as_deref(), now);
             let ui = cx.global_mut::<Ui>();
             ui.tooltip_at = Some(now);
             if let Some(tray) = &ui.tray {
@@ -2312,35 +2257,44 @@ fn handle(ev: Ev, cx: &mut App) {
                 // Громкий показ — то, что раньше делал только `Ev::Checks`:
                 // отчёт на диске уже лежит (его написал `spawn_full_pass`),
                 // здесь — журнал и перечитывание проекта.
-                let ui = cx.global::<Ui>();
+                let f = readiness(cx);
                 // Итог спрашиваем у `loud_status`: набор мог быть уронен
                 // выключением, пока расчёт шёл, и тогда «Проверка пройдена»
                 // была бы прямой ложью (Important 3 финального ревью).
-                let status = loud_status(&ui.facts);
-                if ui.facts.is_empty() {
+                let status = loud_status(&f.facts);
+                // Строки складываются ДО первого `note_line`: тот просит `&mut
+                // App`, а набор читается у сущности тем же `&App`, и рядом им
+                // не стоять.
+                let lines = (!f.facts.is_empty()).then(|| check_lines(&f.facts));
+                match lines {
                     // Показывать нечего, и отчёт называть незачем. Кнопку всё
                     // равно отпускаем — иначе «Проверяю…» навсегда.
-                    note_line(cx, status);
-                } else {
-                    let lines = check_lines(&ui.facts);
-                    // Пункта меню «Открыть отчёт» больше нет (заказчик
-                    // 2026-10-20: два пункта делали одно и то же) — файл
-                    // называет строка журнала, и теперь только она: подвал
-                    // не говорит ни итога, ни подсказки к нему (Important 3
-                    // ревью всей ветки).
-                    let report = ui.kit.state_path("last-check.txt").display().to_string();
-                    for line in lines {
-                        note_line(cx, line);
+                    None => note_line(cx, status),
+                    Some(lines) => {
+                        // Пункта меню «Открыть отчёт» больше нет (заказчик
+                        // 2026-10-20: два пункта делали одно и то же) — файл
+                        // называет строка журнала, и теперь только она: подвал
+                        // не говорит ни итога, ни подсказки к нему (Important 3
+                        // ревью всей ветки).
+                        let report = cx.global::<Ui>().kit.state_path("last-check.txt").display().to_string();
+                        for line in lines {
+                            note_line(cx, line);
+                        }
+                        note_line(cx, status);
+                        note_line(cx, report_line(&report));
                     }
-                    note_line(cx, status);
-                    note_line(cx, report_line(&report));
                 }
                 // «Проверяю…» гаснет — перемена на экране, кадр законен.
                 conn_update(cx, |d, cx| {
                     d.busy = None;
                     cx.notify();
                 });
-                cx.global_mut::<Ui>().check_requested = false;
+                // Отметка нажатия снята — кадра на это НЕ зовём: её читают
+                // `start_full_pass` (громкость потока) и `apply_facts` (гасить
+                // ли «Проверяю…»), и ни одного читателя в отрисовке у неё нет.
+                // На экран её снятие приезжает не собой, а строкой ниже —
+                // `LinkData::busy`, у которого свой кадр.
+                readiness_update(cx, |f, _| f.check_requested = false);
                 // Трей (S1): проверка — другое место, где `busy` возвращается
                 // в `None`, и значок/подсказку надо подвинуть, как у
                 // `Ev::Done` — иначе жёлтый («занят») может застрять до
@@ -2353,7 +2307,12 @@ fn handle(ev: Ev, cx: &mut App) {
                 // набор, что и проверка, и расходиться им теперь нечем.
                 refresh_project(cx);
             }
-            cx.refresh_windows();
+            // `refresh_windows` здесь больше нет: всё, что этот ответ меняет на
+            // экране, живёт теперь в сущностях и само просит свой кадр — набор,
+            // вердикт и час набора (`apply_facts` → `readiness`), «Проверяю…»
+            // (`conn_update` выше) и строки журнала (`note_line`). Прежняя
+            // перерисовка всего окна была не ради чего-то из этого, а потому
+            // что глобал известить о себе не умел вовсе.
             if again {
                 // Через `start_full_pass`, а не своей парой
                 // `start_facts`+`spawn_full_pass` (Important 3 финального
@@ -2369,8 +2328,11 @@ fn handle(ev: Ev, cx: &mut App) {
             }
         }
         Ev::Kit(facts) => {
-            cx.global_mut::<Ui>().kit_facts = facts;
-            cx.refresh_windows();
+            // Кадр — по ответу записи: вкладка «Инструменты» читает эти два
+            // факта (`tab_facts`), и когда поток привёз ровно то, что уже
+            // показано, перерисовывать нечего. Кит-проход заводится на каждом
+            // выключении (`sync_tray`), то есть повторов у него хватает.
+            readiness_change(cx, |f| f.set_kit_facts(facts));
         }
         Ev::Cheap { sessions, facts } => {
             let now = Instant::now();
@@ -2873,27 +2835,18 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // посчитанным (`launch` считает его до того, как `Ui` вообще появился
         // — начальное значение переключателя обязано его слушаться).
         state::Link::install(cx, state::LinkData::new(gate.clone()));
+        // И готовность — тем же порядком и там же: своих доводов о порядке у
+        // неё нет (наборов на запуске ещё нет ни одного), но рождаться ей, как
+        // и соседям, положено до `Ui` — первый же такт спрашивает оба глобала
+        // разом.
+        state::Facts::install(cx);
         cx.set_global(Ui {
             kit,
             cfg,
             enabled: Arc::new(AtomicBool::new(serve_on_start)),
             door,
             serving: session::Serving::default(),
-            facts: Vec::new(),
-            verdict: Verdict::Checking,
-            kit_facts: Vec::new(),
-            facts_at: None,
-            facts_gen: 0,
-            facts_pending: false,
-            facts_since: None,
-            facts_again: false,
-            check_requested: false,
-            prev_cheap: Vec::new(),
-            sessions: None,
-            cheap_pending: false,
-            cheap_at: None,
             redraw_at: None,
-            facts_full_at: None,
             tab: Tab::default(),
             project: None,
             dirty: false,
@@ -3119,12 +3072,13 @@ pub fn ui_of(cx: &mut App) -> &mut Ui {
 /// То же, но `Ui` правится до того, как станет глобалом: пробе часто нужны
 /// свои параметры или вкладка ещё до первой строки.
 ///
-/// Состояние СВЯЗИ здесь не правится, и это не недосмотр: сущность рождается
-/// только из `&mut App`, то есть уже после `prepare`. Пробе, которой нужен
-/// свой сеанс, замок или `link`, положено сказать об этом первой же строкой
-/// внутри `f` — через `conn_update`, той же дорогой, какой это делает окно.
-/// Второй фикстуры «и связь тоже» не заводим: она была бы вторым устройством
-/// на тот же вопрос.
+/// Состояние СВЯЗИ и ГОТОВНОСТИ здесь не правится, и это не недосмотр:
+/// сущность рождается только из `&mut App`, то есть уже после `prepare`.
+/// Пробе, которой нужен свой сеанс, замок, `link`, набор или взведённая
+/// защёлка расчёта, положено сказать об этом первой же строкой внутри `f` —
+/// через `conn_update`/`readiness_update`, той же дорогой, какой это делает
+/// окно. Второй фикстуры «и связь тоже» не заводим: она была бы вторым
+/// устройством на тот же вопрос.
 ///
 /// Замок считается от НЕПРАВЛЕНОГО `Ui`, до `prepare`, — ровно как считала
 /// прежняя `Ui::for_test`: проба, которой нужен другой замок, ставит его сама.
@@ -3139,6 +3093,7 @@ pub fn in_app_with<R>(prepare: impl FnOnce(&mut Ui), f: impl FnOnce(&mut App) ->
         prepare(&mut ui);
         cx.set_global(ui);
         state::Link::install(cx, link);
+        state::Facts::install(cx);
         f(cx)
     })
 }
@@ -3148,6 +3103,13 @@ pub fn in_app_with<R>(prepare: impl FnOnce(&mut Ui), f: impl FnOnce(&mut App) ->
 #[cfg(test)]
 pub fn conn_of<R>(cx: &mut App, f: impl FnOnce(&mut LinkData) -> R) -> R {
     conn_update(cx, |d, _| f(d))
+}
+
+/// То же для состояния готовности — и по тому же доводу: пробы правят поля, а
+/// кадр в них смотреть некому.
+#[cfg(test)]
+pub fn readiness_of<R>(cx: &mut App, f: impl FnOnce(&mut FactsData) -> R) -> R {
+    readiness_update(cx, |d, _| f(d))
 }
 
 #[cfg(test)]
@@ -3176,21 +3138,7 @@ impl Ui {
             // Двери у окна теста нет: настоящую она занимала бы на машине имя у живой копии, а проверяют её свои тесты (`door`).
             door: None,
             serving: session::Serving::default(),
-            facts: Vec::new(),
-            verdict: Verdict::Checking,
-            kit_facts: Vec::new(),
-            facts_at: None,
-            facts_gen: 0,
-            facts_pending: false,
-            facts_since: None,
-            facts_again: false,
-            check_requested: false,
-            prev_cheap: Vec::new(),
-            sessions: None,
-            cheap_pending: false,
-            cheap_at: None,
             redraw_at: None,
-            facts_full_at: None,
             tab: Tab::default(),
             project: None,
             dirty: false,

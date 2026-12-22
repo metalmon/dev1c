@@ -1973,30 +1973,28 @@ mod tests {
         d.gate = None;
         let fail = Verdict::NotReady(Check::fail("проект", "не разложен", "1c-connect install"));
 
-        ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "всё сошлось — зелёный");
+        // Вердикт — параметром: он уехал в сущность готовности, а
+        // `tray_state_now` функция читающая, и приложения GPUI ей не нужно
+        // (закон фазы).
+        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Up, "всё сошлось — зелёный");
         // Вердикт провален — своё состояние, и зелёным оно не бывает.
-        ui.verdict = fail.clone();
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn);
+        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Warn);
         // Вердикт ещё не посчитан — «занято», не зелёный.
-        ui.verdict = Verdict::Checking;
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &Verdict::Checking, now), TrayState::Busy);
         // Идёт операция — побеждает она, даже поверх провалившегося вердикта.
-        ui.verdict = fail.clone();
         d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Busy);
         d.progress = None;
         // Идёт проверка — карточки хода у неё нет, но значку это занятость.
         d.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Busy);
         d.busy = None;
         // Замок и выключенное обслуживание — серый.
-        ui.verdict = Verdict::Ready;
         d.gate = Some("не задан пользователь базы".into());
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Off);
+        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Off);
         d.gate = None;
         d.link = State::Off;
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Off);
+        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Off);
     }
 
     /// Задача 7 работы 7.12: при свёрнутом в трей окне стук агента уходил в
@@ -2027,15 +2025,17 @@ mod tests {
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
-        ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "пока не стучали — обычный зелёный");
+        // Вердикт — параметром: он живёт в сущности готовности, а эта проба
+        // про стук, и своего приложения ей не нужно.
+        let ready = Verdict::Ready;
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "пока не стучали — обычный зелёный");
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
 
         ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "ответили — вернулся в прежнее");
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
 
         // Партнёр: та же мера, другая дорога к ней — заявка К КАРТОЧКЕ, не к гостю.
         let mut ui = Ui::for_test();
@@ -2045,8 +2045,7 @@ mod tests {
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
-        ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up);
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up);
 
         let card = ui.cfg.current().clone();
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2060,9 +2059,9 @@ mod tests {
             },
         };
         ui.waiting.take(Pending::new(request, tx));
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
         ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "ответили — вернулся в прежнее");
+        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
     }
 
     /// Круг правок 1, Important ревью: «Проверить» ставит `d.busy` БЕЗ карточки хода (`d.progress`) — значок
@@ -2085,14 +2084,13 @@ mod tests {
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
-        ui.verdict = Verdict::Ready;
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
 
         // Идёт проверка — карточки хода у неё нет, но значку (и подсказке) это та же занятость.
         d.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy, "занятость побеждает даже поверх стука");
+        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Busy, "занятость побеждает даже поверх стука");
         assert!(
             !knocking_now(&ui, &d),
             "подсказка обязана увидеть ту же занятость, что и значок — иначе она отдаст слова стука поверх жёлтого «Проверяю…»"

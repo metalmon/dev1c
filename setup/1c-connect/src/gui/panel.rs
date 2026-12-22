@@ -323,7 +323,7 @@ pub fn card(progress: Option<&Running>, link: &State, mode: &str, ready: &Verdic
 /// на вкладке «Журнал» и есть ответ на нажатие). `None` — объяснять нечего:
 /// всё в порядке, идёт операция или вердикт ещё считается.
 ///
-/// `at` — час, на который верен набор (`Ui::facts_at`): вердикт пересчитывается по событиям,
+/// `at` — час, на который верен набор (`gui::state::FactsData::facts_at`): вердикт пересчитывается по событиям,
 /// а не на таймере, значит бывает устаревшим — среда могла подняться через
 /// минуту после отказа. Поэтому подсказка переключателя называет, на какой
 /// момент причина верна (спека, «Чем за это платим»: «проверено в 15:54»), а
@@ -1048,7 +1048,7 @@ pub fn project_facts(facts: &[Check]) -> Vec<Check> {
 }
 
 /// Из какого списка вкладка берёт факты: полный набор, пока он есть, иначе —
-/// состояние комплекта (`Ui::kit_facts`, спека 31.10, повод 1).
+/// состояние комплекта (`gui::state::FactsData::kit_facts`, спека 31.10, повод 1).
 ///
 /// Набора нет в двух случаях: MCP выключены и первый расчёт ещё не вернулся.
 /// В оба вкладка всё равно обязана сказать про комплект, и это ровно то, что
@@ -4859,17 +4859,17 @@ impl Render for Panel {
         let d = conn(cx);
         let ui = cx.global::<Ui>();
         let (tab, busy, link) = (ui.tab, d.busy, d.link.clone());
-        let ready = ui.verdict.clone();
+        let ready = gui::readiness(cx).verdict.clone();
         // Бейдж считает ЖИВОЙ набор, а не снимок последней проверки (решение
         // 6 спеки): снимок и был тем расхождением, ради которого всё
         // затевалось — зелёная карточка при «Проблем: 2» рядом. Поля под
-        // снимок в `Ui` больше нет, разойтись им теперь нечем.
-        // Непрочитанное спрашивается у сущности журнала, и это чтение —
-        // то самое, ради которого переезд затевался: кадр, прочитавший
-        // журнал, с этой минуты от него зависит (`EntityMap::read_inner`
-        // кладёт сущность в `accessed_entities`), и `cx.notify()` из записи
-        // перерисует вкладку сам.
-        let (unread, failed) = (gui::journal_unread(cx), gui::problem_count(&ui.facts));
+        // снимок нет ни в `Ui`, ни в сущности готовности, разойтись им нечем.
+        // Непрочитанное спрашивается у сущности журнала, а набор — у сущности
+        // готовности, и оба эти чтения — то самое, ради которого переезд
+        // затевался: кадр, прочитавший сущность, с этой минуты от неё зависит
+        // (`EntityMap::read_inner` кладёт её в `accessed_entities`), и
+        // `cx.notify()` из записи перерисует вкладку сам.
+        let (unread, failed) = (gui::journal_unread(cx), gui::problem_count(&gui::readiness(cx).facts));
         let has_progress = conn(cx).progress.is_some();
         // Какая операция идёт — для текста под «Сохранить» (`save_hint`) —
         // спрашивает сама `main_button` ниже: подпись и объяснение
@@ -4890,7 +4890,7 @@ impl Render for Panel {
         // надо наверно в выключатель новую строку, в журнале же можно
         // показать»). Журнал её получает своим путём, щелчком по запертому
         // переключателю (`link::toggle_link`), а не через этот расчёт.
-        let why = reason(&link, &ready, gate.as_deref(), ui.facts_at.as_deref());
+        let why = reason(&link, &ready, gate.as_deref(), gui::readiness(cx).facts_at.as_deref());
         // Причина недоступности «Сохранить» — только пока вкладка «Связь»
         // её вообще показывает (на других вкладках кнопки «Сохранить» нет,
         // подсказке говорить не о чем). Один расчёт на весь `render`: `hint`
@@ -5283,9 +5283,14 @@ impl Render for Panel {
                 let subject = tools_subject(&ui.cfg);
                 let toolset = ui.cfg.toolset().unwrap_or("business");
                 let developer = crate::folder::developer(toolset);
-                let primary = gui::project_primary(&ui.facts, developer);
-                let actions = tools_actions(&ui.facts, primary, toolset, ui.cfg.current().base_is_here());
-                let facts = fact_rows(&project_facts(tab_facts(&ui.facts, &ui.kit_facts)));
+                // Оба набора — у сущности готовности, и читает их отрисовка
+                // напрямую: это и есть то чтение, ради которого переезд
+                // затевался (кадр от неё теперь зависит, и `notify` из
+                // `Ev::Kit`/`apply_facts` перерисует вкладку сам).
+                let f = gui::readiness(cx);
+                let primary = gui::project_primary(&f.facts, developer);
+                let actions = tools_actions(&f.facts, primary, toolset, ui.cfg.current().base_is_here());
+                let facts = fact_rows(&project_facts(tab_facts(&f.facts, &f.kit_facts)));
                 // Карточки git («репозиторий», «неотправленных коммитов», «последняя отправка») — рассказ о выгрузке исходников,
                 // которой у бизнес-пользователя нет: та же ось, что у фактов набора (`verify::for_the_developer`) и у состава
                 // кнопок. Его папка видна там, где он её и задаёт, — полем «Папка документов» в карточке.
@@ -5559,7 +5564,8 @@ impl Render for Panel {
             // работы заблокировано всё равно всё.
             gui::Tab::Tools => {
                 let ui = cx.global::<Ui>();
-                let which = gui::project_primary(&ui.facts, crate::folder::developer(ui.cfg.toolset().unwrap_or("business")));
+                let which =
+                    gui::project_primary(&gui::readiness(cx).facts, crate::folder::developer(ui.cfg.toolset().unwrap_or("business")));
                 // Набора ещё нет — предложить нечего, и СЛОТ ПУСТ (`which`
                 // равно `None` ниже не рисует кнопку вовсе). Прежде здесь
                 // стояли «Выключено» и «Проверяю…» — надписи в виде запертой
@@ -6458,7 +6464,12 @@ mod tests {
                 d.link = link.clone();
                 d.gate = gate.clone();
 
-                let head = card(None, &d.link, mode, &ui.verdict, d.gate.as_deref(), std::time::Instant::now()).title;
+                // Вердикт — начальный, тот же, с каким рождается сущность
+                // готовности (`FactsData::default`): речь здесь о раскладке
+                // экрана, а не о готовности, и своего вердикта этой пробе не
+                // нужно.
+                let verdict = crate::gui::FactsData::default().verdict;
+                let head = card(None, &d.link, mode, &verdict, d.gate.as_deref(), std::time::Instant::now()).title;
                 let foot = main_button(&ui, &d, "Ромашка", Dirty::No);
                 let what = format!("{mode}/{role}/база здесь={base_here}, связь {link:?}");
 

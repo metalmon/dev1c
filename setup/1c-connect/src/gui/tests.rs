@@ -15,8 +15,11 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn a_fresh_ui_has_not_run_the_readiness_check_yet() {
-    let ui = Ui::for_test();
-    assert!(matches!(ui.verdict, Verdict::Checking), "{:?}", ui.verdict);
+    // Вердикт уехал в сущность готовности, и начальное его значение — её
+    // (`FactsData::default`). Утверждение то же до буквы: «проверяю», а не
+    // «всё хорошо», — иначе точка была бы зелёной до первого расчёта.
+    let f = FactsData::default();
+    assert!(matches!(f.verdict, Verdict::Checking), "{:?}", f.verdict);
 }
 
 /// Задача 4: `adopt_cfg` зовётся из `window::reread_and_recheck` на каждый
@@ -154,20 +157,20 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
         },
         |cx| {
             assert!(!serving(cx.global::<Ui>(), conn(cx)), "выключено — иначе тест проверяет не то");
-            let gen = cx.global::<Ui>().facts_gen;
+            let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, fact());
-            let ui = cx.global::<Ui>();
-            assert!(matches!(ui.verdict, Verdict::Off), "{:?}", ui.verdict);
-            assert!(ui.facts.is_empty());
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::Off), "{:?}", f.verdict);
+            assert!(f.facts.is_empty());
 
             // А при поднятом флаге тот же набор доезжает — значит отбросил его
             // именно выключенный переключатель, а не что-то ещё.
-            ui.enabled.store(true, Ordering::Relaxed);
+            cx.global::<Ui>().enabled.store(true, Ordering::Relaxed);
             assert!(serving(cx.global::<Ui>(), conn(cx)));
             apply_facts(cx, gen, fact());
-            let ui = cx.global::<Ui>();
-            assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
-            assert_eq!(ui.facts.len(), 1);
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::NotReady(_)), "{:?}", f.verdict);
+            assert_eq!(f.facts.len(), 1);
         },
     );
 }
@@ -193,9 +196,9 @@ fn the_tick_path_never_asks_the_cold_gate() {
             // проверки защёлки, тест прошёл бы. Поток расчёта до `Ui` не
             // дотягивается — он шлёт `Ev`, — так что смотреть после возврата
             // можно без гонки.
-            assert!(!cx.global::<Ui>().facts_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
+            assert!(!readiness(cx).facts_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
             assert!(start_full_pass(cx), "расчёт по такту не начался — тест проверяет не то");
-            assert!(cx.global::<Ui>().facts_pending, "защёлка не взведена");
+            assert!(readiness(cx).facts_pending, "защёлка не взведена");
             assert!(conn(cx).gate.is_none(), "такт позвал замок — он может погасить обслуживание под человеком");
             assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "и он его погасил");
 
@@ -215,29 +218,32 @@ fn a_stale_generation_answer_is_dropped() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.facts_gen = 2;
-            ui.facts_pending = true;
         },
         |cx| {
+            readiness_of(cx, |f| {
+                f.facts_gen = 2;
+                f.facts_pending = true;
+            });
             assert!(!apply_facts(cx, 2, vec![Check::fail("Gitea", "не отвечает", "dev1c-setup check")]));
-            assert!(matches!(cx.global::<Ui>().verdict, Verdict::NotReady(_)), "{:?}", cx.global::<Ui>().verdict);
+            assert!(matches!(readiness(cx).verdict, Verdict::NotReady(_)), "{:?}", readiness(cx).verdict);
 
             // Ответ первого поколения приходит позже — вердикт он не трогает.
             // И защёлку тоже: её держит другой, идущий прямо сейчас расчёт, а
             // снять её чужим ответом значило бы пустить вторую пробу инструментов
             // поверх живой (находка N1 повторного ревью).
-            let ui = cx.global_mut::<Ui>();
-            ui.facts_pending = true;
-            ui.facts_since = Some(Instant::now());
+            readiness_of(cx, |f| {
+                f.facts_pending = true;
+                f.facts_since = Some(Instant::now());
+            });
             assert!(!apply_facts(cx, 1, Vec::new()));
-            let ui = cx.global::<Ui>();
-            assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
-            assert!(ui.facts_pending, "чужой ответ снял защёлку с живого расчёта");
-            assert!(ui.facts_since.is_some(), "и отметку времени — сторожу нечем было бы мерить");
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::NotReady(_)), "{:?}", f.verdict);
+            assert!(f.facts_pending, "чужой ответ снял защёлку с живого расчёта");
+            assert!(f.facts_since.is_some(), "и отметку времени — сторожу нечем было бы мерить");
             // Ответ владельца снимает и то, и другое.
             assert!(!apply_facts(cx, 2, Vec::new()));
-            let ui = cx.global::<Ui>();
-            assert!(!ui.facts_pending && ui.facts_since.is_none());
+            let f = readiness(cx);
+            assert!(!f.facts_pending && f.facts_since.is_none());
         },
     );
 }

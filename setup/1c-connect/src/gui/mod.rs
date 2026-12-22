@@ -32,6 +32,8 @@ pub mod gate;
 pub mod panel;
 /// Конструктор окна: примитивы, из которых собираются экраны. Окно ничего не рисует само.
 pub mod parts;
+/// Состояние окна в сущностях GPUI — там же сторож состава глобала.
+pub mod state;
 pub mod theme;
 pub mod tray;
 pub mod window;

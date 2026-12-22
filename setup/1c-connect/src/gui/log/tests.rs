@@ -64,7 +64,7 @@ fn journal_write_writes_the_file_and_not_the_window() {
 #[test]
 fn a_fresh_kit_has_nothing_unread_before_the_person_does_anything() {
     in_app(|cx| {
-        let why = cx.global::<Ui>().gate.clone().expect("в каталоге теста замок обязан быть заперт");
+        let why = conn(cx).gate.clone().expect("в каталоге теста замок обязан быть заперт");
         note_line_seen(cx, gate_line(&why, false));
         assert_eq!(journal_unread(cx), 0, "{:?}", journal_lines(cx));
         // Строка всё равно лежит в журнале — почитать её можно, просто не как находку.
@@ -241,7 +241,7 @@ fn stale_line_fires_once_per_operation() {
 
 #[test]
 fn a_progress_event_moves_phase_and_seen() {
-    let mut ui = Ui::for_test();
+    let mut d = LinkData::new(None);
     // `on_progress` now takes `now` as a parameter instead of reading
     // the real clock itself: a plain `assert!(r.seen >= old_seen)`
     // against the real clock would hold even if the function never
@@ -249,18 +249,19 @@ fn a_progress_event_moves_phase_and_seen() {
     // Anchored, so the `- 10s` below can't underflow a short-lived
     // runner's clock either.
     let now = Instant::now() + Duration::from_secs(3600);
-    ui.progress = Some(Running {
+    d.progress = Some(Running {
         which: Which::Export,
         started: now,
         phase: Phase::Decompile,
         seen: now - Duration::from_secs(10),
         stale_noted: false,
     });
-    on_progress(&mut ui, Progress { phase: Phase::Push, done: None, total: None, note: "x".into() }, now);
-    let r = ui.progress.as_ref().unwrap();
+    on_progress(&mut d, Progress { phase: Phase::Push, done: None, total: None, note: "x".into() }, now);
+    let r = d.progress.as_ref().unwrap();
     assert_eq!(r.phase, Phase::Push);
     assert_eq!(r.seen, now);
-    assert!(ui.dirty);
+    // `dirty` остался в `Ui` (задача 6) и ставится вызывающим — `handle`;
+    // здесь проверяется та половина, что правит карточку хода.
 }
 
 #[test]
@@ -272,26 +273,26 @@ fn a_line_during_an_operation_reaches_the_journal_and_moves_seen() {
     let now = Instant::now() + Duration::from_secs(3600);
     let line = Line { kind: Kind::Say, text: "выгружаю конфигурацию из 1С (cf_decompile → src)".into() };
     in_app_with(
-        |fresh| {
-            fresh.progress = Some(Running {
-                which: Which::Export,
-                started: now,
-                phase: Phase::Decompile,
-                seen: now - Duration::from_secs(10),
-                stale_noted: false,
-            })
-        },
+        |_| {},
         |cx| {
+            conn_of(cx, |d| {
+                d.progress = Some(Running {
+                    which: Which::Export,
+                    started: now,
+                    phase: Phase::Decompile,
+                    seen: now - Duration::from_secs(10),
+                    stale_noted: false,
+                })
+            });
             on_line(cx, line, now);
             // Та же строка, и с заглавной: дорога в журнал одна — `note_line`.
             assert_eq!(
                 journal_lines(cx).last().map(|s| s.line.clone()),
                 Some(Line { kind: Kind::Say, text: "Выгружаю конфигурацию из 1С (cf_decompile → src)".into() })
             );
-            let ui = cx.global::<Ui>();
-            let r = ui.progress.as_ref().unwrap();
-            assert_eq!(r.seen, now);
-            assert!(ui.dirty);
+            let r = conn(cx).progress.as_ref().map(|r| r.seen);
+            assert_eq!(r, Some(now));
+            assert!(cx.global::<Ui>().dirty);
         },
     );
 }
@@ -300,9 +301,12 @@ fn a_line_during_an_operation_reaches_the_journal_and_moves_seen() {
 fn a_cancelled_done_is_a_warning_not_a_failure() {
     let now = Instant::now();
     in_app_with(
-        |ui| ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false }),
+        |_| {},
         |cx| {
-            let line = on_done(cx.global_mut::<Ui>(), Some("прервано".into()), true);
+            conn_of(cx, |d| {
+                d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false })
+            });
+            let line = conn_of(cx, |d| on_done(d, Some("прервано".into()), true));
             note_line(cx, line.clone());
             // Главное здесь — `Warn`, а не `Fail`. Заглавную ставит `note_line`, для
             // журнала; у самой `line` она не поднимается — и это единственная

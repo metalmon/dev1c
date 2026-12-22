@@ -18,7 +18,7 @@ use crate::gui::theme;
 use crate::gui::link;
 use crate::gui::parts::{self, Slot};
 use crate::gui::window::hide_window;
-use crate::gui::{self, head_parts, Busy, Dot, Kind, Line, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which};
+use crate::gui::{self, conn, head_parts, Busy, Dot, Kind, Line, LinkData, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which};
 use crate::journal;
 use crate::session::State;
 use common::check::{Check, Outcome};
@@ -515,7 +515,7 @@ pub enum Dirty {
 /// (`prune_enrollment`), но решение здесь от тика не зависит: между двумя
 /// тиками карточка не вправе обещать «ждёт разрешения» за код, который уже
 /// кончился.
-pub fn enroll_facts(ui: &Ui, name: &str) -> link::Enroll {
+pub fn enroll_facts(ui: &Ui, d: &LinkData, name: &str) -> link::Enroll {
     let now = SystemTime::now();
     let Some(key) = key_of(ui, name) else {
         return link::Enroll::default();
@@ -535,7 +535,7 @@ pub fn enroll_facts(ui: &Ui, name: &str) -> link::Enroll {
         declined: ui.declined.iter().any(|d| d == &key),
         code_issued: ui.codes.issued(&key, now),
         enrolled: ui.book.as_ref().map_or(0, |b| b.of(&key).len()),
-        flow: ui.flows.iter().find(|(card, _)| card == &key).map(|(_, f)| *f),
+        flow: d.flows.iter().find(|(card, _)| card == &key).map(|(_, f)| *f),
     }
 }
 
@@ -603,7 +603,7 @@ pub fn live_code(ui: &Ui, card: &str, now: SystemTime) -> Option<String> {
 /// довод): диском этот вопрос уже отвечен, а здесь остаётся сравнение с
 /// привезённым мигом. Тем же приёмом и по тому же доводу берёт время живой код
 /// карточки (`live_code`).
-pub fn agents_now(ui: &Ui, c: &Connection, now: SystemTime) -> Agents {
+pub fn agents_now(ui: &Ui, d: &LinkData, c: &Connection, now: SystemTime) -> Agents {
     let door = ui.peer.as_ref().and_then(crate::peer::Peer::door);
     Agents {
         // Строку кода собирает САМА дверь (`guest::Door::agent_code`) — каноническим тикетом iroh, потому что читает его чужой
@@ -625,7 +625,7 @@ pub fn agents_now(ui: &Ui, c: &Connection, now: SystemTime) -> Agents {
         // улаженного номера подбора (`Cfg::ports().agent`): тот отвечает на другой вопрос — «какой номер мы попробуем занять», —
         // и между подбором и `bind` номер может достаться соседу. Показать адрес, которого никто не слушает, — прямая анти-цель
         // спеки, и ревью задачи 3 брало нас за это дважды.
-        local: local_access(ui, c, ui.session.as_ref().and_then(crate::session::Session::agent_port), now),
+        local: local_access(ui, c, d.session.as_ref().and_then(crate::session::Session::agent_port), now),
         // Снимок спрашивается ВМЕСТЕ с его хозяином, тем же правилом, что ключ в `local_access`: список клиентов одной карточки в
         // списке другой — это обещание отзыва тому, кого эта карточка не пускала. Чужой снимок значит «про эту карточку не
         // спрашивали», и строк от него нет.
@@ -719,9 +719,10 @@ pub fn local_access(ui: &Ui, c: &Connection, listening: Option<u16>, now: System
 
 /// Какой код стоит в поле ОТКРЫТОЙ карточки — вместе со своим видом. ОДНА дорога на всё окно: и блок карточки (`accepting_block`),
 /// и наполнение самого поля (`Panel::sync_issued`) спрашивают здесь, иначе подпись называла бы один вид, а в поле лежал бы другой.
-pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
+pub fn card_code(ui: &Ui, d: &LinkData, c: &Connection, now: SystemTime) -> Option<Code> {
     let code = live_code(ui, &c.name, now);
-    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents_now(ui, c, now))?.code
+    let agents = agents_now(ui, d, c, now);
+    accepting_block(&ui.cfg, c, code.as_deref(), ui.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents)?.code
 }
 
 /// Главная кнопка «Связи»: ровно один предмет (решение владельца 3.11) —
@@ -769,13 +770,13 @@ pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
 /// в этом состоянии может сделать кнопкой.
 ///
 /// **Почему ветка 2 стоит выше ветки связи** (указатель 2 ревью: признак
-/// связи читает `ui.link.is_up()` — состояние ТЕКУЩЕГО соединения, а не
+/// связи читает `LinkData::link.is_up()` — состояние ТЕКУЩЕГО соединения, а не
 /// открытой карточки). Связь в продукте одна на машину и принадлежит
 /// текущему соединению; живого состояния на карточку нет вовсе (`link::list`
 /// получает его заглушкой-поиском по имени). Поэтому «Подключиться» у
 /// НЕтекущей карточки нажималось бы, а подключало текущую — та же мина, что
 /// заглушка `UNWIRED` в меню, только тише. Выход не в докстроке «почему так
-/// терпимо», а в том, что ниже ветки 2 `ui.link` читается ТОЛЬКО когда
+/// терпимо», а в том, что ниже ветки 2 `LinkData::link` читается ТОЛЬКО когда
 /// предмет и есть текущее соединение: тогда это его состояние по
 /// построению.
 ///
@@ -788,7 +789,7 @@ pub fn card_code(ui: &Ui, c: &Connection, now: SystemTime) -> Option<Code> {
 /// Второго органа переключения это не заводит: в меню «Связи» пункта
 /// «Сделать текущим» нет (спека: «Переключение текущего — одно действие,
 /// построенное одним кодом, а не два органа управления»).
-pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
+pub fn main_button(ui: &Ui, d: &LinkData, selected: &str, dirty: Dirty) -> Button {
     if ui.cfg.connections.is_empty() {
         return Button { subject: String::new(), label: "", why: None, act: None };
     }
@@ -801,7 +802,7 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
     // ниже: её даёт тот же `save_hint`, что объясняет недоступность кнопки
     // на вкладке.
     let save = |subject: String| {
-        let hint = save_hint(true, ui.busy.is_some(), ui.progress.as_ref().map(|r| r.which));
+        let hint = save_hint(true, d.busy.is_some(), d.progress.as_ref().map(|r| r.which));
         Button { subject, label: "Сохранить", why: hint, act: Some(LinkAct::Save) }
     };
     // Правка — выше всего прочего, и у ЛЮБОЙ карточки (10.11): и имя, и поля адресуются по имени карточки, в чужой блок toml не уедут, и
@@ -830,12 +831,12 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
     // чего правый слот подвала говорил разными языками.
     let nothing = || Button { subject: c.name.clone(), label: "", why: None, act: None };
     if c.mode == "local" {
-        // Замок (`ui.gate`) запирает только включение — выключить можно
+        // Замок (`LinkData::gate`) запирает только включение — выключить можно
         // всегда (`switch_locked`, тот же довод у переключателя сверху).
         // Заперт и не включено — предлагать нечего, и слот пуст: почему
         // нельзя, человек читает у переключателя (`switch_tooltip`) и
         // строкой журнала по щелчку по нему (`link::toggle_link`).
-        if !ui.link.is_up() && ui.gate.is_some() {
+        if !d.link.is_up() && d.gate.is_some() {
             // **Нехватка полей — не повод прятать действие.** Замок запирает по разным причинам, и они разного рода: комплект, платформа,
             // срок человек с этого экрана не исправит — тогда слот пуст. А незаполненное поле он исправит прямо здесь, и кнопка остаётся
             // живой: нажатие подсветит поля и поставит курсор в первое (решение владельца 10.11). Подсказка называет недостающее ещё до
@@ -845,10 +846,10 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
             }
             return nothing();
         }
-        let label = if ui.link.is_up() { "Выключить" } else { "Включить" };
+        let label = if d.link.is_up() { "Выключить" } else { "Включить" };
         return Button { subject, label, why: None, act: Some(LinkAct::Toggle) };
     }
-    if ui.link.is_on() {
+    if d.link.is_on() {
         // Сеанс жив (подключается, поднят, переподключается) — действие одно
         // и настоящее: «Отключиться». Та же мера `is_on`, по которой стоит
         // переключатель сверху, и тот же `LinkAct::Toggle`, что у меню.
@@ -859,7 +860,7 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
         // «Обсуждали же, что кнопка действия в футере»). Прошлый круг завёл для него отдельную кнопку посреди карточки, рядом с полем, и
         // подвал при этом пустовал — правило «действие в подвале» прочитано было как «в подвале не должно быть надписей».
         //
-        // Замок (`ui.gate`) сюда не заглядывает — тем же доводом, что у выдачи кода ниже: он про обслуживание агента, а зачисление по
+        // Замок (`LinkData::gate`) сюда не заглядывает — тем же доводом, что у выдачи кода ниже: он про обслуживание агента, а зачисление по
         // коду ничего из этого не трогает. Пустое поле кода запирает кнопку, но решает это подвал, а не эта функция: набранного она не
         // видит и видеть не должна (находка 15 осмотра 10.11 цела, см. отрисовку подвала).
         if !ui.partners.iter().any(|(card, _)| card == &c.id()) {
@@ -868,7 +869,7 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
         // Партнёр записан — подключение возвращается само, и «Подключиться» значит «поднять сеанс». Тот же замок и тот же довод, что у
         // local-ветки выше: `LinkAct::Toggle` → `toggle_link` при запертом замке отказывает молча строкой журнала, значит предложить
         // нечего — слот пуст.
-        if ui.gate.is_some() {
+        if d.gate.is_some() {
             // Тот же разбор, что у локальной ветки выше: поля человек исправит здесь, и кнопка остаётся живой; прочие причины замка — нет,
             // и тогда слот пуст.
             if let Some(why) = crate::need::said(crate::need::Deed::Serve, c) {
@@ -884,7 +885,7 @@ pub fn main_button(ui: &Ui, selected: &str, dirty: Dirty) -> Button {
     // Место в порядке разрешения подписей спека называет прямо: «Разрешить»
     // → «Подключиться» → «Выдать код» → «Сохранить».
     //
-    // Замок (`ui.gate`) сюда не заглядывает нарочно: он про обслуживание
+    // Замок (`LinkData::gate`) сюда не заглядывает нарочно: он про обслуживание
     // агента — платформу, комплект, поля базы, — а выдача кода ничего из
     // этого не трогает. Ей нужен один файл, ключ этой машины
     // (`node::id_from_state`), и запирать её за незаполненный пароль базы
@@ -2153,7 +2154,7 @@ pub fn project_label(w: gui::Which) -> &'static str {
 ///
 /// **Код — второе такое исключение, и по тому же доводу** (спека 4 ревью
 /// задач 6 и 7). `issue_code` адресуется по ИМЕНИ карточки, читает один файл
-/// (ключ этой машины) и пишет в книгу запись этой карточки — `ui.link`,
+/// (ключ этой машины) и пишет в книгу запись этой карточки — `LinkData::link`,
 /// сеанс и текущее соединение он не трогает вовсе, то есть защита, ради
 /// которой пункты про связь у нетекущей запрещены, здесь не нужна, как не
 /// нужна она и переименованию.
@@ -2719,8 +2720,8 @@ enum DeleteOnConfirm {
     Proceed { stop_session_first: bool },
 }
 
-fn delete_on_confirm(ui: &Ui, name: &str) -> DeleteOnConfirm {
-    if let Some(why) = gui::delete_blocked_reason(ui, name) {
+fn delete_on_confirm(ui: &Ui, d: &LinkData, name: &str) -> DeleteOnConfirm {
+    if let Some(why) = gui::delete_blocked_reason(ui, d, name) {
         return DeleteOnConfirm::Blocked(why);
     }
     DeleteOnConfirm::Proceed { stop_session_first: gui::is_last_connection(ui) }
@@ -2787,9 +2788,10 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 // (`mode_change_blocked`), другого расчёта не заводим. Сама
                 // фраза — одна на все двери (`tray::busy_refusal`, требование
                 // ревью всей ветки): различается только названное действие.
-                let why = gui::tray::busy_refusal(cx.global::<Ui>(), "«Сделать текущим»");
+                let why = gui::tray::busy_refusal(conn(cx), "«Сделать текущим»");
+                // `refresh_windows` снят: на экране от отказа меняется ровно одна
+                // строка журнала, и кадр за неё просит она сама.
                 gui::note_line(cx, Line { kind: Kind::Fail, text: why });
-                cx.refresh_windows();
             }
         }
         // Переименование — курсор в поле «Имя» открытой карточки; имя
@@ -2826,9 +2828,10 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
         // действие (`DELETE_CONFIRM_YES`), а не «Да» — человек читает её
         // последней.
         LinkAct::Delete => {
-            if let Some(why) = gui::delete_blocked_reason(cx.global::<Ui>(), subject) {
+            if let Some(why) = gui::delete_blocked_reason(cx.global::<Ui>(), conn(cx), subject) {
+                // То же, что у отказа «Сделать текущим» выше: одна строка журнала,
+                // и кадр за неё просит она.
                 gui::note_line(cx, Line { kind: Kind::Fail, text: why });
-                cx.refresh_windows();
                 return;
             }
             let (message, detail) = delete_question_text(subject);
@@ -2841,7 +2844,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 // круга починки 1). `delete_on_confirm` не даёт погасить
                 // сеанс до этой проверки синтаксически — `stop_session_first`
                 // достижим только изнутри `Proceed`.
-                let stop_session_first = match delete_on_confirm(cx.global::<Ui>(), &name) {
+                let stop_session_first = match delete_on_confirm(cx.global::<Ui>(), conn(cx), &name) {
                     DeleteOnConfirm::Blocked(why) => {
                         gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                         cx.refresh_windows();
@@ -2861,7 +2864,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                         // Minor 1 ревью всей ветки: пересчёт готовности и
                         // замка — как у всех соседей, кто правит настройки
                         // (`tray::apply_mode`, `tray::apply_switch_current`,
-                        // `save::save_host`). Без него `ui.gate` остаётся
+                        // `save::save_host`). Без него `LinkData::gate` остаётся
                         // вердиктом УДАЛЁННОЙ карточки, и подвал мог назвать
                         // причиной базу, которой в настройках уже нет.
                         gui::run_readiness(cx);
@@ -2900,12 +2903,12 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                         if stop_session_first {
                             let (was_enabled, mode, gate) = {
                                 let ui = cx.global::<Ui>();
-                                (ui.enabled.load(Ordering::Relaxed), ui.cfg.current().mode.clone(), ui.gate.clone())
+                                (ui.enabled.load(Ordering::Relaxed), ui.cfg.current().mode.clone(), conn(cx).gate.clone())
                             };
                             match gui::tray::session_back_refusal(was_enabled, &mode, gate.as_deref()) {
                                 Some(why) => gui::note_line(cx, Line { kind: Kind::Warn, text: why }),
                                 None => {
-                                    if let Err(e) = gui::start_session(cx.global_mut::<Ui>()) {
+                                    if let Err(e) = gui::start_session(cx) {
                                         gui::note_line(cx, Line { kind: Kind::Fail, text: e });
                                     }
                                 }
@@ -3185,17 +3188,17 @@ fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
             Step::Publication(answer) => gui::set_publication(cx, name, answer),
             Step::ModeUnderSession(mode) => {
                 if !gui::tray::request_current_mode_change(cx, mode) {
-                    let why = gui::tray::busy_refusal(cx.global::<Ui>(), "смену режима");
+                    let why = gui::tray::busy_refusal(conn(cx), "смену режима");
+                    // Кадр просит сама строка — больше на экране ничего не переменилось.
                     gui::note_line(cx, Line { kind: Kind::Fail, text: why });
-                    cx.refresh_windows();
                 }
                 return;
             }
             Step::PublicationUnderSession(answer) => {
                 if !gui::tray::request_current_publication_change(cx, answer) {
-                    let why = gui::tray::busy_refusal(cx.global::<Ui>(), "смену публикации");
+                    let why = gui::tray::busy_refusal(conn(cx), "смену публикации");
+                    // То же, что у смены режима выше.
                     gui::note_line(cx, Line { kind: Kind::Fail, text: why });
-                    cx.refresh_windows();
                 }
                 return;
             }
@@ -3993,8 +3996,7 @@ impl Panel {
     /// бы в поле и будила следующую.
     fn sync_for_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (address, key) = {
-            let ui = cx.global::<Ui>();
-            match agents_now(ui, &self.original, SystemTime::now()).local {
+            match agents_now(cx.global::<Ui>(), conn(cx), &self.original, SystemTime::now()).local {
                 Some(local) => (local.address, local.key.unwrap_or_default()),
                 None => (String::new(), String::new()),
             }
@@ -4018,11 +4020,10 @@ impl Panel {
             self.expanded = true;
         }
         let issued = {
-            let ui = cx.global::<Ui>();
-            let c = resolve_selected(&ui.cfg, &self.selected);
+            let c = resolve_selected(&cx.global::<Ui>().cfg, &self.selected).clone();
             // Источник — тот же, что у подписи поля (`card_code`): иначе подпись называла бы один вид кода, а в поле лежал бы
             // другой, и человек вставил бы в агентский клиент код машины.
-            card_code(ui, c, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default()
+            card_code(cx.global::<Ui>(), conn(cx), &c, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default()
         };
         if self.fields.issued.read(cx).value() != issued.as_str() {
             self.fields.issued.update(cx, |s, cx| s.set_value(issued, window, cx));
@@ -4040,7 +4041,8 @@ impl Panel {
         }
         // Выданный код — в поле вместе с прочими (решение владельца 10.11): живой код этого запуска у ОТКРЫВАЕМОЙ карточки, а нет живого
         // — пусто, чтобы в поле не остался код соседней карточки.
-        let issued = card_code(cx.global::<Ui>(), host, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default();
+        let issued =
+            card_code(cx.global::<Ui>(), conn(cx), host, SystemTime::now()).map(|code| code.text().to_string()).unwrap_or_default();
         if self.fields.issued.read(cx).value() != issued.as_str() {
             self.fields.issued.update(cx, |s, cx| s.set_value(issued, window, cx));
         }
@@ -4202,7 +4204,7 @@ impl Panel {
         // любом поле, а при включённых работала — там запись уезжала в
         // `cx.spawn`, то есть за пределы этого обновления (заказчик
         // 2026-10-21).
-        if gui::save_question(cx.global::<Ui>(), &host).is_none() {
+        if gui::save_question(cx.global::<Ui>(), conn(cx), &host).is_none() {
             self.write(host, cx);
             cx.notify();
             return;
@@ -4373,7 +4375,9 @@ impl Panel {
             // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
             // `accepting_block` говорит про такой случай своими словами.
             let parties = ui.book.as_ref().map(|b| b.of(&c.id()));
-            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents_now(ui, &c, now))
+            let agents = agents_now(ui, conn(cx), &c, now);
+            let ui = cx.global::<Ui>();
+            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents)
         };
         let dialling = {
             let ui = cx.global::<Ui>();
@@ -4852,8 +4856,9 @@ impl Render for Panel {
         // кадре. Спроси раньше, и у карточки с работающей дорогой поля стояли бы кадр пустыми (находка 4 ревью задачи 4).
         self.sync_for_agent(window, cx);
 
+        let d = conn(cx);
         let ui = cx.global::<Ui>();
-        let (tab, busy, link) = (ui.tab, ui.busy, ui.link.clone());
+        let (tab, busy, link) = (ui.tab, d.busy, d.link.clone());
         let ready = ui.verdict.clone();
         // Бейдж считает ЖИВОЙ набор, а не снимок последней проверки (решение
         // 6 спеки): снимок и был тем расхождением, ради которого всё
@@ -4865,7 +4870,7 @@ impl Render for Panel {
         // кладёт сущность в `accessed_entities`), и `cx.notify()` из записи
         // перерисует вкладку сам.
         let (unread, failed) = (gui::journal_unread(cx), gui::problem_count(&ui.facts));
-        let has_progress = ui.progress.is_some();
+        let has_progress = conn(cx).progress.is_some();
         // Какая операция идёт — для текста под «Сохранить» (`save_hint`) —
         // спрашивает сама `main_button` ниже: подпись и объяснение
         // запертости у главной кнопки один источник.
@@ -4875,9 +4880,10 @@ impl Render for Panel {
         // машину). Режим ОТКРЫТОЙ карточки считается отдельно
         // (`card_mode`/`card_pub` ниже) — это разные вещи, и здесь они
         // разведены нарочно.
-        let mode = ui.cfg.current().mode.clone();
-        let gate = ui.gate.clone();
-        let c = card(ui.progress.as_ref(), &link, &mode, &ready, gate.as_deref(), Instant::now());
+        let mode = cx.global::<Ui>().cfg.current().mode.clone();
+        let d = conn(cx);
+        let gate = d.gate.clone();
+        let c = card(d.progress.as_ref(), &link, &mode, &ready, gate.as_deref(), Instant::now());
         // Причина — один расчёт на весь `render`, и уходит она только в
         // подсказку переключателя (`switch_tooltip` ниже): в подвале для неё
         // больше нет слота (поправка владельца 9.11 ко второму снимку — «не
@@ -4925,8 +4931,7 @@ impl Render for Panel {
                 }
             }
         };
-        let ui = cx.global::<Ui>();
-        let main = main_button(ui, &self.selected, dirty);
+        let main = main_button(cx.global::<Ui>(), conn(cx), &self.selected, dirty);
         // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
         // эту кнопку сейчас»: почему её нельзя нажать, а нечего сказать —
         // НАД ЧЕМ она действует (имя соединения). Имя переехало сюда из
@@ -4953,13 +4958,13 @@ impl Render for Panel {
             // машину. Отсюда и «ждёт разрешения» у карточки, которая не
             // текущая, — слово, которого прежняя заглушка дать не могла.
             let facts: Vec<(String, link::Enroll)> =
-                cfg.connections.iter().map(|c| (c.name.clone(), enroll_facts(cx.global::<Ui>(), &c.name))).collect();
+                cfg.connections.iter().map(|c| (c.name.clone(), enroll_facts(cx.global::<Ui>(), conn(cx), &c.name))).collect();
             let enroll = |name: &str| facts.iter().find(|(n, _)| n == name).map(|(_, e)| *e).unwrap_or_default();
             link_body(&cfg, &|name| link::transport_of(&current, &state, name), &enroll, &self.selected, self.expanded)
         };
         // Полоса хода в разделителе над подвалом: что-то идёт — операция,
         // подключение туннеля или фоновое обновление состояния.
-        let working = cx.global::<Ui>().working();
+        let working = conn(cx).working();
 
         // Шапка — на поверхности, без отдельной полосы: Body Strong + ✕.
         // Позицию между запусками не запоминаем (решение владельца 1.11) —
@@ -5884,7 +5889,7 @@ mod tests {
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, question_arming, question_shown_for, reason, resolve_selected, row_marks, save_hint, shown_base_url,
         shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line,
-        window_radius, AgentRow, Agents, Body, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY,
+        window_radius, AgentRow, Agents, Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY,
         BOOK_UNREAD_NOTE, COPY_NOTHING, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD,
         ONBOARDING_ASK, REISSUE, REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
@@ -5892,7 +5897,7 @@ mod tests {
     use crate::cfg::{cfg_with, Connection};
     use crate::editors;
     use crate::gui::link;
-    use crate::gui::{capitalized, Busy, Dot, Kind, ProjectView, Running, Ui, Verdict, Which};
+    use crate::gui::{capitalized, Busy, Dot, Kind, LinkData, ProjectView, Running, Ui, Verdict, Which};
     use crate::session::State;
     use crate::verify;
     use common::check::Check;
@@ -6441,6 +6446,8 @@ mod tests {
         for (mode, role, base_here) in combos {
             for (link, gate) in &states {
                 let mut ui = Ui::for_test();
+                #[allow(unused_mut)]
+                let mut d = LinkData::new(None);
                 ui.cfg = crate::cfg::cfg_with(&["Ромашка"]);
                 {
                     let c = ui.cfg.current_mut();
@@ -6448,11 +6455,11 @@ mod tests {
                     c.role = role.into();
                     c.base_here = base_here;
                 }
-                ui.link = link.clone();
-                ui.gate = gate.clone();
+                d.link = link.clone();
+                d.gate = gate.clone();
 
-                let head = card(None, &ui.link, mode, &ui.verdict, ui.gate.as_deref(), std::time::Instant::now()).title;
-                let foot = main_button(&ui, "Ромашка", Dirty::No);
+                let head = card(None, &d.link, mode, &ui.verdict, d.gate.as_deref(), std::time::Instant::now()).title;
+                let foot = main_button(&ui, &d, "Ромашка", Dirty::No);
                 let what = format!("{mode}/{role}/база здесь={base_here}, связь {link:?}");
 
                 // Заголовок — про состояние связи; подвал — про ДЕЙСТВИЕ. Одно слово на обоих местах значит, что человек читает
@@ -7063,7 +7070,7 @@ mod tests {
     /// хватает всем сценариям главной кнопки, кроме пустого списка (у него
     /// свой тест).
     ///
-    /// Замок снят нарочно (`ui.gate = None`): `Ui::for_test()` считает его,
+    /// Замок снят нарочно (`d.gate = None`): `Ui::for_test()` считает его,
     /// как в `launch`, по пустому каталогу теста — и держит заперт всегда,
     /// иначе фикстура с `None` обещала бы «включать можно» там, где
     /// по-настоящему нельзя (докстрока `for_test`). Эти сценарии — про
@@ -7071,14 +7078,27 @@ mod tests {
     /// Critical 1 ревью теперь читает, — свой случай, со своим тестом
     /// (`a_locked_gate_leaves_the_same_locked_button_in_both_modes`), который
     /// ставит его явно.
-    fn ui_for(role: &str, mode: &str, up: bool) -> Ui {
+    fn ui_for(role: &str, mode: &str, up: bool) -> Shown {
         let mut ui = Ui::for_test();
         ui.cfg = cfg_with(&["Ромашка"]);
         ui.cfg.current_mut().role = role.into();
         ui.cfg.current_mut().mode = mode.into();
-        ui.link = if up { State::Up { since: Instant::now() } } else { State::Off };
-        ui.gate = None;
-        ui
+        let mut d = LinkData::new(None);
+        d.link = if up { State::Up { since: Instant::now() } } else { State::Off };
+        (ui, d)
+    }
+
+    /// «Что на экране» для показа — пара из глобала и связи, ровно та, что лежит в
+    /// живом приложении (`cx.global::<Ui>()` и `conn(cx)`), только без приложения:
+    /// весь показ — чистые функции от этих двух, и пробе окно не нужно.
+    type Shown = (Ui, LinkData);
+
+    fn main_of(s: &Shown, selected: &str, dirty: Dirty) -> Button {
+        main_button(&s.0, &s.1, selected, dirty)
+    }
+
+    fn delete_of(s: &Shown, name: &str) -> DeleteOnConfirm {
+        delete_on_confirm(&s.0, &s.1, name)
     }
 
     /// **Окно и командная строка говорят про неподнявшийся узел ОДНО** (находка ревью круга 1, Major 2).
@@ -7092,7 +7112,7 @@ mod tests {
     #[test]
     fn the_window_says_not_ready_in_the_shared_words() {
         crate::gui::in_app_with(
-            |ui| *ui = ui_for("dial", "tunnel", false),
+            |ui| *ui = ui_for("dial", "tunnel", false).0,
             |cx| {
                 assert!(cx.global::<Ui>().peer.is_none(), "узла нет — это и есть проверяемая щель");
                 dial_card(cx, "Ромашка", "кодик");
@@ -7108,18 +7128,18 @@ mod tests {
     /// тогда, когда причина не правится полем с этого экрана (комплект, платформа, срок).
     #[test]
     fn a_missing_field_keeps_the_button_alive_and_names_what_is_missing() {
-        let mut ui = ui_for("accept", "local", false);
+        let (mut ui, mut d) = ui_for("accept", "local", false);
         ui.cfg.current_mut().base_path = String::new();
         // Замок заперт — но заперт ИМЕННО полем.
-        ui.gate = Some("не указана база".into());
-        let b = main_button(&ui, "", Dirty::No);
+        d.gate = Some("не указана база".into());
+        let b = main_button(&ui, &d, "", Dirty::No);
         assert_eq!(b.label, "Включить", "поле человек заполнит здесь же — действие остаётся");
         assert_eq!(b.act, Some(LinkAct::Toggle));
         assert_eq!(b.why.as_deref(), Some("не указана база"), "подсказка называет недостающее ДО щелчка — живая кнопка не ловушка");
         // Причина не из полей — предложить нечего, слот пуст.
         ui.cfg.current_mut().base_path = r"C:\Bases\Buh".into();
-        ui.gate = Some("в комплекте нет mcp-1c".into());
-        let b = main_button(&ui, "", Dirty::No);
+        d.gate = Some("в комплекте нет mcp-1c".into());
+        let b = main_button(&ui, &d, "", Dirty::No);
         assert_eq!(b.label, "", "комплект человек с этого экрана не исправит");
         assert_eq!(b.act, None);
     }
@@ -7127,51 +7147,55 @@ mod tests {
     #[test]
     fn the_main_button_names_the_one_connection_it_acts_on() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
-        let b = main_button(&ui, "", Dirty::No);
+        let b = main_button(&ui, &d, "", Dirty::No);
         assert_eq!(b.subject, ui.cfg.current().name, "ничего не открыто — предмет текущее");
-        let b = main_button(&ui, "Василёк", Dirty::No);
+        let b = main_button(&ui, &d, "Василёк", Dirty::No);
         assert_eq!(b.subject, "Василёк", "открытая карточка перебивает текущее");
     }
 
     #[test]
     fn the_label_follows_the_subjects_role() {
-        assert_eq!(main_button(&ui_for("dial", "tunnel", false), "", Dirty::No).label, "Подключиться");
-        assert_eq!(main_button(&ui_for("accept", "local", true), "", Dirty::No).label, "Выключить");
-        assert_eq!(main_button(&ui_for("accept", "local", false), "", Dirty::No).label, "Включить");
+        assert_eq!(main_of(&ui_for("dial", "tunnel", false), "", Dirty::No).label, "Подключиться");
+        assert_eq!(main_of(&ui_for("accept", "local", true), "", Dirty::No).label, "Выключить");
+        assert_eq!(main_of(&ui_for("accept", "local", false), "", Dirty::No).label, "Включить");
         // Правка важнее — её потеря дороже, чем недосказанное состояние связи.
-        assert_eq!(main_button(&ui_for("dial", "tunnel", false), "", Dirty::Fields).label, "Сохранить", "правка важнее: её потеря дороже");
+        assert_eq!(main_of(&ui_for("dial", "tunnel", false), "", Dirty::Fields).label, "Сохранить", "правка важнее: её потеря дороже");
         // Принимающему подключаться не к кому, зато код — его действие
         // (задача 7): кнопка не заперта и не объясняет, почему ничего не
         // будет, а выдаёт настоящий код. Место подписи в порядке разрешения
         // спека называет прямо: «Подключиться» → «Выдать код».
-        let b = main_button(&ui_for("accept", "tunnel", false), "", Dirty::No);
+        let b = main_of(&ui_for("accept", "tunnel", false), "", Dirty::No);
         assert_eq!(b.label, "Выдать код");
         assert_eq!(b.act, Some(LinkAct::ShowCode));
         assert_eq!(b.why, None, "у настоящего действия объяснять нечего");
     }
 
-    /// Указатель 2 ревью: признак связи у главной кнопки читает `ui.link` — состояние ТЕКУЩЕГО соединения. Поэтому у нетекущей карточки
-    /// «Подключиться» не появляется, что бы ни творилось со связью: ниже ветки «не текущая» `ui.link` читается только тогда, когда
+    /// Указатель 2 ревью: признак связи у главной кнопки читает `d.link` — состояние ТЕКУЩЕГО соединения. Поэтому у нетекущей карточки
+    /// «Подключиться» не появляется, что бы ни творилось со связью: ниже ветки «не текущая» `d.link` читается только тогда, когда
     /// предмет и есть текущее соединение.
     #[test]
     fn a_card_that_is_not_the_current_one_is_offered_to_become_one() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
         ui.cfg.connections[1].role = "dial".into();
-        let b = main_button(&ui, "Василёк", Dirty::No);
+        let b = main_button(&ui, &d, "Василёк", Dirty::No);
         assert_eq!(b.label, "Сделать текущим", "связь принадлежит текущему соединению, а не открытой карточке");
         assert_eq!(b.act, Some(LinkAct::MakeCurrent));
         assert_eq!(b.why, None);
         // Правка полей НЕтекущей карточки записывается прямо, и подпись главной кнопки это говорит (10.11): прежде здесь стояло
         // «Сделать текущим» с объяснением «Поля правятся у текущего соединения» — программа рассказывала человеку про ограничение
         // своей записи, а не убирала его. Запрета больше нет, и объяснять нечего.
-        let dirty = main_button(&ui, "Василёк", Dirty::Fields);
+        let dirty = main_button(&ui, &d, "Василёк", Dirty::Fields);
         assert_eq!(dirty.label, "Сохранить", "поля любой карточки адресуются её именем — ждать переключения не за чем");
         assert_eq!(dirty.act, Some(LinkAct::Save));
         assert_eq!(dirty.subject, "Василёк", "и пишутся поля ИМЕННО открытой карточки");
         // У текущей карточки всё как было (задача 8).
-        assert_eq!(main_button(&ui, "Ромашка", Dirty::Fields).act, Some(LinkAct::Save));
+        assert_eq!(main_button(&ui, &d, "Ромашка", Dirty::Fields).act, Some(LinkAct::Save));
     }
 
     /// Important 2 круга починки 1: «Переименовать» предлагалось любой карточке, а записать имя было нечем — «Сохранить» нетекущей не
@@ -7181,15 +7205,17 @@ mod tests {
     #[test]
     fn one_changed_name_is_saveable_on_a_card_that_is_not_the_current_one() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
-        let b = main_button(&ui, "Василёк", Dirty::NameOnly);
+        let b = main_button(&ui, &d, "Василёк", Dirty::NameOnly);
         assert_eq!(b.label, "Сохранить", "имя пишется по имени — переключать текущую базу незачем");
         assert_eq!(b.act, Some(LinkAct::Save));
         assert_eq!(b.subject, "Василёк", "и пишется имя ИМЕННО открытой карточки");
         // Вместе с полями — то же одно «Сохранить»: с 10.11 оба писателя адресуются по имени карточки.
-        assert_eq!(main_button(&ui, "Василёк", Dirty::Fields).label, "Сохранить");
+        assert_eq!(main_button(&ui, &d, "Василёк", Dirty::Fields).label, "Сохранить");
         // У текущей карточки обе правки — одно «Сохранить».
-        assert_eq!(main_button(&ui, "Ромашка", Dirty::NameOnly).act, Some(LinkAct::Save));
+        assert_eq!(main_button(&ui, &d, "Ромашка", Dirty::NameOnly).act, Some(LinkAct::Save));
     }
 
     /// Important 1 круга починки 1: переход на другую строку звал
@@ -7210,8 +7236,10 @@ mod tests {
     #[test]
     fn an_empty_list_has_no_main_button_at_all() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg.connections.clear();
-        let b = main_button(&ui, "", Dirty::No);
+        let b = main_button(&ui, &d, "", Dirty::No);
         assert_eq!(b.label, "");
         assert_eq!(b.subject, "");
         assert_eq!(b.act, None);
@@ -7224,11 +7252,11 @@ mod tests {
     /// Соединение в заданном состоянии связи — тот же `ui_for`, которым уже
     /// живут тесты главной кнопки: роль/режим/связь `link_menu` читает ровно
     /// так же, как `main_button`.
-    fn ui_link_connected() -> Ui {
+    fn ui_link_connected() -> Shown {
         ui_for("dial", "tunnel", true)
     }
 
-    fn ui_link_accept_waiting() -> Ui {
+    fn ui_link_accept_waiting() -> Shown {
         ui_for("accept", "tunnel", false)
     }
 
@@ -7250,16 +7278,16 @@ mod tests {
                 for up in [false, true] {
                     uis.push(ui_for(role, mode, up));
                     let mut locked = ui_for(role, mode, up);
-                    locked.gate = Some("не задан пользователь базы".to_string());
+                    locked.1.gate = Some("не задан пользователь базы".to_string());
                     uis.push(locked);
                 }
             }
         }
-        for ui in uis {
+        for (ui, d) in uis {
             let c = ui.cfg.current().clone();
-            let b = main_button(&ui, "", Dirty::No);
-            let e = enroll_facts(&ui, &c.name);
-            let state = link::row(&ui.cfg, &c, true, Some(&ui.link), &e).state;
+            let b = main_button(&ui, &d, "", Dirty::No);
+            let e = enroll_facts(&ui, &d, &c.name);
+            let state = link::row(&ui.cfg, &c, true, Some(&d.link), &e).state;
             if b.label.is_empty() {
                 assert_eq!(b.act, None, "кнопки нет — и действия нет");
                 continue;
@@ -7269,7 +7297,7 @@ mod tests {
         }
     }
 
-    /// Замок (`ui.gate`) запирает только ВКЛЮЧЕНИЕ, и предложить в этот
+    /// Замок (`d.gate`) запирает только ВКЛЮЧЕНИЕ, и предложить в этот
     /// момент нечего — слот пуст. Прежде здесь стояла запертая кнопка со
     /// словом состояния («выключено», «не подключено»): та же корневая
     /// находка, только в другой ветке.
@@ -7283,8 +7311,8 @@ mod tests {
     fn a_locked_gate_leaves_the_foot_slot_empty_in_both_modes() {
         let why = "не задан пользователь базы";
         for (role, mode) in [("accept", "local"), ("dial", "tunnel")] {
-            let mut ui = ui_for(role, mode, false);
-            ui.gate = Some(why.to_string());
+            let (mut ui, mut d) = ui_for(role, mode, false);
+            d.gate = Some(why.to_string());
             // Зовущей карточке замок прячет кнопку лишь тогда, когда та сторона её УЖЕ помнит: только там «Подключиться» значит
             // «поднять сеанс», а сеанс этим замком и заперт. Пока партнёра нет, «Подключиться» значит «по коду» — зачисление по каналу
             // обслуживания агента не трогает, и запирать его за незаполненный пароль базы значило бы не дать человеку даже начать
@@ -7293,7 +7321,7 @@ mod tests {
                 let card = ui.cfg.current().id();
                 ui.partners.push((card, iroh::SecretKey::generate().public()));
             }
-            let b = main_button(&ui, "", Dirty::No);
+            let b = main_button(&ui, &d, "", Dirty::No);
             assert_eq!(b.label, "", "замок не даёт включить — предлагать нечего, {mode}");
             assert_eq!(b.act, None);
             assert_eq!(b.subject, ui.cfg.current().name, "предмет остаётся: по нему работает меню «…»");
@@ -7302,8 +7330,8 @@ mod tests {
         // Включено — замок не держит выключение: ветка не трогается, кнопка
         // остаётся действием (`switch_locked`, тот же довод).
         let mut already_on = ui_for("accept", "local", true);
-        already_on.gate = Some(why.to_string());
-        let b = main_button(&already_on, "", Dirty::No);
+        already_on.1.gate = Some(why.to_string());
+        let b = main_of(&already_on, "", Dirty::No);
         assert_eq!(b.act, Some(LinkAct::Toggle), "уже включено — выключить можно всегда");
         assert_eq!(b.label, "Выключить");
     }
@@ -7313,7 +7341,7 @@ mod tests {
     /// подвале).
     #[test]
     fn a_live_session_offers_to_disconnect_instead_of_naming_the_state() {
-        let b = main_button(&ui_link_connected(), "", Dirty::No);
+        let b = main_of(&ui_link_connected(), "", Dirty::No);
         assert_eq!(b.label, "Отключиться");
         assert_eq!(b.act, Some(LinkAct::Toggle));
     }
@@ -7325,7 +7353,7 @@ mod tests {
     #[test]
     fn the_link_menu_drops_what_already_stands_on_the_main_button() {
         let ui = ui_other_card();
-        let primary = main_button(&ui, "Василёк", Dirty::No).act;
+        let primary = main_button(&ui, &LinkData::new(None), "Василёк", Dirty::No).act;
         assert_eq!(primary, Some(LinkAct::MakeCurrent), "у нетекущей карточки кнопка предлагает сделать её текущей");
         let with = link_menu(&ui, "Василёк", primary);
         assert!(!with.iter().any(|(_, a)| Some(*a) == primary), "дубля главной кнопки в меню нет: {with:?}");
@@ -7338,7 +7366,7 @@ mod tests {
     /// действие карточки, и живёт она в правом слоте подвала.
     #[test]
     fn the_menu_says_nothing_about_the_link() {
-        for ui in [ui_link_connected(), ui_current_card(), ui_link_accept_waiting()] {
+        for (ui, _) in [ui_link_connected(), ui_current_card(), ui_link_accept_waiting()] {
             let acts: Vec<LinkAct> = link_menu(&ui, "", None).iter().map(|(_, a)| *a).collect();
             for about_the_link in [LinkAct::Toggle, LinkAct::Dial] {
                 assert!(!acts.contains(&about_the_link), "связь — дело кнопки подвала: {acts:?}");
@@ -7351,14 +7379,14 @@ mod tests {
     /// «перевыпустить» — наша бухгалтерия, а не выбор человека, и двумя пунктами меню она быть не может.
     #[test]
     fn the_menu_offers_no_code_at_all() {
-        for ui in [ui_link_accept_waiting(), ui_other_card()] {
+        for ui in [ui_link_accept_waiting().0, ui_other_card()] {
             let acts: Vec<LinkAct> = link_menu(&ui, "", None).iter().map(|(_, a)| *a).collect();
             for code in [LinkAct::ShowCode, LinkAct::NewCode] {
                 assert!(!acts.contains(&code), "код живёт на кнопке подвала и в карточке, а не в меню: {acts:?}");
             }
         }
         // А на кнопке подвала он остаётся: органа не лишились, лишились третьего.
-        assert_eq!(main_button(&ui_link_accept_waiting(), "", Dirty::No).act, Some(LinkAct::ShowCode));
+        assert_eq!(main_of(&ui_link_accept_waiting(), "", Dirty::No).act, Some(LinkAct::ShowCode));
     }
 
     /// Звонящая карточка, текущая, не подключена — говорящее имя вместо
@@ -7367,7 +7395,7 @@ mod tests {
     /// два помощника с одинаковым телом под разными подписями — находка
     /// ведущего, отложенная до последней задачи нарочно, чтобы ревью задач
     /// 1–6 обсуждало дело, а не имя.
-    fn ui_current_card() -> Ui {
+    fn ui_current_card() -> Shown {
         ui_for("dial", "tunnel", false)
     }
 
@@ -7395,11 +7423,11 @@ mod tests {
     #[test]
     fn the_link_menu_follows_the_subject() {
         // Слов про связь в меню нет вовсе — ни «Отключиться», ни «Подключиться»: это дело кнопки подвала (свой тест ниже).
-        let up = menu_labels(&ui_link_connected());
+        let up = menu_labels(&ui_link_connected().0);
         assert!(!up.contains(&"Отключиться") && !up.contains(&"Подключиться"));
-        let waiting = menu_labels(&ui_link_accept_waiting());
+        let waiting = menu_labels(&ui_link_accept_waiting().0);
         assert!(!waiting.contains(&"Отозвать разрешение"), "неприменимое прячется, а не висит серым");
-        assert!(!menu_labels(&ui_current_card()).contains(&"Сделать текущим"), "предмет и есть текущее");
+        assert!(!menu_labels(&ui_current_card().0).contains(&"Сделать текущим"), "предмет и есть текущее");
     }
 
     /// Задача 14: предмет меню — ОТКРЫТАЯ карточка, и у нетекущей пунктов
@@ -7417,8 +7445,10 @@ mod tests {
     #[test]
     fn a_card_that_is_not_the_current_one_keeps_its_code_but_gets_no_connection_items() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
-        ui.link = State::Up { since: Instant::now() };
+        d.link = State::Up { since: Instant::now() };
         let other = link_menu(&ui, "Василёк", None);
         assert_eq!(
             other,
@@ -7446,7 +7476,7 @@ mod tests {
     /// «Проекта» снова, не заметив этого.
     #[test]
     fn link_items_carry_their_own_actions_not_project_operations() {
-        let acts: Vec<LinkAct> = link_menu(&ui_link_accept_waiting(), "", None).iter().map(|(_, a)| *a).collect();
+        let acts: Vec<LinkAct> = link_menu(&ui_link_accept_waiting().0, "", None).iter().map(|(_, a)| *a).collect();
         assert_eq!(acts, vec![LinkAct::LetAgentIn, LinkAct::Rename, LinkAct::Delete]);
         // Заглушек в меню больше нет вовсе: `act_not_yet`, которая
         // объясняла, почему «Показать код» и «Отозвать разрешение» ничего не
@@ -7473,7 +7503,7 @@ mod tests {
     #[test]
     fn the_link_menu_lists_exactly_these_items_for_one_subject() {
         assert_eq!(
-            link_menu(&ui_link_accept_waiting(), "", None),
+            link_menu(&ui_link_accept_waiting().0, "", None),
             // Принимающая текущая карточка с базой ЗДЕСЬ: связь ей не предлагают (звонить некому), код ушёл из меню целиком,
             // остались «Пустить агента» (её база — её и пускать), правка имени и удаление — необратимое последним.
             vec![(LET_AGENT_IN, LinkAct::LetAgentIn), ("Переименовать", LinkAct::Rename), ("Удалить соединение", LinkAct::Delete)],
@@ -7488,7 +7518,7 @@ mod tests {
     /// лишний пункт).
     #[test]
     fn the_menu_of_a_card_ends_with_delete_and_the_whole_list_is_pinned() {
-        assert_eq!(menu_labels(&ui_current_card()), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
+        assert_eq!(menu_labels(&ui_current_card().0), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
         // Нетекущая принимающая карточка несёт свой код, своё «Пустить агента» и ничего про связь
         // (спека 4 ревью задач 6 и 7; про агента — задача 5 работы 7.12).
         assert_eq!(
@@ -7524,9 +7554,9 @@ mod tests {
     /// свет — гасить изнутри него синтаксически нечем).
     #[test]
     fn the_confirm_step_rechecks_preconditions_and_refuses_without_touching_the_session() {
-        let mut ui = ui_current_card();
-        ui.busy = Some(Busy::Project);
-        match delete_on_confirm(&ui, "Ромашка") {
+        let (ui, mut d) = ui_current_card();
+        d.busy = Some(Busy::Project);
+        match delete_on_confirm(&ui, &d, "Ромашка") {
             DeleteOnConfirm::Blocked(why) => assert!(why.contains("проверка"), "{why}"),
             DeleteOnConfirm::Proceed { .. } => panic!("занятость обязана отказать, а не разрешить гашение сеанса"),
         }
@@ -7537,13 +7567,13 @@ mod tests {
     /// что у предусловия). У соседей в списке сеанс переживает удаление.
     #[test]
     fn the_confirm_step_extinguishes_the_session_only_for_the_last_card() {
-        assert_eq!(delete_on_confirm(&ui_current_card(), "Ромашка"), DeleteOnConfirm::Proceed { stop_session_first: true });
+        assert_eq!(delete_of(&ui_current_card(), "Ромашка"), DeleteOnConfirm::Proceed { stop_session_first: true });
         // «Василёк» — не текущая, и соседство с «Ромашкой» её не запирает
         // (`save::delete_blocked_reason` не против чужой карточки) —
         // предусловие проходит, и сеанс (он обслуживает текущую) не гасим.
-        let mut ui = ui_current_card();
+        let (mut ui, d) = ui_current_card();
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
-        assert_eq!(delete_on_confirm(&ui, "Василёк"), DeleteOnConfirm::Proceed { stop_session_first: false });
+        assert_eq!(delete_on_confirm(&ui, &d, "Василёк"), DeleteOnConfirm::Proceed { stop_session_first: false });
     }
 
     /// Связи на соединение в продукте нет — `link::list` ждёт заглушки, и
@@ -7713,7 +7743,7 @@ mod tests {
     /// возвращается: искать его в подписи и в подсказке.
     #[test]
     fn the_accept_button_gives_a_real_code_instead_of_explaining_its_absence() {
-        let b = main_button(&ui_link_accept_waiting(), "", Dirty::No);
+        let b = main_of(&ui_link_accept_waiting(), "", Dirty::No);
         assert_eq!(b.act, Some(LinkAct::ShowCode), "у принимающей карточки действие есть — кнопка не заперта");
         assert_eq!(b.label, "Выдать код");
         assert_eq!(b.why, None, "объяснять нечего: кнопка делает дело");
@@ -7746,7 +7776,7 @@ mod tests {
     ///
     /// Пригодная для чистой проверки часть — предмет и кнопка, которые
     /// подвал показывает на вкладке «Связь» в любом состоянии: `main_button`
-    /// замок (`ui.gate`) не читает вовсе — им распоряжается
+    /// замок (`d.gate`) не читает вовсе — им распоряжается
     /// `Switch::disabled`/`switch_locked` в самом `render`, отдельно от этой
     /// функции, — так что запертый переключатель не отбирает ни предмет, ни
     /// подпись кнопки. Карточка выбрана или список откатился на текущую
@@ -7756,24 +7786,26 @@ mod tests {
     #[test]
     fn the_footer_keeps_subject_and_button_however_the_lock_or_the_selection_stand() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Buh"]);
 
         // Список не пуст, карточка не выбрана (откат на текущую) — предмет
         // и кнопка на месте.
-        let not_selected = main_button(&ui, "", Dirty::No);
+        let not_selected = main_button(&ui, &d, "", Dirty::No);
         assert!(!not_selected.subject.is_empty());
         assert!(!not_selected.label.is_empty());
 
         // Карточка выбрана по имени — тот же результат, тем же предметом.
-        let selected = main_button(&ui, "Buh", Dirty::No);
+        let selected = main_button(&ui, &d, "Buh", Dirty::No);
         assert_eq!(selected.subject, "Buh");
 
         // Замок переключателя этой карточки не касается вовсе: она
         // принимающая, и на кнопке у неё КОД, а выдача кода замком не
         // запирается нарочно (`main_button`, ветка «Показать код»: замок про
         // обслуживание агента, а не про то, кого ещё позвать).
-        ui.gate = Some("не задан пользователь базы".to_string());
-        let locked = main_button(&ui, "Buh", Dirty::No);
+        d.gate = Some("не задан пользователь базы".to_string());
+        let locked = main_button(&ui, &d, "Buh", Dirty::No);
         assert_eq!(locked.subject, selected.subject);
         assert_eq!(locked.label, selected.label);
     }
@@ -7957,7 +7989,7 @@ mod tests {
     fn a_dialling_card_has_somewhere_to_paste_the_code() {
         let b = dialling_block(&dialling_card(), None).expect("зовущая карточка обязана нести блок кода");
         // Ни своей кнопки, ни прозы: действие живёт в подвале, а что это за поле — говорит его подпись.
-        let foot = main_button(&ui_for("dial", "tunnel", false), "", Dirty::No);
+        let foot = main_of(&ui_for("dial", "tunnel", false), "", Dirty::No);
         assert_eq!(foot.label, "Подключиться", "и в подвале стоит ровно она");
         assert_eq!(foot.act, Some(LinkAct::Dial), "а делает она то, на что намекает поле рядом: подключается по коду");
         assert!(b.partner.is_none());
@@ -8095,6 +8127,8 @@ mod tests {
     fn the_address_and_key_are_shown_only_where_they_work() {
         const PORT: u16 = 7841;
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Лютик"]);
         // Обе карточки — «всё на одной машине»: база здесь у обеих, и различает их только то, какая ТЕКУЩАЯ.
         for c in ui.cfg.connections.iter_mut() {
@@ -8116,8 +8150,8 @@ mod tests {
         assert_eq!(local_access(&ui, &other, Some(PORT), now), None, "нетекущую карточку машина не обслуживает: её вызовы получают отказ");
         assert_eq!(local_access(&ui, &current, None, now), None, "слушателя нет — доступ к 1С выключен, и называть нечего");
         // И это НЕ только переданный рукой `None`: у окна без сеанса слушателя нет на самом деле, и проводка молчит сама.
-        assert!(ui.session.is_none(), "у окна теста сеанса нет — значит и слушателя");
-        assert_eq!(agents_now(&ui, &current, now).local, None, "без слушателя адрес и ключ не появляются и через проводку");
+        assert!(d.session.is_none(), "у окна теста сеанса нет — значит и слушателя");
+        assert_eq!(agents_now(&ui, &d, &current, now).local, None, "без слушателя адрес и ключ не появляются и через проводку");
 
         // **Строку, которой вышел срок, поле не показывает** (главная находка ревью задачи 1): снимок тот же, а миг спроса — за
         // сутками, и значка копирования над мёртвой строкой человек не увидит.
@@ -8134,7 +8168,7 @@ mod tests {
         // Поля и виджеты спрашивают ОДНУ карточку, и наполняет поля сама отрисовка. Живьём это не проверить — щелчки и кадры
         // окна прогону недоступны, — поэтому устройством: тем же приёмом стоят сторожа в `gui::parts` и `journal`.
         let sync = fn_body("fn sync_for_agent");
-        assert!(sync.contains("agents_now(ui, &self.original,"), "поле спрашивает ту же карточку, что и виджеты: {sync}");
+        assert!(sync.contains("&self.original, SystemTime::now()"), "поле спрашивает ту же карточку, что и виджеты: {sync}");
         assert!(!sync.contains("resolve_selected"), "второй ответчик «какая это карточка» вернулся в наполнение поля: {sync}");
         let render = fn_body("fn render(&mut self");
         assert!(render.contains("self.sync_for_agent("), "поля наполняет отрисовка — выброси её зов, и поля останутся пустыми");
@@ -8499,13 +8533,13 @@ mod tests {
         assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "выданный код карточка предлагает передать");
         assert_eq!(b.code_note, None, "и объяснять, почему кода не будет, больше нечего");
 
-        let mut ui = ui_for("accept", "tunnel", false);
+        let (mut ui, d) = ui_for("accept", "tunnel", false);
         ui.cfg.current_mut().base_here = false;
         let name = ui.cfg.current().name.clone();
         // Кода в меню нет ни одним пунктом ни у какой карточки (решение владельца 10.11): органов два — блок кода в карточке и
         // главная кнопка подвала, — и этот тест о втором из них.
         assert!(!link_menu(&ui, &name, None).iter().any(|(label, _)| label.contains("код")), "{:?}", link_menu(&ui, &name, None));
-        let button = main_button(&ui, &name, Dirty::No);
+        let button = main_button(&ui, &d, &name, Dirty::No);
         assert!(button.label.contains("код"), "и главная кнопка предлагает выдать: {:?}", button.label);
 
         // Дверь к выдаче одна, и страж у неё эту карточку ПРОПУСКАЕТ. Дальше
@@ -8523,10 +8557,10 @@ mod tests {
     /// про которую не знает даже, что она делает.
     #[test]
     fn a_card_with_an_unknown_role_leaves_the_foot_slot_empty() {
-        let mut ui = ui_for("сервер", "tunnel", false);
+        let (mut ui, d) = ui_for("сервер", "tunnel", false);
         let name = ui.cfg.current().name.clone();
         assert!(ui.cfg.current().role().is_err(), "тест про нераспознанное слово роли, а оно распозналось");
-        let button = main_button(&ui, &name, Dirty::No);
+        let button = main_button(&ui, &d, &name, Dirty::No);
         // Предложить такой карточке нечего — слот пуст (решение владельца
         // 10.11). Прежде здесь стояла запертая кнопка со словом состояния и
         // подсказкой `ROLE_UNKNOWN_NOTE`; слова остались, но говорит их
@@ -8542,7 +8576,7 @@ mod tests {
         assert_eq!(b.code, None, "кода для второй машины такой карточке не дают: неизвестно даже, что она делает");
         assert_eq!(b.code_note, Some(ROLE_UNKNOWN_NOTE), "и причина названа там, где человек ищет код");
         ui.cfg.current_mut().role = "accept".into();
-        assert_eq!(main_button(&ui, &name, Dirty::No).label, "Выдать код", "узнанная роль возвращает кнопку");
+        assert_eq!(main_button(&ui, &d, &name, Dirty::No).label, "Выдать код", "узнанная роль возвращает кнопку");
     }
 
     /// Дверь к выдаче кода ОДНА, и закрыта она на все случаи, а не на один (Important повторного ревью всей ветки).
@@ -8559,7 +8593,7 @@ mod tests {
             ("accept", "local", true, LOCAL_NO_CODE_NOTE),
             ("сервер", "tunnel", true, ROLE_UNKNOWN_NOTE),
         ] {
-            let mut ui = ui_for(role, mode, false);
+            let (mut ui, _d) = ui_for(role, mode, false);
             ui.cfg.current_mut().base_here = base_here;
             let name = ui.cfg.current().name.clone();
             assert_eq!(
@@ -8573,7 +8607,7 @@ mod tests {
         // подключения, страж пропускает. Дальше выдача упирается в ключ узла,
         // которого у тестового комплекта нет, — и это уже не её отказ, а
         // отсутствие машины; проверяется поэтому, что отказ НЕ от стража.
-        let mut ui = ui_for("accept", "tunnel", false);
+        let (mut ui, _d) = ui_for("accept", "tunnel", false);
         ui.cfg.current_mut().base_here = true;
         let name = ui.cfg.current().name.clone();
         let past = crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true));
@@ -8648,7 +8682,7 @@ mod tests {
             (cfg::Combo::DialBaseThere, "tunnel", "dial", false, false),
         ];
         for (combo, mode, role, base_here, offered) in table {
-            let mut ui = ui_for(role, mode, false);
+            let (mut ui, d) = ui_for(role, mode, false);
             ui.cfg.current_mut().base_here = base_here;
             let name = ui.cfg.current().name.clone();
             assert_eq!(cfg::Combo::of(ui.cfg.current()), combo, "прибор теста собрал не то сочетание: {mode}/{role}/{base_here}");
@@ -8663,7 +8697,7 @@ mod tests {
                 assert!(!menu.iter().any(|(label, _)| label.contains("гент")), "{combo:?}: {menu:?}");
             }
             // И на главной кнопке его нет ни у кого: главное действие карточки одно, а это — прочее (закон окна о подвале).
-            assert_ne!(main_button(&ui, &name, Dirty::No).act, Some(LinkAct::LetAgentIn), "{combo:?}");
+            assert_ne!(main_button(&ui, &d, &name, Dirty::No).act, Some(LinkAct::LetAgentIn), "{combo:?}");
         }
     }
 
@@ -8766,12 +8800,12 @@ mod tests {
         let request = crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest };
 
         // Карточка «всё на одной машине»: база здесь, текущая. К ней агент и приходит.
-        let ui = ui_for("accept", "local", false);
+        let (ui, d) = ui_for("accept", "local", false);
         let name = ui.cfg.current().name.clone();
-        assert!(!enroll_facts(&ui, &name).agent_waiting, "до стука признака нет");
+        assert!(!enroll_facts(&ui, &d, &name).agent_waiting, "до стука признака нет");
         ui.waiting.take(crate::gui::Pending::new(request, tx));
 
-        let e = enroll_facts(&ui, &name);
+        let e = enroll_facts(&ui, &d, &name);
         assert!(e.agent_waiting, "стук агента обязан дойти до строки списка");
         assert!(!e.waiting, "и это ДРУГОЙ признак: карточки у заявки агента нет вовсе");
         // Строка списка: слово и место.
@@ -8782,7 +8816,7 @@ mod tests {
         assert!(r.card().is_none(), "это заявка агента");
         assert_eq!(others, 0, "других заявок нет");
         // Подвала в это время не рисуют вовсе, и «Разрешить» в нём нет: органов одного действия не бывает двух.
-        assert_ne!(main_button(&ui, &name, Dirty::No).label, crate::gui::ALLOW, "ответ живёт на экране вопроса");
+        assert_ne!(main_button(&ui, &d, &name, Dirty::No).label, crate::gui::ALLOW, "ответ живёт на экране вопроса");
 
         // **Второго «Разрешить» в карточке НЕТ** (закон окна 2): строка ждущего читается, кнопки у неё нет.
         let agents = Agents { waiting: Some(key), ..Default::default() };
@@ -8791,7 +8825,7 @@ mod tests {
         assert!(!block.agents[0].has_button(), "а кнопки у неё быть не должно: действие живёт в подвале");
 
         // Карточка с ЧУЖОЙ базой стук не поднимает и кнопки не получает: к чужой базе агента не пускают вовсе.
-        let mut there = ui_for("accept", "tunnel", false);
+        let (mut there, there_d) = ui_for("accept", "tunnel", false);
         there.cfg.current_mut().base_here = false;
         let name = there.cfg.current().name.clone();
         let (tx, _rx2) = tokio::sync::oneshot::channel();
@@ -8799,11 +8833,11 @@ mod tests {
             crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest },
             tx,
         ));
-        let e = enroll_facts(&there, &name);
+        let e = enroll_facts(&there, &there_d, &name);
         assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
         assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
         assert!(asking_now(&there).is_none(), "и вопроса на экране не будет: к чужой базе агента не пускают");
-        assert!(agents_now(&there, there.cfg.current(), SystemTime::now()).waiting.is_none(), "и строки стука в её карточке нет");
+        assert!(agents_now(&there, &there_d, there.cfg.current(), SystemTime::now()).waiting.is_none(), "и строки стука в её карточке нет");
 
         // Нетекущая карточка с базой здесь — тоже не её дело: гость ходит к базе, которая открыта СЕЙЧАС.
         let mut two = Ui::for_test();
@@ -8813,8 +8847,8 @@ mod tests {
             crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest },
             tx,
         ));
-        assert!(enroll_facts(&two, "Ромашка").agent_waiting, "текущая карточка стук получает");
-        assert!(!enroll_facts(&two, "Василёк").agent_waiting, "а соседняя — нет: врать, к какой базе его пускают, нельзя");
+        assert!(enroll_facts(&two, &d, "Ромашка").agent_waiting, "текущая карточка стук получает");
+        assert!(!enroll_facts(&two, &d, "Василёк").agent_waiting, "а соседняя — нет: врать, к какой базе его пускают, нельзя");
     }
 
     /// Задача 5 работы 7.12, шаг 3: **агент стоит в списке разрешённых своим словом**, и «работает сейчас» у него — живость
@@ -8860,7 +8894,7 @@ mod tests {
     #[test]
     fn an_approved_client_stands_in_the_same_list_as_the_guests() {
         let now = SystemTime::now();
-        let mut ui = ui_for("accept", "local", false);
+        let (mut ui, d) = ui_for("accept", "local", false);
         let card = ui.cfg.current().id();
         let keys = crate::agentkey::shared(ui.kit.state()).expect("хранилище ключей стенда");
         let key = keys.issue(&card).expect("приглашение выдаётся").key;
@@ -8869,7 +8903,7 @@ mod tests {
 
         // Тем же зовом, каким снимок кладёт окно (`save::reread_agent_key`): своей проводки у теста нет.
         crate::gui::reread_agent_key(&mut ui, now);
-        let agents = agents_now(&ui, ui.cfg.current(), now);
+        let agents = agents_now(&ui, &d, ui.cfg.current(), now);
         let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
         let [row] = &block.agents[..] else { panic!("одна строка одобренного клиента: {:?}", block.agents) };
         assert!(row.has_button(), "и у неё «Отозвать разрешение»: {row:?}");
@@ -8900,7 +8934,7 @@ mod tests {
     #[test]
     fn the_field_holds_the_invitation_not_the_credential_of_an_approved_client() {
         let now = SystemTime::now();
-        let mut ui = ui_for("accept", "local", false);
+        let (mut ui, d) = ui_for("accept", "local", false);
         let card = ui.cfg.current().id();
         let keys = crate::agentkey::shared(ui.kit.state()).expect("хранилище ключей стенда");
 
@@ -8918,7 +8952,7 @@ mod tests {
         assert_eq!(shown.key, None, "удостоверения одобренного клиента в поле не бывает");
         assert!(!shown.address.is_empty(), "а адрес на месте: дорога-то работает");
         // Нового приглашения вместо него не родилось: рождение бывает один раз в жизни карточки (спека, 2.1).
-        assert_eq!(agents_now(&ui, ui.cfg.current(), now).clients.len(), 1, "клиент стоит в списке, а не в поле");
+        assert_eq!(agents_now(&ui, &d, ui.cfg.current(), now).clients.len(), 1, "клиент стоит в списке, а не в поле");
     }
 
     /// Задача 4, шаг 1, вторая половина: **безымянному клиенту имени не сочиняют** (решение владельца 10.12; закон окна,
@@ -8927,14 +8961,14 @@ mod tests {
     #[test]
     fn a_nameless_client_gets_no_made_up_name_in_the_list() {
         let now = SystemTime::now();
-        let mut ui = ui_for("accept", "local", false);
+        let (mut ui, d) = ui_for("accept", "local", false);
         let card = ui.cfg.current().id();
         let keys = crate::agentkey::shared(ui.kit.state()).expect("хранилище ключей стенда");
         let print = crate::agentkey::fingerprint_of(&keys.issue(&card).expect("приглашение выдаётся").key);
         keys.approve(&print, &"".into(), now).expect("безымянный клиент одобряется так же");
 
         crate::gui::reread_agent_key(&mut ui, now);
-        let agents = agents_now(&ui, ui.cfg.current(), now);
+        let agents = agents_now(&ui, &d, ui.cfg.current(), now);
         let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
         let [row] = &block.agents[..] else { panic!("одна строка одобренного клиента: {:?}", block.agents) };
         let text = row.text();
@@ -9028,7 +9062,7 @@ mod tests {
     /// Очередь из двух заявок — обычное дело, и устроить её может та же сторона, что и стучится.
     #[test]
     fn a_new_question_starts_its_own_quiet_second() {
-        let mut ui = ui_for("accept", "tunnel", false);
+        let (mut ui, _d) = ui_for("accept", "tunnel", false);
         let first = a_waiting_request(ui.cfg.current());
         let mut second = a_waiting_request(ui.cfg.current());
         second.who = crate::enroll::Who::Peer(a_key(8));
@@ -9059,11 +9093,13 @@ mod tests {
     #[test]
     fn making_a_card_current_leads_to_the_fields_when_it_has_nothing_to_serve() {
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg = cfg_with(&["Ромашка", "Василёк"]);
         // «Василёк» не текущая. Базы у неё нет — обслуживать нечем.
         ui.cfg.connections[1].base_path = String::new();
         ui.cfg.connections[1].db_user = String::new();
-        let b = main_button(&ui, "Василёк", Dirty::No);
+        let b = main_button(&ui, &d, "Василёк", Dirty::No);
         assert_eq!(b.label, "Сделать текущим", "действие на месте: прятать его нельзя");
         let why = b.why.expect("подсказка обязана назвать недостающее до щелчка");
         assert!(why.contains("аза"), "названо то, чего не хватает: {why}");
@@ -9073,10 +9109,10 @@ mod tests {
         assert_eq!(super::deed_of(LinkAct::Toggle), super::deed_of(LinkAct::MakeCurrent));
 
         // Заполненной карточке переключение предлагают молча: объяснять нечего.
-        let full = main_button(&ui, "Ромашка", Dirty::No);
+        let full = main_button(&ui, &d, "Ромашка", Dirty::No);
         assert_ne!(full.label, "Сделать текущим", "«Ромашка» и так текущая");
         ui.cfg.current = "Василёк".into();
-        let back = main_button(&ui, "Ромашка", Dirty::No);
+        let back = main_button(&ui, &d, "Ромашка", Dirty::No);
         assert_eq!((back.label, back.why), ("Сделать текущим", None), "у заполненной карточки подсказки нет");
     }
 
@@ -9090,20 +9126,20 @@ mod tests {
     /// за машину целиком: карточку он называет сам (`ask::Ask::event`), и прятать его за выбором строки значило бы терять стук.
     #[test]
     fn a_hanging_request_takes_over_the_window_whatever_is_being_edited() {
-        let ui = ui_for("accept", "tunnel", false);
+        let (ui, d) = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         // Приёмник держится живым до конца теста: заявка, на которую отвечать некому, вопроса не ставит (Important 2 ревью) —
         // и это проверяет сосед ниже.
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
-        assert!(enroll_facts(&ui, &card).waiting, "факт заявки обязан дойти до слова в списке");
+        assert!(enroll_facts(&ui, &d, &card).waiting, "факт заявки обязан дойти до слова в списке");
         let (r, others, left) = asking_now(&ui).expect("вопрос стоит на экране");
         assert_eq!(r.card_name(), Some(card.as_str()), "и он про эту карточку");
         assert_eq!(others, 0);
         let a = crate::gui::ask::ask_of(&r, &ui.cfg, others, left);
         assert!(a.event.contains(&card), "экран называет карточку: {}", a.event);
         for dirty in [Dirty::No, Dirty::Fields, Dirty::NameOnly] {
-            assert_ne!(main_button(&ui, "", dirty).label, crate::gui::ALLOW, "ответа в подвале больше нет");
+            assert_ne!(main_button(&ui, &d, "", dirty).label, crate::gui::ALLOW, "ответа в подвале больше нет");
         }
         // Ключ заявки — НАШ (`Request::card`), и подменять надо именно его: `base.base_id` с расколом ключа стал проводным видом и
         // заявку больше не ключует.
@@ -9138,16 +9174,16 @@ mod tests {
     /// обещала снятие мёртвой заявки, кода за обещанием не было.
     #[test]
     fn a_request_nobody_can_answer_stops_waiting_on_screen() {
-        let ui = ui_for("accept", "tunnel", false);
+        let (ui, d) = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
-        assert!(enroll_facts(&ui, &card).waiting, "живая заявка ждёт — иначе тест проверяет не то");
+        assert!(enroll_facts(&ui, &d, &card).waiting, "живая заявка ждёт — иначе тест проверяет не то");
         assert!(asking_now(&ui).is_some(), "и вопрос стоит на экране");
 
         // Разговор кончился: приёмник решения уронен.
         drop(rx);
-        assert!(!enroll_facts(&ui, &card).waiting, "ждать некого — слово «ждёт разрешения» на экране ложь");
+        assert!(!enroll_facts(&ui, &d, &card).waiting, "ждать некого — слово «ждёт разрешения» на экране ложь");
         assert!(asking_now(&ui).is_none(), "вопрос, ответ на который кончится «не удалось», ставить нельзя");
 
         // Тик роняет её со словами: исчезнувшую первую строку человек иначе
@@ -9174,7 +9210,7 @@ mod tests {
     /// сам выбор заявки под диалог — нет.
     #[test]
     fn the_question_passes_over_a_request_whose_talk_has_died() {
-        let ui = ui_for("accept", "tunnel", false);
+        let (ui, _d) = ui_for("accept", "tunnel", false);
         // Первая в очереди — сторона 4, вторая — сторона 3 (`a_waiting_request`).
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
         let mut first = a_waiting_request(ui.cfg.current());
@@ -9204,13 +9240,13 @@ mod tests {
     /// сказать не умеет, и `enroll_facts` считал код выданным навсегда.
     #[test]
     fn a_code_that_died_stops_being_shown_and_stops_meaning_waiting() {
-        let ui = ui_for("accept", "tunnel", false);
+        let (ui, d) = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         let ticket = crate::ticket::Ticket::issue(a_key(5), None, Vec::new()).unwrap();
         let until = ticket.until;
         ui.codes.lock().push((ui.cfg.current().id(), ticket));
         let fresh = until - std::time::Duration::from_secs(60);
-        assert!(enroll_facts(&ui, &card).code_issued, "живой код — ожидание настоящее");
+        assert!(enroll_facts(&ui, &d, &card).code_issued, "живой код — ожидание настоящее");
         assert!(live_code(&ui, &card, fresh).is_some());
 
         // Сутки прошли.
@@ -9222,7 +9258,7 @@ mod tests {
                 crate::gui::prune_enrollment(cx, late);
                 let ui = cx.global::<Ui>();
                 assert!(ui.codes.lock().is_empty());
-                assert!(!enroll_facts(ui, &card).code_issued, "«ждёт разрешения» за истёкший код — та же беда прошлой ветки");
+                assert!(!enroll_facts(ui, &d, &card).code_issued, "«ждёт разрешения» за истёкший код — та же беда прошлой ветки");
                 let lines = crate::gui::journal_lines(cx);
                 assert!(lines.last().unwrap().line.text.contains("истёк"), "{:?}", lines.last());
 

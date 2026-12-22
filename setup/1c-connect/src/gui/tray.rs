@@ -4,10 +4,10 @@
 //! из задачи-читателя в `mod.rs::handle`.
 
 use super::{
-    badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, descriptor_changed,
+    badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, conn, conn_update, descriptor_changed,
     ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
     save_tray_ceiling, save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme,
-    toggle_agent, toggle_link, window, Ev, Kind, Line, Tab, TrayState, Ui, TRAY_PNG,
+    toggle_agent, toggle_link, window, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
 use crate::editors;
@@ -494,34 +494,34 @@ pub fn tray_state_of(dot: super::Dot) -> TrayState {
 /// и форма решения — не отдельный признак для агента, а одна проверка по
 /// ВСЕМ соединениям сразу, той же мерой, что уже поднимает строку списка
 /// (`link::list`).
-pub(crate) fn anything_knocking(ui: &Ui) -> bool {
+pub(crate) fn anything_knocking(ui: &Ui, d: &LinkData) -> bool {
     let current = ui.cfg.current().name.clone();
     ui.cfg.connections.iter().any(|c| {
-        let transport = link::transport_of(&current, &ui.link, &c.name);
-        let e = super::panel::enroll_facts(ui, &c.name);
+        let transport = link::transport_of(&current, &d.link, &c.name);
+        let e = super::panel::enroll_facts(ui, d, &c.name);
         link::waits_for_answer(c, transport.as_ref(), &e)
     })
 }
 
 /// Стук, который обязан перебить и значок, и подсказку, — но не занятость:
-/// ни идущую операцию (`ui.progress`), ни идущую проверку без карточки хода
-/// (`ui.busy` — «Проверить»), тем же правилом «операция побеждает», каким
+/// ни идущую операцию (`LinkData::progress`), ни идущую проверку без карточки хода
+/// (`LinkData::busy` — «Проверить»), тем же правилом «операция побеждает», каким
 /// уже живёт `panel::card`. Одна функция на обе дороги (`tray_state_now` в
 /// `mod.rs` и подсказка в `sync_tray`), а не её условие, переписанное
 /// дважды, — второй счёт одного вопроса уже стоил этой ветке шести находок.
 ///
 /// **Круг правок 1, Important ревью.** Прежняя редакция спрашивала только
-/// `ui.progress.is_none()` — тот же признак, что держит `panel::card`
+/// `LinkData::progress.is_none()` — тот же признак, что держит `panel::card`
 /// (значок), но не тот, что держит сам `tray_state_now` (он гасит занятость
-/// РАНЬШЕ, проверкой `ui.busy.is_some()`, и к карточке за `progress` даже не
-/// доходит). «Проверить» ставит `ui.busy` БЕЗ `ui.progress`: значок уже
-/// говорил «Проверяю…» (жёлтый, по `ui.busy`), а подсказка — эту функцию
+/// РАНЬШЕ, проверкой `LinkData::busy.is_some()`, и к карточке за `progress` даже не
+/// доходит). «Проверить» ставит `LinkData::busy` БЕЗ `LinkData::progress`: значок уже
+/// говорил «Проверяю…» (жёлтый, по `LinkData::busy`), а подсказка — эту функцию
 /// позвав напрямую из `sync_tray`, в обход занятости значка — успевала
 /// отдать слова стука: два органа одного окна говорили разное одновременно.
-/// Добавленная проверка `ui.busy.is_none()` — тот же признак, что у значка,
+/// Добавленная проверка `LinkData::busy.is_none()` — тот же признак, что у значка,
 /// не второй его пересчёт.
-pub(crate) fn knocking_now(ui: &Ui) -> bool {
-    ui.busy.is_none() && ui.progress.is_none() && anything_knocking(ui)
+pub(crate) fn knocking_now(ui: &Ui, d: &LinkData) -> bool {
+    d.busy.is_none() && d.progress.is_none() && anything_knocking(ui, d)
 }
 
 /// Слова подсказки значка, когда стучится партнёр или агент — одни на
@@ -550,7 +550,7 @@ fn toggle_enabled(locked: bool, on: bool) -> bool {
 /// сеанс под её ногами — у смены режима этой защиты не было (находка
 /// целостного ревью).
 ///
-/// `ui.publishing.is_some()` — круг починки 5 задачи 16, ruling а: идущая
+/// `LinkData::publishing.is_some()` — круг починки 5 задачи 16, ruling а: идущая
 /// публикация — та же гонка, что идущая операция, только над httpd, а не
 /// над toml, и дёргать текущее соединение (переключение, смена режима)
 /// посреди неё нельзя — результат публикации, пришедший уже после
@@ -562,8 +562,8 @@ fn toggle_enabled(locked: bool, on: bool) -> bool {
 /// удаление» (Minor 5 ревью): `save::delete_blocked_reason` зовёт её же, а
 /// не свою копию тройного `||` — второй счёт того же самого молча
 /// разошёлся бы с этим, когда здесь появится четвёртое поле занятости.
-pub(crate) fn mode_change_blocked(ui: &Ui) -> bool {
-    ui.busy.is_some() || ui.progress.is_some() || ui.publishing.is_some()
+pub(crate) fn mode_change_blocked(d: &LinkData) -> bool {
+    d.busy.is_some() || d.progress.is_some() || d.publishing.is_some()
 }
 
 /// Слово о том, что идёт прямо сейчас — для отказа «Сделать текущим»
@@ -572,10 +572,10 @@ pub(crate) fn mode_change_blocked(ui: &Ui) -> bool {
 /// «да» — порядок проверки внутри тот же, что у неё: операция (есть
 /// карточка хода) важнее проверки (занято без карточки хода), а публикация
 /// проверяется последней — её одну можно начать и без операции/проверки.
-pub(crate) fn busy_now_word(ui: &Ui) -> &'static str {
-    if ui.progress.is_some() {
+pub(crate) fn busy_now_word(d: &LinkData) -> &'static str {
+    if d.progress.is_some() {
         "операция"
-    } else if ui.busy.is_some() {
+    } else if d.busy.is_some() {
         "проверка"
     } else {
         "публикация базы"
@@ -597,8 +597,8 @@ pub(crate) fn busy_now_word(ui: &Ui) -> &'static str {
 /// `retry` — ЧТО повторить, уже готовыми словами для человека («удаление»,
 /// «смену режима», «„Сделать текущим“»): различается только оно, вся
 /// остальная формулировка одна и правится в одном месте.
-pub(crate) fn busy_refusal(ui: &Ui, retry: &str) -> String {
-    format!("Сейчас идёт {} — подождите её завершения и повторите {retry}.", busy_now_word(ui))
+pub(crate) fn busy_refusal(d: &LinkData, retry: &str) -> String {
+    format!("Сейчас идёт {} — подождите её завершения и повторите {retry}.", busy_now_word(d))
 }
 
 /// Поднимать ли сеанс ОБРАТНО после того, как его погасили, а дело не
@@ -830,7 +830,7 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
 /// режима (`apply_mode`) и переключения текущего соединения
 /// (`apply_switch_current`, Critical ревью круга починки 2 задачи 16).
 /// Пересчёт готовности и замка (`run_readiness`) — ПЕРВЫМ: от него зависит
-/// и `ui.gate`, который читает `raise_session_after_mode_change` ниже, и
+/// и `LinkData::gate`, который читает `raise_session_after_mode_change` ниже, и
 /// сама карточка состояния. Для смены режима это второй такой пересчёт
 /// подряд (первый уже сделал `save_host` внутри себя) — цена заведомо
 /// меньше третьего пути записи, а для переключения текущего он единственный
@@ -858,8 +858,10 @@ fn recycle_session(cx: &mut App) {
     stop_session(cx);
     let ui = cx.global::<Ui>();
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
-    if should_raise_session(was_enabled, &ui.cfg.current().mode, ui.gate.as_deref()) {
-        if let Err(e) = start_session(cx.global_mut::<Ui>()) {
+    let mode = ui.cfg.current().mode.clone();
+    let gate = conn(cx).gate.clone();
+    if should_raise_session(was_enabled, &mode, gate.as_deref()) {
+        if let Err(e) = start_session(cx) {
             note_line(cx, Line { kind: Kind::Fail, text: e });
         }
     }
@@ -914,8 +916,8 @@ pub(crate) fn switch_current_outcome(blocked: bool, needs_confirm: bool) -> Swit
 /// `false` — смена не состоялась из-за идущей операции; тем же смыслом,
 /// что `request_current_mode_change`.
 pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
+    let blocked = mode_change_blocked(conn(cx));
     let ui = cx.global::<Ui>();
-    let blocked = mode_change_blocked(ui);
     // Имени может не быть в списке (опечатка, файл изменился руками, пока
     // окно было открыто) — у `switch_current` уже есть свой осмысленный
     // отказ словами, и спрашивать «переключить?» о карточке, которой нет,
@@ -934,7 +936,7 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
     // неправильный вопрос учит жать «да» не читая, это хуже отсутствия
     // вопроса.
     let old_path = ui.cfg.current().base_path.clone();
-    match switch_current_outcome(blocked, save_needs_confirm(ui, &new_host)) {
+    match switch_current_outcome(blocked, save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_host)) {
         SwitchCurrentOutcome::Blocked => false,
         SwitchCurrentOutcome::Proceed => {
             apply_switch_current(cx, name);
@@ -993,7 +995,7 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
 /// записи (не только `Connection`: `Ctx` несёт `Cfg`, и его `.current()`
 /// должен указывать на старую карточку по имени, которое мы покидаем).
 ///
-/// Признак `ui.raised_publication` сбрасывается ТОЛЬКО по удаче
+/// Признак `LinkData::raised_publication` сбрасывается ТОЛЬКО по удаче
 /// (`Ok(true)`) — на отказе (`Err`) или на «и так не наша публикация»
 /// (`Ok(false)`, не должно случаться при согласованном признаке, но не
 /// повод учить признак забывать) он остаётся как был, чтобы выключение и
@@ -1002,7 +1004,7 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
 ///
 /// Гонку результата публикации, пришедшего уже после переключения,
 /// отдельно не лечим: предусловие (`mode_change_blocked` с
-/// `ui.publishing.is_some()`, ruling а) не даёт переключиться, пока
+/// `LinkData::publishing.is_some()`, ruling а) не даёт переключиться, пока
 /// публикация идёт — значит поздний результат может прийти только от
 /// публикации, начатой уже ПОСЛЕ переключения, и это законный случай, не
 /// гонка.
@@ -1037,12 +1039,12 @@ enum ApplySwitchCurrent {
     Proceed(String),
 }
 
-fn apply_switch_current_decision(ui: &Ui, name: &str) -> ApplySwitchCurrent {
-    if mode_change_blocked(ui) {
+fn apply_switch_current_decision(d: &LinkData, name: &str) -> ApplySwitchCurrent {
+    if mode_change_blocked(d) {
         // Те же слова, что у отказа ДО вопроса (`panel::run_link_act`,
         // `LinkAct::MakeCurrent`) — находка начала этой же задачи: один
         // повод молчать об одном и том же двумя разными фразами незачем.
-        ApplySwitchCurrent::Blocked(busy_refusal(ui, "«Сделать текущим»"))
+        ApplySwitchCurrent::Blocked(busy_refusal(d, "«Сделать текущим»"))
     } else {
         ApplySwitchCurrent::Proceed(name.to_string())
     }
@@ -1059,7 +1061,7 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     // их видно только внутри `Proceed`, и имя, которым она пишет, приходит
     // ИЗ НЕГО, а не из параметра этой функции — последний только донёс его
     // до решения, второй раз его в записи не читают.
-    let name = match apply_switch_current_decision(cx.global::<Ui>(), name) {
+    let name = match apply_switch_current_decision(conn(cx), name) {
         ApplySwitchCurrent::Blocked(why) => {
             note_line(cx, Line { kind: Kind::Fail, text: why });
             cx.refresh_windows();
@@ -1077,7 +1079,8 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     };
     if written.what.stop_old {
         match crate::ops_host::stop_own_publication(&written.old_ctx) {
-            Ok(true) => cx.global_mut::<Ui>().raised_publication = false,
+            // Кадра не просим: «подняли ли мы публикацию» на экране не живёт.
+            Ok(true) => conn_update(cx, |d, _| d.raised_publication = false),
             Ok(false) => {} // признак и ctx разошлись бы — не трогаем его, разберётся следующая попытка
             Err(e) => {
                 note_line(cx, Line { kind: Kind::Warn, text: format!("HTTP-сервис прежней базы не остановлен: {e:#}") });
@@ -1085,7 +1088,7 @@ fn apply_switch_current(cx: &mut App, name: &str) {
         }
     }
     if written.what.raise_new {
-        ensure_publication_now(cx.global_mut::<Ui>());
+        ensure_publication_now(cx);
     }
     recycle_session(cx);
     // Каталог проекта — заново (Important 6 ревью всей ветки). `refresh_project`
@@ -1123,7 +1126,7 @@ fn write_switch_current(cx: &mut App, name: &str) -> Result<SwitchCurrentWrite, 
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
     let old_cfg = ui.cfg.clone();
     let old_host = old_cfg.current().clone();
-    let raised_publication = ui.raised_publication;
+    let raised_publication = conn(cx).raised_publication;
     switch_current(cx, name)?;
     let ui = cx.global::<Ui>();
     let base_changed = descriptor_changed(ui.cfg.current(), &old_host);
@@ -1174,10 +1177,10 @@ fn publication_after_switch(base_changed: bool, was_enabled: bool, raised_public
 /// `false` — смена не состоялась из-за идущей операции; карточка сообщает об
 /// этом строкой в журнал.
 pub(crate) fn request_current_mode_change(cx: &mut App, mode: &'static str) -> bool {
-    let ui = cx.global::<Ui>();
-    if mode_change_blocked(ui) {
+    if mode_change_blocked(conn(cx)) {
         return false;
     }
+    let ui = cx.global::<Ui>();
     let current = ui.cfg.current().mode.clone();
     if mode == current {
         return true;
@@ -1186,7 +1189,8 @@ pub(crate) fn request_current_mode_change(cx: &mut App, mode: &'static str) -> b
     host.mode = mode.into();
     // Спрашивать не о чем (или спросить негде — окна сейчас нет) — пишем
     // сразу.
-    if !save_needs_confirm(ui, &host) || ui.window.is_none() {
+    let hidden = ui.window.is_none();
+    if !save_needs_confirm(cx.global::<Ui>(), conn(cx), &host) || hidden {
         apply_mode(cx, mode);
         return true;
     }
@@ -1219,10 +1223,10 @@ pub(crate) fn request_current_mode_change(cx: &mut App, mode: &'static str) -> b
 /// `false` — смена не состоялась из-за идущей операции; вызывающий решает, как
 /// об этом сказать (карточка — строкой в журнал словами `busy_now_word`).
 pub(crate) fn request_current_publication_change(cx: &mut App, publication: &'static str) -> bool {
-    let ui = cx.global::<Ui>();
-    if mode_change_blocked(ui) {
+    if mode_change_blocked(conn(cx)) {
         return false;
     }
+    let ui = cx.global::<Ui>();
     let current = ui.cfg.current().publication.clone();
     if publication == current {
         return true;
@@ -1231,7 +1235,8 @@ pub(crate) fn request_current_publication_change(cx: &mut App, publication: &'st
     host.publication = publication.into();
     // Спрашивать не о чем (или спросить негде — окна сейчас нет) — пишем
     // сразу, тем же приёмом, что у режима выше.
-    if !save_needs_confirm(ui, &host) || ui.window.is_none() {
+    let hidden = ui.window.is_none();
+    if !save_needs_confirm(cx.global::<Ui>(), conn(cx), &host) || hidden {
         apply_publication(cx, publication);
         return true;
     }
@@ -1323,8 +1328,11 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
             note_line(cx, Line { kind: Kind::Fail, text: format!("{e:#}") });
             return;
         }
+        // Кадра не просим: «подняли ли мы публикацию» на экране не живёт, а
+        // адрес строкой ниже — живёт, и за него просит `refresh_windows`
+        // вызывающего (поле `cfg` ещё в глобале).
+        conn_update(cx, |d, _| d.raised_publication = false);
         let ui = cx.global_mut::<Ui>();
-        ui.raised_publication = false;
         // Выведенный от каталога базы адрес в toml написали мы, а не человек
         // (`carried_base_url` в обычном режиме). Принять его за ответ нельзя:
         // в этом режиме он ничего не вписывал, а проба по нашей догадке ушла
@@ -1340,9 +1348,10 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
     match save_host(cx, host) {
         Ok(()) => {
             stop_session(cx);
-            let ui = cx.global::<Ui>();
-            if raise_session_after_mode_change(&ui.cfg.current().mode, ui.gate.as_deref()) {
-                if let Err(e) = start_session(cx.global_mut::<Ui>()) {
+            let mode = cx.global::<Ui>().cfg.current().mode.clone();
+            let gate = conn(cx).gate.clone();
+            if raise_session_after_mode_change(&mode, gate.as_deref()) {
+                if let Err(e) = start_session(cx) {
                     note_line(cx, Line { kind: Kind::Fail, text: e });
                 }
             }
@@ -1463,7 +1472,7 @@ fn apply_access(cx: &mut App, access: &'static str) {
             // `Cfg::with_access` и существует. Так ужесточение доходит до
             // работающего ребёнка даже тогда, когда остальные поля в окне
             // ещё негодны.
-            if let Some(s) = &cx.global::<Ui>().session {
+            if let Some(s) = &conn(cx).session {
                 s.update_cfg(s.cfg_now().with_access(access));
             }
             let mut label = access;
@@ -1528,7 +1537,7 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
             // Пока проверка (или установка) идёт, пункт меню только
             // показывает вкладку: второй прогон поверх первого путал бы
             // `busy` и писал бы отчёт дважды.
-            if cx.global::<Ui>().busy.is_none() {
+            if conn(cx).busy.is_none() {
                 run_check(cx);
             } else {
                 cx.refresh_windows();
@@ -1542,9 +1551,10 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
             // починки 1 задачи 6), у защищаемого действия, а не у
             // вызывающего — второй вызывающий иначе открыл бы ту же дверь
             // без присмотра.
+            let blocked = mode_change_blocked(conn(cx));
             let ui = cx.global::<Ui>();
             let current = ui.cfg.access().to_string();
-            if mode_change_blocked(ui) || access == current {
+            if blocked || access == current {
                 if let Some(tray) = &ui.tray {
                     tray.set_access(&current);
                 }
@@ -1621,6 +1631,7 @@ mod tests {
     use crate::cfg::Connection;
     use crate::editors;
     use crate::gui::theme;
+    use crate::gui::{conn, conn_of, LinkData};
     use crate::gui::{Busy, Running, Which, TRAY_PNG};
     use common::Phase;
     use std::time::Instant;
@@ -1837,29 +1848,30 @@ mod tests {
 
     #[test]
     fn mode_switch_is_blocked_while_an_operation_or_a_check_runs() {
-        let mut ui = Ui::for_test();
-        assert!(!mode_change_blocked(&ui), "в покое ничего не мешает");
-        ui.busy = Some(Busy::Project);
-        assert!(mode_change_blocked(&ui), "идёт экспорт/импорт");
-        ui.busy = None;
-        assert!(!mode_change_blocked(&ui));
-        // Повторная находка ревью: тест никогда не заводил `ui.progress` —
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
+        assert!(!mode_change_blocked(&d), "в покое ничего не мешает");
+        d.busy = Some(Busy::Project);
+        assert!(mode_change_blocked(&d), "идёт экспорт/импорт");
+        d.busy = None;
+        assert!(!mode_change_blocked(&d));
+        // Повторная находка ревью: тест никогда не заводил `d.progress` —
         // без этого случая он прошёл бы и без ветки `progress.is_some()` в
         // `mode_change_blocked` (т.е. не поймал бы её удаление).
         let now = Instant::now();
-        ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert!(mode_change_blocked(&ui), "идёт операция с карточкой хода");
-        ui.progress = None;
-        assert!(!mode_change_blocked(&ui));
+        d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
+        assert!(mode_change_blocked(&d), "идёт операция с карточкой хода");
+        d.progress = None;
+        assert!(!mode_change_blocked(&d));
         // Круг починки 5 задачи 16, ruling а: идущая публикация — тот же
         // счёт, одна дверь на смену режима и на переключение текущего
         // (`request_current_mode_change`, `request_switch_current`), а не
         // два похожих. Без этой ветки тест прошёл бы и до правки — находка
         // ровно в её отсутствии.
-        ui.publishing = Some(now);
-        assert!(mode_change_blocked(&ui), "идёт публикация — дёргать текущее соединение нельзя");
-        ui.publishing = None;
-        assert!(!mode_change_blocked(&ui));
+        d.publishing = Some(now);
+        assert!(mode_change_blocked(&d), "идёт публикация — дёргать текущее соединение нельзя");
+        d.publishing = None;
+        assert!(!mode_change_blocked(&d));
     }
 
     /// Important 1 круга починки 1 задачи 5 — мина в ветви ОТКАЗА `save_host`.
@@ -1903,17 +1915,18 @@ mod tests {
     /// спрашивает.
     #[test]
     fn the_publication_door_counts_busy_with_the_same_single_count_and_word() {
-        let mut ui = Ui::for_test();
-        assert!(!mode_change_blocked(&ui), "в покое ничего не мешает");
-        ui.publishing = Some(Instant::now());
-        assert!(mode_change_blocked(&ui), "идёт публикация — смена публикации текущей карточки не состоится");
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
+        assert!(!mode_change_blocked(&d), "в покое ничего не мешает");
+        d.publishing = Some(Instant::now());
+        assert!(mode_change_blocked(&d), "идёт публикация — смена публикации текущей карточки не состоится");
         // И отказ назовёт, что именно идёт, а не «операцию» вообще: то же
         // слово берёт карточка (`panel::answer_card`), что и отказ
         // «Сделать текущим».
-        assert_eq!(busy_now_word(&ui), "публикация базы");
-        ui.publishing = None;
-        ui.busy = Some(Busy::Project);
-        assert!(mode_change_blocked(&ui), "идёт проверка — тот же счёт, не второй");
+        assert_eq!(busy_now_word(&d), "публикация базы");
+        d.publishing = None;
+        d.busy = Some(Busy::Project);
+        assert!(mode_change_blocked(&d), "идёт проверка — тот же счёт, не второй");
     }
 
     /// Пункт трея и переключатель окна запираются одним замком и расходиться
@@ -1950,38 +1963,40 @@ mod tests {
 
         let now = Instant::now();
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg.current_mut().mode = "local".into();
-        ui.link = State::Up { since: now };
+        d.link = State::Up { since: now };
         // `Ui::for_test` считает замок по каталогу теста, и там он заперт
         // (ни инструментов, ни платформы) — а речь здесь про цвет значка при
         // открытом замке; запертый проверяется ниже отдельно.
-        ui.gate = None;
+        d.gate = None;
         let fail = Verdict::NotReady(Check::fail("проект", "не разложен", "1c-connect install"));
 
         ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "всё сошлось — зелёный");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "всё сошлось — зелёный");
         // Вердикт провален — своё состояние, и зелёным оно не бывает.
         ui.verdict = fail.clone();
-        assert_eq!(tray_state_now(&ui, now), TrayState::Warn);
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn);
         // Вердикт ещё не посчитан — «занято», не зелёный.
         ui.verdict = Verdict::Checking;
-        assert_eq!(tray_state_now(&ui, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
         // Идёт операция — побеждает она, даже поверх провалившегося вердикта.
         ui.verdict = fail.clone();
-        ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert_eq!(tray_state_now(&ui, now), TrayState::Busy);
-        ui.progress = None;
+        d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
+        d.progress = None;
         // Идёт проверка — карточки хода у неё нет, но значку это занятость.
-        ui.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, now), TrayState::Busy);
-        ui.busy = None;
+        d.busy = Some(Busy::Check);
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
+        d.busy = None;
         // Замок и выключенное обслуживание — серый.
         ui.verdict = Verdict::Ready;
-        ui.gate = Some("не задан пользователь базы".into());
-        assert_eq!(tray_state_now(&ui, now), TrayState::Off);
-        ui.gate = None;
-        ui.link = State::Off;
-        assert_eq!(tray_state_now(&ui, now), TrayState::Off);
+        d.gate = Some("не задан пользователь базы".into());
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Off);
+        d.gate = None;
+        d.link = State::Off;
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Off);
     }
 
     /// Задача 7 работы 7.12: при свёрнутом в трей окне стук агента уходил в
@@ -2006,28 +2021,32 @@ mod tests {
 
         // Агент: карточка «всё на одной машине», обслуживание включено, вопросов к готовности нет.
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg.current_mut().mode = "local".into();
         ui.cfg.current_mut().role = "accept".into();
-        ui.link = State::Up { since: now };
-        ui.gate = None;
+        d.link = State::Up { since: now };
+        d.gate = None;
         ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "пока не стучали — обычный зелёный");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "пока не стучали — обычный зелёный");
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
-        assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
 
         ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "ответили — вернулся в прежнее");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "ответили — вернулся в прежнее");
 
         // Партнёр: та же мера, другая дорога к ней — заявка К КАРТОЧКЕ, не к гостю.
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg.current_mut().mode = "tunnel".into();
         ui.cfg.current_mut().role = "accept".into();
-        ui.link = State::Up { since: now };
-        ui.gate = None;
+        d.link = State::Up { since: now };
+        d.gate = None;
         ui.verdict = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, now), TrayState::Up);
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up);
 
         let card = ui.cfg.current().clone();
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2041,14 +2060,14 @@ mod tests {
             },
         };
         ui.waiting.take(Pending::new(request, tx));
-        assert_eq!(tray_state_now(&ui, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
         ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, now), TrayState::Up, "ответили — вернулся в прежнее");
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Up, "ответили — вернулся в прежнее");
     }
 
-    /// Круг правок 1, Important ревью: «Проверить» ставит `ui.busy` БЕЗ карточки хода (`ui.progress`) — значок
+    /// Круг правок 1, Important ревью: «Проверить» ставит `d.busy` БЕЗ карточки хода (`d.progress`) — значок
     /// (`tray_state_now`) гасит занятость РАНЬШЕ именно этим признаком, а старая `knocking_now` спрашивала только
-    /// `ui.progress.is_none()`. Значок уже говорил «Проверяю…» (жёлтый), а подсказка (`sync_tray`, минуя занятость
+    /// `d.progress.is_none()`. Значок уже говорил «Проверяю…» (жёлтый), а подсказка (`sync_tray`, минуя занятость
     /// значка) успевала отдать слова стука — два органа одного окна говорили разное одновременно.
     #[test]
     fn a_check_in_progress_and_a_knock_do_not_split_the_icon_from_the_tooltip() {
@@ -2060,20 +2079,22 @@ mod tests {
         let key = iroh::SecretKey::from_bytes(&[11; 32]).public();
 
         let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         ui.cfg.current_mut().mode = "local".into();
         ui.cfg.current_mut().role = "accept".into();
-        ui.link = State::Up { since: now };
-        ui.gate = None;
+        d.link = State::Up { since: now };
+        d.gate = None;
         ui.verdict = Verdict::Ready;
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
 
         // Идёт проверка — карточки хода у неё нет, но значку (и подсказке) это та же занятость.
-        ui.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, now), TrayState::Busy, "занятость побеждает даже поверх стука");
+        d.busy = Some(Busy::Check);
+        assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy, "занятость побеждает даже поверх стука");
         assert!(
-            !knocking_now(&ui),
+            !knocking_now(&ui, &d),
             "подсказка обязана увидеть ту же занятость, что и значок — иначе она отдаст слова стука поверх жёлтого «Проверяю…»"
         );
     }
@@ -2134,20 +2155,22 @@ mod tests {
     /// это, а не только сам факт разрешения.
     #[test]
     fn switching_current_rechecks_the_precondition_at_apply_time() {
-        let mut ui = Ui::for_test();
+        let ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         let current_before = ui.cfg.current.clone();
-        assert!(!mode_change_blocked(&ui), "в покое предусловие проходит — тест должен ловить именно занятость");
+        assert!(!mode_change_blocked(&d), "в покое предусловие проходит — тест должен ловить именно занятость");
 
-        ui.busy = Some(Busy::Project);
-        match apply_switch_current_decision(&ui, "Ромашка") {
+        d.busy = Some(Busy::Project);
+        match apply_switch_current_decision(&d, "Ромашка") {
             ApplySwitchCurrent::Blocked(why) => assert!(why.contains("проверка") && why.contains("Сделать текущим"), "{why}"),
             ApplySwitchCurrent::Proceed(_) => panic!("занятость обязана отказать, а не разрешить запись"),
         }
         assert_eq!(ui.cfg.current, current_before, "отказ не трогает текущее соединение");
 
-        ui.busy = None;
+        d.busy = None;
         assert_eq!(
-            apply_switch_current_decision(&ui, "Ромашка"),
+            apply_switch_current_decision(&d, "Ромашка"),
             ApplySwitchCurrent::Proceed("Ромашка".to_string()),
             "в покое запись разрешена, и несёт то же имя"
         );
@@ -2301,7 +2324,6 @@ mod tests {
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg.current_mut().publication = "auto".into();
-                ui.raised_publication = true;
                 ui.cfg.connections.push(Connection {
                     name: "Ромашка".into(),
                     base_path: "C:\\Bases\\Ромашка".into(),
@@ -2312,6 +2334,7 @@ mod tests {
                 crate::gui::with_params_file(ui);
             },
             |cx| {
+                conn_of(cx, |d| d.raised_publication = true);
                 let written = write_switch_current(cx, "Ромашка").unwrap();
 
                 assert!(written.what.stop_old, "старая карточка auto держала свой httpd — гасить обязаны");
@@ -2336,7 +2359,6 @@ mod tests {
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg.current_mut().publication = "auto".into();
-                ui.raised_publication = true;
                 ui.cfg.connections.push(Connection {
                     name: "Ромашка".into(),
                     base_path: "C:\\Bases\\Ромашка".into(),
@@ -2347,10 +2369,11 @@ mod tests {
                 crate::gui::with_params_file(ui);
             },
             |cx| {
+                conn_of(cx, |d| d.raised_publication = true);
                 write_switch_current(cx, "Ромашка").unwrap();
 
                 assert!(
-                    cx.global::<Ui>().raised_publication,
+                    conn(cx).raised_publication,
                     "решение, сбрасывать ли признак, принимает вызывающий по результату гашения, не эта функция"
                 );
             },
@@ -2363,16 +2386,17 @@ mod tests {
     /// операции/проверки).
     #[test]
     fn busy_now_word_names_the_operation_the_check_or_the_publication() {
-        let mut ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
         let now = Instant::now();
-        ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert_eq!(busy_now_word(&ui), "операция");
-        ui.progress = None;
-        ui.busy = Some(Busy::Project);
-        assert_eq!(busy_now_word(&ui), "проверка");
-        ui.busy = None;
-        ui.publishing = Some(now);
-        assert_eq!(busy_now_word(&ui), "публикация базы");
+        d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
+        assert_eq!(busy_now_word(&d), "операция");
+        d.progress = None;
+        d.busy = Some(Busy::Project);
+        assert_eq!(busy_now_word(&d), "проверка");
+        d.busy = None;
+        d.publishing = Some(now);
+        assert_eq!(busy_now_word(&d), "публикация базы");
     }
 
     /// Требование ревью всей ветки к отложенному: фраза «Сейчас идёт <что> —
@@ -2391,18 +2415,20 @@ mod tests {
     /// файла).
     #[test]
     fn every_busy_door_speaks_one_phrase() {
-        let mut ui = Ui::for_test();
-        ui.publishing = Some(Instant::now());
+        let ui = Ui::for_test();
+        #[allow(unused_mut)]
+        let mut d = LinkData::new(None);
+        d.publishing = Some(Instant::now());
         // Хвост называет действие и кончается точкой — у ВСЕХ, какое бы
         // действие ни подставили.
         for retry in ["удаление", "смену режима", "смену публикации", "«Сделать текущим»"]
         {
-            let said = busy_refusal(&ui, retry);
+            let said = busy_refusal(&d, retry);
             assert_eq!(said, format!("Сейчас идёт публикация базы — подождите её завершения и повторите {retry}."), "{said}");
         }
         // И обе достижимые двери берут фразу оттуда, а не пишут свою.
-        assert_eq!(apply_switch_current_decision(&ui, "Buh"), ApplySwitchCurrent::Blocked(busy_refusal(&ui, "«Сделать текущим»")));
-        assert_eq!(crate::gui::save::delete_blocked_reason(&ui, "Buh"), Some(busy_refusal(&ui, "удаление")));
+        assert_eq!(apply_switch_current_decision(&d, "Buh"), ApplySwitchCurrent::Blocked(busy_refusal(&d, "«Сделать текущим»")));
+        assert_eq!(crate::gui::save::delete_blocked_reason(&ui, &d, "Buh"), Some(busy_refusal(&d, "удаление")));
     }
 
     /// Important 1 ревью всей ветки: удаление карточки гасит сеанс ДО записи,

@@ -255,18 +255,19 @@ fn saving_a_new_base_restarts_the_session_and_writes_one_journal_line() {
         // должна трогать настоящий httpd/1cv8 этой машины — тест про
         // перезапуск сеанса, не про публикацию.
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        let gen_before = ui_of(cx).session_gen;
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
         let log_before = journal_lines(cx).len();
         let mut host = ui_of(cx).cfg.current().clone();
         host.base_path = "C:\\Bases\\Other".into();
         save_host(cx, host).unwrap();
-        assert_eq!(ui_of(cx).session_gen, gen_before + 1, "сеанс перезапущен один раз");
+        assert_eq!(conn(cx).session_gen, gen_before + 1, "сеанс перезапущен один раз");
         let new_lines = &journal_lines(cx)[log_before..];
         assert_eq!(new_lines.len(), 1, "{new_lines:?}");
         assert_eq!(new_lines[0].text, "Доступ к 1С перезапущен: база C:\\Bases\\Other");
-        assert!(ui_of(cx).session.is_some());
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        assert!(conn(cx).session.is_some());
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -281,17 +282,18 @@ fn saving_a_new_base_in_local_mode_keeps_the_session_and_does_not_restart() {
         // `Session::update_cfg`.
         ui_of(cx).cfg.current_mut().mode = "local".into();
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        let gen_before = ui_of(cx).session_gen;
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
         let log_before = journal_lines(cx).len();
         let mut host = ui_of(cx).cfg.current().clone();
         host.base_path = "C:\\Bases\\Other".into();
         save_host(cx, host).unwrap();
-        assert_eq!(ui_of(cx).session_gen, gen_before, "сеанс не перезапущен");
+        assert_eq!(conn(cx).session_gen, gen_before, "сеанс не перезапущен");
         let new_lines = &journal_lines(cx)[log_before..];
         assert_eq!(new_lines.len(), 1, "{new_lines:?}");
         assert_eq!(new_lines[0].text, "Доступ к 1С: параметры обновлены, база C:\\Bases\\Other");
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -303,15 +305,16 @@ fn saving_unchanged_fields_does_not_restart_a_live_session() {
         // окно — `tray::on_menu` перезапускает сеанс сама следом, отдельным
         // путём; лишнего перезапуска (и лишней строки «MCP перезапущены») на
         // стороне `save_host` здесь быть не должно.
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        let gen_before = ui_of(cx).session_gen;
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
         let log_before = journal_lines(cx).len();
         let mut host = ui_of(cx).cfg.current().clone();
         host.mode = "local".into();
         save_host(cx, host).unwrap();
-        assert_eq!(ui_of(cx).session_gen, gen_before);
+        assert_eq!(conn(cx).session_gen, gen_before);
         assert_eq!(journal_lines(cx).len(), log_before);
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -375,13 +378,17 @@ fn saving_away_a_cold_condition_asks_first() {
         // И то же через настоящий вход окна. Поле берём такое, которого нет в
         // списке «сменилась ли база» (`database_changed`), иначе вопрос
         // пришёл бы по старому поводу и ничего бы не доказал.
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        ui_of(cx).gate = None;
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        conn_of(cx, |d| d.gate = None);
         let host = ui_of(cx).cfg.current().clone();
-        assert!(save_needs_confirm(ui_of(cx), &host), "туннель без адреса среды — обслуживание погаснет, вопрос обязателен");
-        ui_of(cx).gate = Some("в комплекте нет mcp-1c".into());
-        assert!(!save_needs_confirm(ui_of(cx), &host), "замок заперт и так — гасить нечего");
-        let _ = ui_of(cx).session.take().map(|s| s.stop());
+        assert!(
+            save_needs_confirm(cx.global::<Ui>(), conn(cx), &host),
+            "туннель без адреса среды — обслуживание погаснет, вопрос обязателен"
+        );
+        conn_of(cx, |d| d.gate = Some("в комплекте нет mcp-1c".into()));
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &host), "замок заперт и так — гасить нечего");
+        let _ = conn_of(cx, |d| d.session.take()).map(|s| s.stop());
     });
 }
 
@@ -394,19 +401,20 @@ fn saving_away_a_cold_condition_douses_the_card_too() {
     in_app(|cx| {
         ui_of(cx).cfg.current_mut().mode = "local".into();
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        ui_of(cx).link = State::Up { since: Instant::now() };
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        conn_of(cx, |d| d.link = State::Up { since: Instant::now() });
         // До правки замок был открыт — тот самый случай, ради которого
         // «Сохранить» и спрашивает подтверждение (в каталоге теста он заперт
         // сам по себе, поэтому состояние задаём явно).
-        ui_of(cx).gate = None;
+        conn_of(cx, |d| d.gate = None);
         let log_before = journal_lines(cx).len();
         let mut host = ui_of(cx).cfg.current().clone();
         host.db_user = String::new();
         save_host(cx, host).unwrap();
-        assert!(ui_of(cx).gate.is_some(), "после правки условие пропало");
+        assert!(conn(cx).gate.is_some(), "после правки условие пропало");
         assert!(!ui_of(cx).enabled.load(Ordering::Relaxed), "обслуживание погашено");
-        assert_eq!(ui_of(cx).link, State::Off, "карточка и переключатель обязаны показать «выключено»");
+        assert_eq!(conn(cx).link, State::Off, "карточка и переключатель обязаны показать «выключено»");
         // Строка про гашение ровно одна (про обновлённые параметры рядом —
         // своя и законная: это другое событие).
         let lines = journal_lines(cx);
@@ -415,7 +423,7 @@ fn saving_away_a_cold_condition_douses_the_card_too() {
         // каталоге теста не выполнено сразу несколько — здесь проверяется сам
         // факт гашения со строкой, а список условий стережёт `gate::tests`.
         assert_eq!(doused.len(), 1, "{:?}", &journal_lines(cx)[log_before..]);
-        let _ = ui_of(cx).session.take().map(|s| s.stop());
+        let _ = conn_of(cx, |d| d.session.take()).map(|s| s.stop());
     });
 }
 
@@ -424,12 +432,13 @@ fn save_needs_confirm_only_when_all_three_hold() {
     in_app(|cx| {
         // Три условия сразу: база меняется, MCP включены, сеанс жив —
         // вопрос нужен.
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
         assert!(ui_of(cx).enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
         let mut new_base = ui_of(cx).cfg.current().clone();
         new_base.base_path = "C:\\Bases\\Other".into();
-        assert!(save_needs_confirm(ui_of(cx), &new_base));
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -474,35 +483,37 @@ fn descriptor_changed_ignores_credentials_but_database_changed_does_not() {
 #[test]
 fn save_needs_confirm_fires_on_a_password_only_change_too() {
     in_app(|cx| {
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
         let mut new_password = ui_of(cx).cfg.current().clone();
         new_password.db_password = "другой-пароль".into();
-        assert!(save_needs_confirm(ui_of(cx), &new_password));
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_password));
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
 #[test]
 fn save_needs_confirm_is_false_on_each_near_miss() {
     in_app(|cx| {
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
         let mut new_base = ui_of(cx).cfg.current().clone();
         new_base.base_path = "C:\\Bases\\Other".into();
 
         // Промах 1: MCP выключены.
         ui_of(cx).enabled.store(false, Ordering::Relaxed);
-        assert!(!save_needs_confirm(ui_of(cx), &new_base));
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
         ui_of(cx).enabled.store(true, Ordering::Relaxed);
 
         // Промах 2: база та же, поменялось другое поле — оно не входит в
         // список, что решает «изменилась ли база» (`database_changed`).
         let mut other_field = ui_of(cx).cfg.current().clone();
         other_field.project = "D:\\other\\proj".into();
-        assert!(!save_needs_confirm(ui_of(cx), &other_field));
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &other_field));
 
         // Промах 3: сеанса нет.
-        let session = ui_of(cx).session.take().unwrap();
-        assert!(!save_needs_confirm(ui_of(cx), &new_base));
+        let session = conn_of(cx, |d| d.session.take()).unwrap();
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
         let _ = session.stop();
     });
 }
@@ -514,14 +525,15 @@ fn declining_the_confirmation_leaves_the_toml_untouched() {
         // звать `save_host` вовсе — отказ ничего не пишет, поля окна
         // остаются как человек их оставил (сюда это проверяется тем, что
         // toml не тронут без явного вызова `save_host`).
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
         let before = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok();
         let mut new_base = ui_of(cx).cfg.current().clone();
         new_base.base_path = "C:\\Bases\\Other".into();
-        assert!(save_needs_confirm(ui_of(cx), &new_base), "сценарий должен требовать вопрос");
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base), "сценарий должен требовать вопрос");
         // Отказ = не позвать save_host; toml как был.
         assert_eq!(std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok(), before);
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -1521,16 +1533,17 @@ fn switch_current_alone_does_not_touch_the_session_or_the_gate() {
             ..current
         });
         with_params_file(ui_of(cx));
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        let gen_before = ui_of(cx).session_gen;
-        let gate_before = ui_of(cx).gate.clone();
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
+        let gate_before = conn(cx).gate.clone();
 
         switch_current(cx, "Ромашка").unwrap();
 
-        assert_eq!(ui_of(cx).session_gen, gen_before, "switch_current не гасит и не перезапускает сеанс сам");
-        assert!(ui_of(cx).session.is_some(), "прежний сеанс остался висеть — перецикл делает вызывающий");
-        assert_eq!(ui_of(cx).gate, gate_before, "switch_current не пересчитывает замок сам");
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        assert_eq!(conn(cx).session_gen, gen_before, "switch_current не гасит и не перезапускает сеанс сам");
+        assert!(conn(cx).session.is_some(), "прежний сеанс остался висеть — перецикл делает вызывающий");
+        assert_eq!(conn(cx).gate, gate_before, "switch_current не пересчитывает замок сам");
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -2027,17 +2040,18 @@ fn a_card_with_a_value_from_a_hand_edited_file_still_switches() {
 fn a_card_switch_reaches_the_live_session_of_the_current_card() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
-        assert_eq!(ui_of(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(), "business", "сеанс стартовал на прежнем профиле");
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        assert_eq!(conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(), "business", "сеанс стартовал на прежнем профиле");
 
         set_profile(cx, "Buh", "developer").unwrap();
 
         assert_eq!(
-            ui_of(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(),
+            conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(),
             "developer",
             "живой сеанс увидел новый набор инструментов"
         );
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -2055,14 +2069,15 @@ fn a_switch_on_another_card_does_not_touch_the_live_session() {
             ..current
         });
         with_params_file(ui_of(cx));
-        ui_of(cx).session = Some(doomed_session(ui_of(cx)));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
 
         set_profile(cx, "Ромашка", "developer").unwrap();
 
-        let live = ui_of(cx).session.as_ref().unwrap().cfg_now();
+        let live = conn(cx).session.as_ref().unwrap().cfg_now();
         assert_eq!(live.by_name("Ромашка").unwrap().profile, "business", "ячейка сеанса не переписана чужой правкой");
         assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().profile, "developer", "а в файле и в памяти правка есть");
-        let _ = ui_of(cx).session.take().unwrap().stop();
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
@@ -2081,7 +2096,7 @@ fn deleting_the_current_card_is_refused_while_other_cards_exist() {
             ..current
         });
         with_params_file(ui_of(cx));
-        assert!(delete_blocked_reason(ui_of(cx), "Buh").unwrap().contains("сделайте текущим другое"));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
     });
 }
 
@@ -2091,7 +2106,7 @@ fn deleting_the_current_card_is_refused_while_other_cards_exist() {
 fn deleting_the_only_card_is_allowed_even_though_it_is_current() {
     let ui = Ui::for_test();
     with_params_file(&ui);
-    assert_eq!(delete_blocked_reason(&ui, "Buh"), None);
+    assert_eq!(delete_blocked_reason(&ui, &LinkData::new(None), "Buh"), None);
 }
 
 /// Отказ во время идущей операции, проверки или публикации называет, ЧТО
@@ -2111,17 +2126,19 @@ fn deleting_anything_is_refused_while_an_operation_is_running() {
         });
         with_params_file(ui_of(cx));
         let now = Instant::now();
-        ui_of(cx).progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert!(delete_blocked_reason(ui_of(cx), "Ромашка").unwrap().contains("операция"));
-        ui_of(cx).progress = None;
-        // Minor 8 ревью круга починки 1: третья ветвь занятости (`ui_of(cx).busy`,
+        conn_of(cx, |d| {
+            d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false })
+        });
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("операция"));
+        conn_of(cx, |d| d.progress = None);
+        // Minor 8 ревью круга починки 1: третья ветвь занятости (`conn(cx).busy`,
         // «проверка») тоже обязана отказывать — до этой правки из трёх ветвей
         // `tray::mode_change_blocked` проверялись только две.
-        ui_of(cx).busy = Some(Busy::Project);
-        assert!(delete_blocked_reason(ui_of(cx), "Ромашка").unwrap().contains("проверка"));
-        ui_of(cx).busy = None;
-        ui_of(cx).publishing = Some(now);
-        assert!(delete_blocked_reason(ui_of(cx), "Ромашка").unwrap().contains("публикация базы"));
+        conn_of(cx, |d| d.busy = Some(Busy::Project));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("проверка"));
+        conn_of(cx, |d| d.busy = None);
+        conn_of(cx, |d| d.publishing = Some(now));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("публикация базы"));
     });
 }
 
@@ -2131,7 +2148,7 @@ fn deleting_anything_is_refused_while_an_operation_is_running() {
 fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
     let ui = Ui::for_test();
     with_params_file(&ui);
-    let e = delete_blocked_reason(&ui, "Ромашка").unwrap();
+    let e = delete_blocked_reason(&ui, &LinkData::new(None), "Ромашка").unwrap();
     assert!(e.contains("Ромашка"), "{e}");
 }
 
@@ -2154,7 +2171,7 @@ fn deleting_the_first_card_is_blocked_when_the_root_current_is_legitimately_empt
         });
         ui_of(cx).cfg.current = String::new();
         assert_eq!(ui_of(cx).cfg.current().name, "Buh", "фикстура: пустой корень — текущее первое, по правилу Cfg::current()");
-        assert!(delete_blocked_reason(ui_of(cx), "Buh").unwrap().contains("сделайте текущим другое"));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
     });
 }
 
@@ -2235,7 +2252,7 @@ fn deleting_the_only_card_leaves_a_file_with_no_connections_and_an_empty_current
 fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
-        ui_of(cx).raised_publication = true;
+        conn_of(cx, |d| d.raised_publication = true);
         let old_cfg = ui_of(cx).cfg.clone();
         let probe = crate::ops_host::stop_own_publication(&super::quiet_ctx_with(ui_of(cx), old_cfg));
         let path = ui_of(cx).kit.state_path(cfg::FILE);
@@ -2249,15 +2266,15 @@ fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
                 assert!(err.contains("HTTP-сервис"), "{err}");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
                 assert_eq!(ui_of(cx).cfg.connections.len(), 1, "и в памяти карточка на месте");
-                assert!(ui_of(cx).raised_publication, "признак остаётся — повторит выключение или выход, пока настройки целы");
+                assert!(conn(cx).raised_publication, "признак остаётся — повторит выключение или выход, пока настройки целы");
             }
             Ok(true) => {
                 result.unwrap();
-                assert!(!ui_of(cx).raised_publication, "настоящая удача снимает признак");
+                assert!(!conn(cx).raised_publication, "настоящая удача снимает признак");
             }
             Ok(false) => {
                 result.unwrap();
-                assert!(ui_of(cx).raised_publication, "«не наша публикация» признак не трогает");
+                assert!(conn(cx).raised_publication, "«не наша публикация» признак не трогает");
             }
         }
     });
@@ -2275,18 +2292,18 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
     in_app(|cx| {
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
         with_params_file(ui_of(cx));
-        ui_of(cx).raised_publication = true;
+        conn_of(cx, |d| d.raised_publication = true);
 
         delete_connection(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "{after}");
-        assert!(ui_of(cx).raised_publication, "Ok(false) — «не наша публикация» — признак не трогает");
+        assert!(conn(cx).raised_publication, "Ok(false) — «не наша публикация» — признак не трогает");
     });
 }
 
 /// Important 2 ревью круга починки 1: гашение зовётся ТОЛЬКО когда признак
-/// `ui.raised_publication` поднят — тем же счётом, что у обоих соседних
+/// `LinkData::raised_publication` поднят — тем же счётом, что у обоих соседних
 /// вызывающих (`mod.rs::quit`, `tray::publication_after_switch`:
 /// `stop_old = base_changed && raised_publication`). Признак здесь ложный —
 /// мы публикацию не поднимали, — и, не будь гейта, вызов упёрся бы в
@@ -2297,7 +2314,7 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
 fn deleting_the_only_card_skips_the_cleanup_when_we_never_raised_a_publication() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
-        ui_of(cx).raised_publication = false;
+        conn_of(cx, |d| d.raised_publication = false);
 
         delete_connection(cx, "Buh").unwrap();
 

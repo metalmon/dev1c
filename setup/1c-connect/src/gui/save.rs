@@ -753,16 +753,17 @@ pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
     for line in said {
         note_line(cx, line);
     }
-    let ui = cx.global_mut::<Ui>();
+    let live = conn(cx).session.is_some();
     // Публикация не должна молчать про старую базу: иначе агент отвечает из
     // прежней, пока кто-нибудь не перезапустит HTTP-сервис руками (находка
     // целостного ревью) — до следующего вызова она обязана смотреть на
     // новую. `ensure_publication` сама решает «auto»/«webserver» и когда уже
     // «сделано» — здесь только зовём её, не повторяя эту логику.
-    if is_current && republish_after_save(base_changed, ui.session.is_some()) {
-        ensure_publication_now(ui);
+    if is_current && republish_after_save(base_changed, live) {
+        ensure_publication_now(cx);
     }
-    if is_current && changed && ui.session.is_some() {
+    let ui = cx.global::<Ui>();
+    if is_current && changed && live {
         if ui.cfg.current().mode == "local" {
             // Локальный режим: слушатели подняты на весь срок жизни процесса
             // и не трогаются переключателем/«Сохранить» (см. `launch`) —
@@ -773,8 +774,9 @@ pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
             // перезапуск сеанса (`restart_session`) здесь не нужен и раньше
             // был блокирующей находкой целостного ревью (человеку пришлось
             // бы переподключать два сервера в Zed руками).
-            if let Some(s) = &ui.session {
-                s.update_cfg(ui.cfg.clone());
+            let fresh = ui.cfg.clone();
+            if let Some(s) = &conn(cx).session {
+                s.update_cfg(fresh);
             }
             note_line(cx, Line { kind: Kind::Say, text: format!("Доступ к 1С: параметры обновлены, база {base_path}") });
         } else {
@@ -1070,12 +1072,12 @@ pub fn is_last_connection(ui: &Ui) -> bool {
 /// и молча пропускало бы этот отказ ровно в таком законном виде файла —
 /// удаление первой (фактически текущей, с живым сеансом) карточки проходило
 /// бы в обход предусловия.
-pub fn delete_blocked_reason(ui: &Ui, name: &str) -> Option<String> {
+pub fn delete_blocked_reason(ui: &Ui, d: &LinkData, name: &str) -> Option<String> {
     if let Err(e) = connection_named(ui, name) {
         return Some(e);
     }
-    if tray::mode_change_blocked(ui) {
-        return Some(tray::busy_refusal(ui, "удаление"));
+    if tray::mode_change_blocked(d) {
+        return Some(tray::busy_refusal(d, "удаление"));
     }
     if ui.cfg.current().name == name && !is_last_connection(ui) {
         return Some(format!("«{name}» — текущее соединение: сделайте текущим другое и повторите удаление"));
@@ -1118,11 +1120,11 @@ pub fn delete_blocked_reason(ui: &Ui, name: &str) -> Option<String> {
 /// `stop_old = base_changed && raised_publication`): это ПОСЛЕДНЯЯ карточка
 /// (`is_last_connection`) — удаление нетекущей или текущей-при-живых-соседях
 /// своего httpd не поднимает и не гасит вовсе, трогать его не из чего, — и
-/// признак `ui.raised_publication` поднят — иначе машина без своего httpd
+/// признак `LinkData::raised_publication` поднят — иначе машина без своего httpd
 /// (признак и так ложный) ловила бы отказ про `bin/httpd.exe`, которого нет,
 /// ради гашения того, что мы и не поднимали.
 ///
-/// Признак `ui.raised_publication` снимается ТОЛЬКО по настоящей удаче
+/// Признак `LinkData::raised_publication` снимается ТОЛЬКО по настоящей удаче
 /// (`Ok(true)`): на «и так не наша публикация» (`Ok(false)`, не должно
 /// случаться при согласованном признаке) он не трогается, а на отказе
 /// (`Err`) ОТКАЗЫВАЕТ вся функция (см. выше) — так что признак остаётся как
@@ -1133,16 +1135,18 @@ pub fn delete_blocked_reason(ui: &Ui, name: &str) -> Option<String> {
 /// последней карточки сеанс гасит проводка окна (задача 3), тем же путём,
 /// что у смены режима, ДО вызова этой функции.
 pub fn delete_connection(cx: &mut App, name: &str) -> Result<(), String> {
-    let ui = cx.global_mut::<Ui>();
-    if let Some(why) = delete_blocked_reason(ui, name) {
+    if let Some(why) = delete_blocked_reason(cx.global::<Ui>(), conn(cx), name) {
         return Err(why);
     }
+    let ui = cx.global::<Ui>();
     let last = is_last_connection(ui);
-    if last && ui.raised_publication {
+    if last && conn(cx).raised_publication {
+        let ui = cx.global::<Ui>();
         let old_cfg = ui.cfg.clone();
         let ctx = super::quiet_ctx_with(ui, old_cfg);
         match ops_host::stop_own_publication(&ctx) {
-            Ok(true) => ui.raised_publication = false,
+            // Кадра не просим: «подняли ли мы публикацию» на экране не живёт.
+            Ok(true) => conn_update(cx, |d, _| d.raised_publication = false),
             Ok(false) => {} // признак и факт разошлись бы — не трогаем, разберётся следующая попытка
             Err(e) => {
                 // Critical 1 ревью круга починки 1 (решение ведущего): файла
@@ -1160,6 +1164,7 @@ pub fn delete_connection(cx: &mut App, name: &str) -> Result<(), String> {
     // Зачисления и партнёр уходят вместе с карточкой, и тоже до записи настроек — довод у `access_follows_delete`. Карточка берётся
     // ЦЕЛИКОМ: чистка идёт по ключу, а слова отказа называют имя, и искать карточку второй раз по имени после этой строки было бы
     // поздно — её блока в файле уже не будет.
+    let ui = cx.global_mut::<Ui>();
     let card = ui.cfg.by_name(name).cloned().ok_or_else(|| {
         format!("{}: в списке нет карточки «{name}» — настройки на диске изменились, перечитайте их и повторите", cfg::FILE)
     })?;
@@ -1280,11 +1285,11 @@ fn breaks_connection(before: &Connection, after: &Connection) -> Option<String> 
 /// `tray::apply_access`. Перезапуска сеанса здесь нет и не нужно: ни один из
 /// четырёх ключей не меняет транспорт, а тот один, что меняет (`mode`
 /// текущей карточки), идёт мимо этих писателей — через `tray::apply_mode`.
-fn push_to_session(ui: &Ui, name: &str) {
+fn push_to_session(ui: &Ui, d: &LinkData, name: &str) {
     if name != ui.cfg.current().name {
         return;
     }
-    if let Some(s) = &ui.session {
+    if let Some(s) = &d.session {
         s.update_cfg(ui.cfg.clone());
     }
 }
@@ -1446,7 +1451,7 @@ pub fn set_keys(cx: &mut App, name: &str, keys: &[(&str, &str)]) -> Result<(), S
             apply_parsed(c, key, value);
         }
     }
-    push_to_session(ui, name);
+    push_to_session(cx.global::<Ui>(), conn(cx), name);
     Ok(())
 }
 
@@ -1653,20 +1658,20 @@ pub fn locks_gate(gate_before: Option<&str>, gate_after: Option<String>, serving
 /// иначе туннельная проверка адреса среды применилась бы к локальному рабочему
 /// месту. Непустой режим — это смена режима из трея, и спрашивать надо как
 /// раз про новый: замки у режимов разные (туннелю нужны адрес среды, пароль
-/// и имя рабочего места, локальному — нет). «Было» берём из кэша `ui.gate`
+/// и имя рабочего места, локальному — нет). «Было» берём из кэша `LinkData::gate`
 /// (он пересчитывается по тем же событиям и его же читает `toggle_link`), на
 /// диск ходим ровно раз — за «станет»: нажатие «Сохранить» не должно стоить
 /// шести обходов `Program Files` на главном потоке окна.
-pub fn save_locks_gate(ui: &Ui, new_host: &Connection) -> Option<String> {
-    let serving = ui.enabled.load(Ordering::Relaxed) && ui.session.is_some();
-    if !serving || ui.gate.is_some() {
+pub fn save_locks_gate(ui: &Ui, d: &LinkData, new_host: &Connection) -> Option<String> {
+    let serving = ui.enabled.load(Ordering::Relaxed) && d.session.is_some();
+    if !serving || d.gate.is_some() {
         return None;
     }
     let mut host = new_host.clone();
     if host.mode.is_empty() {
         host.mode = ui.cfg.current().mode.clone();
     }
-    locks_gate(ui.gate.as_deref(), gate_now(&ui.kit, &Cfg::of_one(host)), serving)
+    locks_gate(d.gate.as_deref(), gate_now(&ui.kit, &Cfg::of_one(host)), serving)
 }
 
 /// О чём спросить перед «Сохранить», и спрашивать ли вообще: готовый текст
@@ -1674,22 +1679,22 @@ pub fn save_locks_gate(ui: &Ui, new_host: &Connection) -> Option<String> {
 /// текст» отвечает он же, а не два одинаковых похода на диск подряд.
 /// Погасшее обслуживание важнее смены базы: оно оставляет агента без ответа
 /// вовсе.
-pub(crate) fn save_question(ui: &Ui, new_host: &Connection) -> Option<(String, String)> {
-    if let Some(why) = save_locks_gate(ui, new_host) {
+pub(crate) fn save_question(ui: &Ui, d: &LinkData, new_host: &Connection) -> Option<(String, String)> {
+    if let Some(why) = save_locks_gate(ui, d, new_host) {
         return Some(confirm_gate_text(&why));
     }
-    let live = ui.enabled.load(Ordering::Relaxed) && ui.session.is_some();
+    let live = ui.enabled.load(Ordering::Relaxed) && d.session.is_some();
     if database_changed(new_host, ui.cfg.current()) && live {
         return Some(confirm_text(&ui.cfg.current().base_path, &new_host.base_path));
     }
     None
 }
 
-/// Нужно ли спросить перед «Сохранить»: база меняется (`database_changed` выше — путь, логин И пароль; у публикации список короче, `descriptor_changed`, не этот же самый — с задачи 6 логин и пароль дескриптор не несёт, см. доку обеих; Important 3 ревью задачи 7: прежняя строка здесь утверждала обратное), агент прямо сейчас может отвечать (`enabled` — его читает мост на каждый вызов, в обоих режимах, не только в локальном), и сеанс жив (`ui.session`). Любая другая правка — каталог проекта, режим, рабочее место — сохраняется без вопроса, как и было задумано (заказчик просил вопрос именно и только в этом сочетании, 2026-10-20).
+/// Нужно ли спросить перед «Сохранить»: база меняется (`database_changed` выше — путь, логин И пароль; у публикации список короче, `descriptor_changed`, не этот же самый — с задачи 6 логин и пароль дескриптор не несёт, см. доку обеих; Important 3 ревью задачи 7: прежняя строка здесь утверждала обратное), агент прямо сейчас может отвечать (`enabled` — его читает мост на каждый вызов, в обоих режимах, не только в локальном), и сеанс жив (`LinkData::session`). Любая другая правка — каталог проекта, режим, рабочее место — сохраняется без вопроса, как и было задумано (заказчик просил вопрос именно и только в этом сочетании, 2026-10-20).
 ///
 /// Второй повод спросить — тот же диалог: правка убирает холодное условие и тем гасит обслуживание (`save_locks_gate`). Заказчик требовал вопроса именно в этом сочетании: цель спеки — чтобы смена параметров была незаметной для Zed, а тут агент остаётся без обслуживания.
-pub fn save_needs_confirm(ui: &Ui, new_host: &Connection) -> bool {
-    save_question(ui, new_host).is_some()
+pub fn save_needs_confirm(ui: &Ui, d: &LinkData, new_host: &Connection) -> bool {
+    save_question(ui, d, new_host).is_some()
 }
 
 /// Имя базы для диалога — последний компонент пути («Buh» для C:\Bases\Buh),
@@ -1765,7 +1770,7 @@ pub fn confirm_database_change(
     // Один диалог на оба повода (спека: «тот же диалог подтверждения, что уже
     // спрашивает при смене базы»), и один расчёт на нажатие: текст приходит
     // вместе с ответом «спрашивать ли».
-    let Some((message, detail)) = save_question(cx.global::<Ui>(), new_host) else {
+    let Some((message, detail)) = save_question(cx.global::<Ui>(), conn(cx), new_host) else {
         proceed(window, cx);
         return;
     };
@@ -1795,7 +1800,7 @@ pub fn confirm_database_change_with_text(
     no: &'static str,
     proceed: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    if save_question(cx.global::<Ui>(), new_host).is_none() {
+    if save_question(cx.global::<Ui>(), conn(cx), new_host).is_none() {
         proceed(window, cx);
         return;
     }
@@ -2521,15 +2526,22 @@ pub fn republish_after_save(descriptor_changed: bool, serving: bool) -> bool {
 /// с базой (Important 2 ревью круга 2): мьютекс вокруг потока можно отменить,
 /// убрав одну строку, а дорогу к базе мимо `extension_reach` не проложить.
 ///
-/// Здесь же ставится отметка «публикация поднимается» (`ui.publishing`) — в
+/// Здесь же ставится отметка «публикация поднимается» (`LinkData::publishing`) — в
 /// том же месте, где заводится поток, как у щелчка агента: пока она стоит,
 /// расчёт готовности не идёт вовсе (`start_facts`), и человек не читает «не
 /// всё готово» про порт, который мы сами в эту секунду и поднимаем.
-pub fn ensure_publication_now(ui: &mut Ui) {
+pub fn ensure_publication_now(cx: &mut App) {
+    let ui = cx.global::<Ui>();
     let ctx = ctx_for(ui);
     let tx = ui.tx.clone();
     let started = Instant::now();
-    ui.publishing = Some(started);
+    // Кадр законен: взведённая отметка запирает «Сохранить» и переключатель
+    // («идёт публикация» — та же занятость, что операция,
+    // `tray::mode_change_blocked`).
+    conn_update(cx, |d, cx| {
+        d.publishing = Some(started);
+        cx.notify();
+    });
     std::thread::spawn(move || {
         let r = ops_host::ensure_publication(&ctx).map_err(|e| format!("{e:#}"));
         let _ = tx.unbounded_send(Ev::Publish { started, r });

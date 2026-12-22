@@ -9,7 +9,7 @@ use crate::ops_host::{self, Ctx};
 use crate::peer_out::Out;
 use crate::project::{self, Layout, Project};
 use crate::secrets;
-use crate::session::{self, Session, State};
+use crate::session::{self, State};
 use crate::verify;
 use common::check::{self, Check};
 use common::kit::{write_text, Kit};
@@ -34,7 +34,7 @@ pub mod panel;
 pub mod parts;
 /// Состояние окна в сущностях GPUI — там же сторож состава глобала.
 pub mod state;
-pub use state::{Journal, JournalData};
+pub use state::{conn, conn_change, conn_update, Journal, JournalData, Link, LinkData};
 pub mod theme;
 pub mod tray;
 pub mod window;
@@ -149,22 +149,18 @@ pub struct Ui {
     // перерисовкой всего окна. Сторож состава (`state/tests.rs`) следит,
     // чтобы ни одно из этих полей сюда не вернулось: две копии одного
     // состояния расходятся молча.
-    pub session: Option<Session>,
-    /// Растёт на каждый новый сеанс и на каждую остановку: хвостовое
-    /// событие от уже не текущего сеанса (умирающий поток ещё договаривает)
-    /// несёт старое значение и отбрасывается в `handle`.
-    pub session_gen: u64,
-    pub link: State,
-    /// Настоящий отказ bind локального слушателя («порт занят» и т.п.),
-    /// независимый от переключателя: «выключить» его не чинит — порт занят
-    /// при любом положении флага. Заводится (`Ev::Link` с `Failed`) и
-    /// снимается (`Ev::Link` с `Up`) настоящим сеансом, а новая попытка
-    /// (`start_session`) стирает его вперёд: сеанс, которому он принадлежал,
-    /// кончился, и держатель порта мог уже уйти. Без
-    /// отдельного поля `toggle_link` стирал бы `Failed` в `Off`/`Up` первым
-    /// же щелчком, и второй клик уже не видел бы отказа (находка повторного
-    /// ревью: прежний `keep_failure_on_enable` ловил лишь один клик).
-    pub bind_failed: Option<String>,
+    // Связь (сеанс, его поколение, показанное состояние, отказ bind, замок,
+    // потоки карточек, ход операции, флаг отмены, занятость, счётчик живых
+    // проб проекта и обе отметки публикации) здесь больше не живёт: двенадцать
+    // полей уехали в сущность GPUI (`state::LinkData`) за своим глобалом
+    // `state::Link`. Довод — тот же, что у журнала выше и целиком в
+    // `state/mod.rs`: глобал окно о своей перемене известить не может
+    // (`App::global` в `accessed_entities` не пишет), сущность может, и
+    // карточка состояния с подвалом перерисовываются теперь своим
+    // `cx.notify()`, а не перерисовкой всего окна. Читают их через `conn(cx)`,
+    // пишут через `conn_change`/`conn_update`. Сторож состава
+    // (`state/tests.rs`) следит, чтобы ни одно из этих полей сюда не
+    // вернулось.
     /// Обслуживаются ли вызовы агента: живёт дольше любого сеанса (заводится
     /// один раз в `launch`, `start_session`/`stop_session`/«Сохранить» его не
     /// пересоздают), передаётся в `session::Serve` через `session::start_with_enabled` и
@@ -184,11 +180,6 @@ pub struct Ui {
     /// вызовов приходит в канал, а обслуживает его сеанс — вот одна явная ручка между ними. Пусто — доступ к 1С выключен, и вызов
     /// получает отказ словами.
     pub serving: session::Serving,
-    /// Холодный замок (`gate::cold_gate`): `None` — включать можно,
-    /// `Some(причина)` — включать нечего. Считается не на каждую отрисовку, а
-    /// по тем же событиям, что и вердикт готовности (`refresh_gate` в
-    /// `run_readiness`): за ним стоит диск — платформа, комплект, инструменты.
-    pub gate: Option<String>,
     /// Набор фактов последнего расчёта (`verify::gather`/`verify::cheap`) —
     /// ОДИН набор, из которого выведен и вердикт (`verdict_of`), и всё, что
     /// показывают поверхности (карточка, вкладка «Инструменты», журнал, значок).
@@ -279,20 +270,8 @@ pub struct Ui {
     /// Каталог проекта, перечитанный в своём потоке (`refresh_project`);
     /// `None` — ещё не спрашивали.
     pub project: Option<ProjectView>,
-    /// Операция (`run_op`) на ходу: фаза, начало, последняя активность.
-    /// Проверка (`run_check`) идёт без неё — у неё нет `Which`.
-    pub progress: Option<Running>,
-    /// Флаг отмены текущей операции; `run_op` заводит новый `Arc` на каждый
-    /// запуск, чтобы устаревший клон в потоке прежней операции не мог
-    /// отменить следующую.
-    pub cancel: Arc<AtomicBool>,
     /// Пришли новые фаза/заметка после последней перерисовки карточки хода.
     pub dirty: bool,
-    pub busy: Option<Busy>,
-    /// Число живых потоков `refresh_project` — растёт в момент
-    /// `thread::spawn`, падает (насыщенно) в `Ev::Project`. Входит
-    /// в `working()`: полоса хода в разделителе над подвалом.
-    pub pending: usize,
     // Итог последнего действия (`status`/`status_tip`/`status_at`) и
     // `set_status`, что их писала, убраны целиком (Important 3 ревью всей
     // ветки): левого текстового слота у подвала с 9.11 нет, и читателя у
@@ -300,16 +279,6 @@ pub struct Ui {
     // сроку и даже проверялись тестом, не доходя до экрана. Все три
     // писателя рядом зовут `note_line`, и теперь это единственная дорога
     // ответа к человеку.
-    /// Подняли ли МЫ публикацию в этом запуске. Выход гасит свой httpd
-    /// только тогда, и флаг этот НЕ лишний, хотя с задачи 14 коннектор у
-    /// учётной записи один: `httpd.pid` и `httpd.conf` лежат в состоянии
-    /// ПОЛЬЗОВАТЕЛЯ ОС, то есть переживают сам коннектор, а режим
-    /// `publication = "webserver"` означает, что httpd поднял не он, а
-    /// человек. Погасив не своё, мы убили бы чужой веб-сервер по его же
-    /// pid-файлу (находка ревью 26.10: тогда соседом был второй коннектор
-    /// того же человека, теперь — чужой httpd и остаток прошлого запуска).
-    /// Чего не подняли — того не трогаем.
-    pub raised_publication: bool,
     pub tray: Option<tray::Tray>,
     /// Что значок показывает прямо сейчас — последнее, что ему отдала
     /// `sync_tray`. Нужно не значку (он помнит сам), а тесту: без этого
@@ -377,15 +346,6 @@ pub struct Ui {
     /// владение — набранный `1c-connect code` выдавал бы строку, о которой карточка на экране не знает, а показывала бы она ту, что
     /// книга уже погасила (`Book::reissue`).
     pub codes: crate::codes::Codes,
-    /// Что прямо сейчас с управляющим потоком каждой карточки
-    /// (`Ev::Flow`): карточка → её жизнь. Нет записи — потока нет.
-    ///
-    /// Своё поле рядом с `link` (транспорт), а не вместо него: транспорт —
-    /// один сеанс на машину и прежняя половина продукта, а это — по жизни на
-    /// карточку. Складывать их в одно значило бы, что четыре карточки
-    /// показывают одно слово, то есть врут про три из них
-    /// (`link::contract_of` их и разводит).
-    pub flows: Vec<(crate::cfg::CardId, crate::peer_out::Flow)>,
     /// К кому ходят ЗОВУЩИЕ карточки (`enrolled::Partners`): карточка → ключ
     /// той стороны. Снимок для показа, перечитывается там же, где книга
     /// (`reread_partners`).
@@ -495,35 +455,15 @@ pub struct Ui {
     /// (`agent_click_busy`) отпускает защёлку аварийно — тот же приём и ровно
     /// та же причина, что у `facts_since`/`readiness_lost`.
     pub agent_clicks: [Option<Instant>; crate::editors::AGENTS.len()],
-    /// Когда заведён поток подъёма публикации (`ensure_publication_now`);
-    /// `None` — ничего не поднимается. Пока отметка стоит, набор не считается
-    /// вовсе (`start_facts`): включение MCP делает обслуживание живым СРАЗУ, а
-    /// HTTP-сервис базы поднимается секунды, и ближайший такт успевал
-    /// посчитать набор по ещё закрытому порту 8081 — человек читал «не всё
-    /// готово» и через секунду «всё готово» (снимок владельца 31.10). Щель
-    /// пережидаем, как пережидают щель между `remove` и `add` у щелчка агента
-    /// (`agent_clicks`): третьего исхода факта «поднимаю публикацию…» для
-    /// этого не нужно — набор приходит один раз и сразу правдой.
-    ///
-    /// Отметка времени, а не просто «занято», — та же причина, что у
-    /// `agent_clicks`/`facts_since`: ответа может не быть никогда (паника в
-    /// потоке события не посылает), а залипшая отметка означала бы набор,
-    /// который не посчитается больше ни разу. Срок (`publishing_busy`)
-    /// отпускает её аварийно.
-    pub publishing: Option<Instant>,
     pub tx: UnboundedSender<Ev>,
 }
 
 impl Global for Ui {}
 
-impl Ui {
-    /// Что-то идёт: операция/проверка (`busy`), подключение туннеля, или
-    /// фоновое обновление состояния (`pending` — `refresh_project`
-    /// ещё не ответил). Полоса хода в разделителе над подвалом читает это.
-    pub fn working(&self) -> bool {
-        self.busy.is_some() || matches!(self.link, State::Connecting) || self.pending > 0
-    }
-}
+// `Ui::working()` уехала в `LinkData` целиком: все три поля, по которым она
+// решала (`busy`, `link`, `pending`), живут теперь там, и оставить её здесь
+// значило бы спрашивать сущность из глобала ради ответа, который сущность и
+// так знает о себе.
 
 /// Три вкладки (решение заказчика 2026-10-18): «Расширение» ушло в «Инструменты»,
 /// «Проверка» — в «Журнал». Пять подписей и по три кнопки в подвале в 380 px
@@ -866,7 +806,11 @@ pub fn can_cancel(phase: Phase) -> bool {
 /// Кнопка «Отменить» карточки хода — поток сам решает, когда заметить флаг
 /// и договорить `Ev::Done { cancelled: true, .. }`.
 pub fn cancel_op(cx: &mut App) {
-    cx.global::<Ui>().cancel.store(true, Ordering::Relaxed);
+    // Кадра не просим: кнопка «Прервать» рисуется по фазе карточки хода
+    // (`panel::card` → `can_cancel`), а не по этому флагу, и на экране от
+    // взвода не меняется ничего — меняется в потоке работы, который его
+    // заметит и договорит `Ev::Done`.
+    conn(cx).cancel.store(true, Ordering::Relaxed);
 }
 
 /// Файл или каталог средствами системы: на Windows — `explorer`, иначе
@@ -941,9 +885,10 @@ pub fn adopt_cfg(cx: &mut App, cfg: Cfg) {
     // экрана не меняет вовсе, и кадр на неё был бы лишним.
     let ui = cx.global_mut::<Ui>();
     ui.cfg = cfg;
-    if ui.cfg.current().mode == "local" {
-        if let Some(s) = &ui.session {
-            s.update_cfg(ui.cfg.clone());
+    let fresh = (ui.cfg.current().mode == "local").then(|| ui.cfg.clone());
+    if let Some(fresh) = fresh {
+        if let Some(s) = &conn(cx).session {
+            s.update_cfg(fresh);
         }
     }
 }
@@ -994,7 +939,7 @@ fn quiet_ctx_with(ui: &Ui, cfg: Cfg) -> Ctx {
 /// ложь, против которой писан раздел спеки «Зелёный значит „работает“».
 ///
 /// Идущая проверка — единственное, чего карточка не видит: «Проверить»
-/// держит `ui.busy`, но не `ui.progress` (карточки хода у проверки нет).
+/// держит `LinkData::busy`, но не `LinkData::progress` (карточки хода у проверки нет).
 /// Для значка это та же занятость, что и операция.
 ///
 /// **Стук — партнёра или агента, одной мерой (`tray::knocking_now`) — встаёт
@@ -1004,14 +949,14 @@ fn quiet_ctx_with(ui: &Ui, cfg: Cfg) -> Ctx {
 /// гостевом, ни о партнёрском, одинаково. Второй меры под гостя здесь не
 /// заводим: `knocking_now` читает то же состояние контракта, что уже
 /// поднимает строку списка (`link::waits_for_answer`).
-fn tray_state_now(ui: &Ui, now: Instant) -> TrayState {
-    if ui.busy.is_some() {
+fn tray_state_now(ui: &Ui, d: &LinkData, now: Instant) -> TrayState {
+    if d.busy.is_some() {
         return TrayState::Busy;
     }
-    if tray::knocking_now(ui) {
+    if tray::knocking_now(ui, d) {
         return TrayState::Warn;
     }
-    tray::tray_state_of(panel::card(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now).dot)
+    tray::tray_state_of(panel::card(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now).dot)
 }
 
 /// Синхронизировать трей с `Ui`: состояние (по точке карточки) и подсказка
@@ -1024,7 +969,7 @@ fn tray_state_now(ui: &Ui, now: Instant) -> TrayState {
 /// действие, которого тесту не видно (настоящего `Tray` в тестах нет), и
 /// проводку приходится сторожить сверкой чистых функций между собой. Три
 /// таких зелёных теста при сломанном поведении эта работа уже пережила.
-fn sync_tray(ui: &mut Ui, now: Instant) {
+fn sync_tray(cx: &mut App, now: Instant) {
     // «Выключено значит выключено» (спека, не-цель): выключили обслуживание —
     // набора больше нет. Ронять его надо именно здесь, а не у каждого
     // выключения по-своему: `apply_facts` — единственное место, где набор
@@ -1039,7 +984,9 @@ fn sync_tray(ui: &mut Ui, now: Instant) {
     // что меняют почву под значком, — и ручное выключение (`set_link`), и
     // погашенное замком (`douse_serving`). Своей ветки на каждый путь это не
     // требует, и забыть один из них нельзя.
-    if !serving(ui) {
+    let on = serving(cx.global::<Ui>(), conn(cx));
+    if !on {
+        let ui = cx.global_mut::<Ui>();
         ui.facts = Vec::new();
         // Час без набора ни к чему: он — момент, когда набор стал полным.
         ui.facts_at = None;
@@ -1068,32 +1015,44 @@ fn sync_tray(ui: &mut Ui, now: Instant) {
     // видел дважды: первый раз я поправил цвет строки в журнале, не тронув
     // причину. `verdict_of` — та же чистая функция, что считает вердикт из
     // набора: пустой набор при включённом обслуживании и есть `Checking`.
-    ui.verdict = crate::gui::facts::verdict_of(serving(ui), &ui.facts);
+    //
+    // ПЕРЕД видом значка, а не после: вид читает вердикт и точкой карточки, и
+    // подсказкой, и прочитать он обязан сегодняшний.
+    let ui = cx.global_mut::<Ui>();
+    ui.verdict = crate::gui::facts::verdict_of(on, &ui.facts);
+    // Вид собирается до единственной мутации ниже: `tray_state_now` и
+    // `knocking_now` просят `&App` целиком (связь — из сущности, вердикт и
+    // настройки — из глобала), и держать разом с ними `&mut Ui` нельзя.
+    let d = conn(cx);
+    let ui = cx.global::<Ui>();
+    let knocking = tray::knocking_now(ui, d);
+    let state = tray_state_now(ui, d, now);
     let view = TrayView {
-        state: tray_state_now(ui, now),
-        on: ui.link.is_on(),
-        locked: ui.gate.is_some(),
+        state,
+        on: d.link.is_on(),
+        locked: d.gate.is_some(),
         // Стук называется своими словами (`tray::knock_tooltip`), той же
         // мерой, что подняла значок выше (`tray::knocking_now`) — развести
         // их на два разных условия значило бы завести второй счёт одного
         // вопроса.
-        tooltip: if tray::knocking_now(ui) {
+        tooltip: if knocking {
             tray::knock_tooltip()
         } else {
-            tray_tooltip(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now)
+            tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now)
         },
     };
-    if let Some(tray) = &ui.tray {
-        tray.set_state(view.state, view.on, view.locked);
-        tray.set_tooltip(&view.tooltip);
-    }
-    ui.tray_shown = Some(view);
     // Заодно и мост: причина отказа агенту меняется ровно тогда же, когда
     // состояние значка (замок, отказ, выключили), и считать её в каждом из
     // этих мест по-своему — значит снова разойтись. Раньше её писала одна
     // `refresh_gate`, и после отказа публикации агент слышал «включите
     // переключатель» про то, чего никто не выключал (находка N2).
-    crate::bridge::set_off_reason(off_reason(ui));
+    crate::bridge::set_off_reason(off_reason(cx.global::<Ui>(), conn(cx)));
+    let ui = cx.global_mut::<Ui>();
+    if let Some(tray) = &ui.tray {
+        tray.set_state(view.state, view.on, view.locked);
+        tray.set_tooltip(&view.tooltip);
+    }
+    ui.tray_shown = Some(view);
 }
 
 /// Расширение (установить/снять) или обмен с git (выгрузить/загрузить);
@@ -1143,14 +1102,20 @@ pub fn run_op(cx: &mut App, which: Which) {
     }
     let now = Instant::now();
     let cancel = Arc::new(AtomicBool::new(false));
-    let ui = cx.global_mut::<Ui>();
-    ui.busy = Some(match which {
-        Which::Export | Which::Import => Busy::Project,
-        _ => Busy::Ext,
+    conn_update(cx, |d, cx| {
+        d.busy = Some(match which {
+            Which::Export | Which::Import => Busy::Project,
+            _ => Busy::Ext,
+        });
+        d.progress = Some(Running { which, started: now, phase: first_phase(which), seen: now, stale_noted: false });
+        d.cancel = cancel.clone();
+        // Кадр безусловен: занятость и карточка хода появились на экране, и
+        // это перемена при любом прежнем значении (второй операции поверх
+        // первой не бывает — кнопки заперты `working`).
+        cx.notify();
     });
-    ui.progress = Some(Running { which, started: now, phase: first_phase(which), seen: now, stale_noted: false });
-    ui.cancel = cancel.clone();
-    ui.tab = Tab::Log;
+    cx.global_mut::<Ui>().tab = Tab::Log;
+    let ui = cx.global_mut::<Ui>();
     // Подсказка фазы сразу, а не через TOOLTIP_EVERY: иначе первые 60 с
     // новой операции висела бы подсказка от прежней (или «подключён»).
     ui.tooltip_at = Some(now);
@@ -1177,10 +1142,13 @@ pub fn run_op(cx: &mut App, which: Which) {
             note_line(cx, line);
         }
     }
-    let ui = cx.global_mut::<Ui>();
-    sync_tray(ui, now);
+    sync_tray(cx, now);
+    let ui = cx.global::<Ui>();
     let ctx = ctx_for(ui);
     let tx = ui.tx.clone();
+    // `refresh_windows` остаётся ради `ui.tab`: вкладка живёт по-прежнему в
+    // глобале, и известить о её переключении окно нечем. Занятость и карточка
+    // хода о себе уже сказали своим `notify` выше.
     cx.refresh_windows();
     std::thread::spawn(move || {
         guarded(
@@ -1214,11 +1182,17 @@ pub fn run_op(cx: &mut App, which: Which) {
 /// Перечитать каталог проекта в своём потоке: `layout_state` и `status` ходят
 /// по диску и к git, на главном потоке подвесили бы окно.
 pub fn refresh_project(cx: &mut App) {
-    let ui = cx.global_mut::<Ui>();
+    let ui = cx.global::<Ui>();
     // Корень комплекта — он же каталог инструментов: git берётся оттуда, где
     // лежит комплект, а не из профиля (леджер комплекта, пункт 15).
     let (cfg, tx, kit_root) = (ui.cfg.clone(), ui.tx.clone(), ui.kit.root.clone());
-    ui.pending += 1;
+    // Счётчик живых проб входит в `working()` — полосу хода над подвалом, —
+    // значит кадр законен и просится безусловно: ещё одна живая проба и есть
+    // перемена.
+    conn_update(cx, |d, cx| {
+        d.pending += 1;
+        cx.notify();
+    });
     std::thread::spawn(move || {
         guarded(
             &tx,
@@ -1807,10 +1781,13 @@ fn on_agent(cx: &mut App, i: usize, line: Option<Line>, started: Instant) {
 ///
 /// Отдельно от обработчика события — там остались карточка и пересчёт,
 /// которым нужен `cx`; этой половине он не нужен, и её проверяет тест.
-fn on_publish(ui: &mut Ui, started: Instant) {
-    if ui.publishing == Some(started) {
-        ui.publishing = None;
-    }
+/// Сама сверка переехала в сущность (`LinkData::publish_done`, там и проба),
+/// здесь осталась дорога к ней. Кадр — по ответу: отпущенная отметка
+/// отпирает «Сохранить» и переключатель («идёт публикация» — та же
+/// занятость, что операция, `tray::mode_change_blocked`), а чужой ответ не
+/// меняет ничего.
+fn on_publish(cx: &mut App, started: Instant) {
+    conn_change(cx, |d| d.publish_done(started));
 }
 
 /// Полный набор от основания к вершине, громко: отчёт пишется в
@@ -1823,7 +1800,7 @@ fn on_publish(ui: &mut Ui, started: Instant) {
 /// вернёт `None`). Она не отказывает молча и не встаёт в очередь отдельно от
 /// такта: она взводит тот же повтор, что и такт (`facts_again`), и просит
 /// громкий показ результату, который применится первым (`check_requested`).
-/// «Проверяю…»/занятость кнопка показывает сразу (`ui.busy`), не дожидаясь,
+/// «Проверяю…»/занятость кнопка показывает сразу (`LinkData::busy`), не дожидаясь,
 /// чей это будет расчёт.
 ///
 /// Выключено — считать нечего, и сторож тот же, что у такта (`start_full_pass`,
@@ -1833,7 +1810,7 @@ fn on_publish(ui: &mut Ui, started: Instant) {
 /// коннекторе, при отчёте с провалами на диске. Молча не отказываем: кнопка
 /// говорит, почему проверять нечего.
 pub fn run_check(cx: &mut App) {
-    if !serving(cx.global::<Ui>()) {
+    if !serving(cx.global::<Ui>(), conn(cx)) {
         cx.global_mut::<Ui>().tab = Tab::Log;
         mark_journal_read(cx);
         note_line(cx, Line { kind: Kind::Warn, text: CHECK_OFF.into() });
@@ -1841,17 +1818,23 @@ pub fn run_check(cx: &mut App) {
         cx.refresh_windows();
         return;
     }
-    let ui = cx.global_mut::<Ui>();
-    ui.busy = Some(Busy::Check);
-    ui.tab = Tab::Log;
+    // «Проверяю…» — перемена на экране при любом прежнем значении: кнопка
+    // нажимается только из незанятого (`can_save`/`working`).
+    conn_update(cx, |d, cx| {
+        d.busy = Some(Busy::Check);
+        cx.notify();
+    });
+    cx.global_mut::<Ui>().tab = Tab::Log;
     // Порядок тот же, что у `run_op` выше, и по тому же доводу: свой заголовок
     // человеку находкой не объявляют.
     note_line(cx, head_line("Проверка"));
     mark_journal_read(cx);
+    // Остаётся ради `ui.tab`, как в `run_op`: «Проверяю…» о себе сказало само.
     cx.refresh_windows();
+    let publishing = conn(cx).publishing;
     let ui = cx.global_mut::<Ui>();
-    if let Some(gen) = request_check(ui, Instant::now()) {
-        spawn_full_pass(ui, gen, true);
+    if let Some(gen) = request_check(ui, publishing, Instant::now()) {
+        spawn_full_pass(cx.global::<Ui>(), conn(cx), gen, true);
     }
 }
 
@@ -1896,7 +1879,8 @@ pub fn quit(cx: &mut App) {
             crate::journal::write(&kit, Kind::Warn, "предупредить подключённых о выходе не удалось — у них связь просто оборвётся");
         }
     }
-    if let Some(s) = cx.global_mut::<Ui>().session.take() {
+    // Кадра не просим: окно уже закрывается, и смотреть на него некому.
+    if let Some(s) = conn_update(cx, |d, _| d.session.take()) {
         let (done, stopped) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = s.stop();
@@ -1929,7 +1913,9 @@ pub fn quit(cx: &mut App) {
     // Свой httpd — тоже наш, и выход обязан забрать его с собой: он живёт в каталоге комплекта и переживал коннектор, не давая удалить папку (находка владельца 26.10). Чужой веб-сервер (`publication = "webserver"`) не трогаем — за него отвечает человек, и его pid-файл для нас такой же чужой.
     //
     // Гасим ТОЛЬКО то, что подняли сами в этом запуске (`raised_publication`): `httpd.pid` один на пользователя ОС и переживает коннектор, а в режиме `webserver` httpd поднял вовсе человек. Чужой httpd не наш, и остановка его была бы хуже утечки, которую мы чиним (см. докстроку поля).
-    let line = match ui.raised_publication.then(|| ops_host::stop_own_publication(&quiet_ctx(ui))) {
+    let ours = conn(cx).raised_publication;
+    let ui = cx.global::<Ui>();
+    let line = match ours.then(|| ops_host::stop_own_publication(&quiet_ctx(ui))) {
         Some(Ok(true)) => Some(Line { kind: Kind::Ok, text: "HTTP-сервис базы остановлен при выходе".into() }),
         Some(Ok(false)) | None => None,
         Some(Err(e)) => Some(Line {
@@ -1958,27 +1944,31 @@ pub fn quit(cx: &mut App) {
 /// такт, и это задача 6.
 fn on_line(cx: &mut App, line: Line, now: Instant) {
     note_line(cx, line);
-    let ui = cx.global_mut::<Ui>();
-    if let Some(r) = ui.progress.as_mut() {
-        r.seen = now;
-        ui.dirty = true;
+    // `notify` не зовём нарочно, и это прежнее решение, а не новое: `seen` —
+    // счётчик застоя карточки хода, её перерисовку держит такт по `dirty`
+    // (спека, «Троттлинг»), и кадр на каждую строку операции — ровно то, от
+    // чего троттлинг и заведён.
+    let moved = conn_update(cx, |d, _| d.progress.as_mut().map(|r| r.seen = now).is_some());
+    if moved {
+        cx.global_mut::<Ui>().dirty = true;
     }
 }
 
-fn on_progress(ui: &mut Ui, p: Progress, now: Instant) {
-    if let Some(r) = ui.progress.as_mut() {
+/// `dirty` остаётся в `Ui` — это задача 6; сюда приезжает уже только та
+/// половина, что правит карточку хода.
+fn on_progress(d: &mut LinkData, p: Progress, now: Instant) {
+    if let Some(r) = d.progress.as_mut() {
         r.phase = p.phase;
         r.seen = now;
     }
-    ui.dirty = true;
 }
 
 /// Конец операции: строка в журнал (провал/успех/отмена — отмена не
 /// провал, `Kind::Warn`), и сброс карточки хода с новым флагом отмены —
 /// старый, даже уже взведённый, никакую следующую операцию не отменит.
-fn on_done(ui: &mut Ui, err: Option<String>, cancelled: bool) -> Line {
-    ui.busy = None;
-    let running = ui.progress.take();
+fn on_done(d: &mut LinkData, err: Option<String>, cancelled: bool) -> Line {
+    d.busy = None;
+    let running = d.progress.take();
     let line = if cancelled {
         Line { kind: Kind::Warn, text: err.unwrap_or_else(|| "прервано".into()) }
     } else {
@@ -1990,7 +1980,7 @@ fn on_done(ui: &mut Ui, err: Option<String>, cancelled: bool) -> Line {
             },
         }
     };
-    ui.cancel = Arc::new(AtomicBool::new(false));
+    d.cancel = Arc::new(AtomicBool::new(false));
     line
 }
 
@@ -2028,22 +2018,29 @@ fn tick(cx: &mut App) {
     // Вопрос, у которого ответы ещё не показаны (`ask::ARM`), — повод перерисовать сейчас, а не через полминуты покоя:
     // иначе секунда ожидания превратилась бы в тридцать.
     let arming = crate::gui::panel::question_arming(ui, now);
-    let redraw = arming || tick_redraw(ui.window.is_some(), ui.dirty, ui.progress.is_some(), since_redraw);
+    let (window_open, dirty) = (ui.window.is_some(), ui.dirty);
+    let running = conn(cx).progress.is_some();
+    let redraw = arming || tick_redraw(window_open, dirty, running, since_redraw);
+    let ui = cx.global_mut::<Ui>();
     ui.dirty = false;
     if redraw {
         ui.redraw_at = Some(now);
         cx.refresh_windows();
     }
-    let ui = cx.global_mut::<Ui>();
-    if ui.progress.is_some() {
-        let stale = ui.progress.as_mut().and_then(|r| stale_line(r, now));
+    if running {
+        // Строка про застой — `notify` на неё не зовём: `stale_noted` — отметка
+        // «уже сказано», кухня, а на экран приезжает сама СТРОКА, и кадр
+        // просит она (`note_line`).
+        let stale = conn_update(cx, |d, _| d.progress.as_mut().and_then(|r| stale_line(r, now)));
         if let Some(line) = stale {
             note_line(cx, line);
         }
-        let ui = cx.global_mut::<Ui>();
-        let due = ui.tooltip_at.map(|at| now.saturating_duration_since(at) >= TOOLTIP_EVERY).unwrap_or(true);
+        let due = cx.global::<Ui>().tooltip_at.map(|at| now.saturating_duration_since(at) >= TOOLTIP_EVERY).unwrap_or(true);
         if due {
-            let text = tray_tooltip(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now);
+            let d = conn(cx);
+            let ui = cx.global::<Ui>();
+            let text = tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &ui.verdict, d.gate.as_deref(), now);
+            let ui = cx.global_mut::<Ui>();
             ui.tooltip_at = Some(now);
             if let Some(tray) = &ui.tray {
                 tray.set_tooltip(&text);
@@ -2066,12 +2063,12 @@ fn tick(cx: &mut App) {
     // этого не было вовсе — снятая сторона висела бы в списке без срока. Теперь срок у этой устарелости есть и он назван:
     // `refresh_book_on_tick`.
     refresh_book_on_tick(ui, wall);
+    let window_open = ui.window.is_some();
     // И тем же тиком — рассказать управляющей двери, что со связью: поток карточки поднялся, код погас, заявка истекла — перемены,
     // которых никто не «делал», и некому было бы о них сказать. Снимок складывает одно место (`link::door_view`), а уборка выше
     // стоит ПЕРЕД рассказом нарочно: иначе дверь ещё круг обещала бы «ждёт разрешения» за код, который только что кончился.
-    link::tell_the_door(ui);
-    let window_open = ui.window.is_some();
-    tick_facts(ui, now, window_open);
+    link::tell_the_door(cx.global::<Ui>(), conn(cx));
+    tick_facts(cx, now, window_open);
 }
 
 fn handle(ev: Ev, cx: &mut App) {
@@ -2080,16 +2077,14 @@ fn handle(ev: Ev, cx: &mut App) {
         Ev::Menu(e) => tray::on_menu(e, cx),
         Ev::Stop => quit(cx),
         Ev::Link(gen, l) => {
-            if link_is_current(cx.global::<Ui>(), gen) {
-                let ui = cx.global_mut::<Ui>();
+            if link_is_current(conn(cx), gen) {
                 // Настоящий отказ/успех bind живёт отдельно от показанного
                 // состояния — `bind_failure_display` читает именно его,
-                // переключатель его не трогает (см. `toggle_link`).
-                match &l {
-                    State::Failed(reason) => ui.bind_failed = Some(reason.clone()),
-                    State::Up { .. } => ui.bind_failed = None,
-                    _ => {}
-                }
+                // переключатель его не трогает (см. `toggle_link`). Кадра не
+                // просит: читатель у него один и он не в отрисовке
+                // (`facts::ports_use`).
+                conn_update(cx, |d, _| d.note_bind(&l));
+                let ui = cx.global::<Ui>();
                 let shown = local_display(&ui.cfg.current().mode, ui.enabled.load(Ordering::Relaxed), l);
                 set_link(cx, shown);
                 // Вердикт готовности здесь не считается: `launch`/`toggle_link`
@@ -2108,9 +2103,21 @@ fn handle(ev: Ev, cx: &mut App) {
             // (спека, «Троттлинг»), и решает это `on_line`.
             on_line(cx, line, Instant::now());
         }
-        Ev::Progress(p) => on_progress(cx.global_mut::<Ui>(), p, Instant::now()),
+        Ev::Progress(p) => {
+            // `notify` не зван, и это прежнее решение: фазу карточки хода
+            // показывает такт по `dirty` (спека, «Троттлинг») — кадр на каждое
+            // `Event::Progress` движка и есть то, от чего троттлинг заведён.
+            conn_update(cx, |d, _| on_progress(d, p, Instant::now()));
+            cx.global_mut::<Ui>().dirty = true;
+        }
         Ev::Done { err, cancelled } => {
-            let line = on_done(cx.global_mut::<Ui>(), err, cancelled);
+            // Конец операции — перемена на экране при любом прежнем значении:
+            // карточка хода пропадает, занятость гаснет, кнопки отпираются.
+            let line = conn_update(cx, |d, cx| {
+                let line = on_done(d, err, cancelled);
+                cx.notify();
+                line
+            });
             note_line(cx, line.clone());
             // Отказ платформы — словами: что это было и что делать. Строкой
             // НИЖЕ сырого текста, как подсказка провалившегося факта
@@ -2132,10 +2139,11 @@ fn handle(ev: Ev, cx: &mut App) {
             // `tooltip_at` тоже назад в `None` — следующая операция не должна
             // наследовать свежий штамп и ждать до TOOLTIP_EVERY своей подсказки.
             let now = Instant::now();
-            let ui = cx.global_mut::<Ui>();
-            ui.tooltip_at = None;
-            sync_tray(ui, now);
-            let hidden = ui.window.is_none();
+            cx.global_mut::<Ui>().tooltip_at = None;
+            sync_tray(cx, now);
+            let hidden = cx.global::<Ui>().window.is_none();
+            // Остаётся ради набора и вердикта (`sync_tray` их правит, и они
+            // ещё в глобале — задача 5).
             cx.refresh_windows();
             if hidden {
                 // Во всплывающем окне ОС места ещё меньше, чем в подвале:
@@ -2157,9 +2165,14 @@ fn handle(ev: Ev, cx: &mut App) {
             run_readiness(cx);
         }
         Ev::Project(v) => {
-            let ui = cx.global_mut::<Ui>();
-            ui.project = Some(v);
-            ui.pending = ui.pending.saturating_sub(1);
+            cx.global_mut::<Ui>().project = Some(v);
+            // Счётчик живых проб читает полоса хода (`LinkData::working`) —
+            // кадр законен; `refresh_windows` остаётся ради `ui.project`,
+            // который по-прежнему в глобале (задача 4).
+            conn_update(cx, |d, cx| {
+                d.pending = d.pending.saturating_sub(1);
+                cx.notify();
+            });
             cx.refresh_windows();
         }
         Ev::Agent { i, line, started } => {
@@ -2210,16 +2223,17 @@ fn handle(ev: Ev, cx: &mut App) {
             cx.refresh_windows();
         }
         Ev::Flow(card, now) => {
-            let ui = cx.global_mut::<Ui>();
-            ui.flows.retain(|(c, _)| *c != card);
-            if let Some(f) = now {
-                ui.flows.push((card, f));
-            }
+            // Кадр — по ответу: тот же поток второй раз (круг переподключения,
+            // ничего не переменивший) слова в строке карточки не меняет.
+            conn_change(cx, |d| d.set_flow(card, now));
             // Книгу перечитываем на каждую смену: зачисление записал РАЗГОВОР
             // (своя `Book`, свой файл под замком), и без перечтения карточка
             // показывала бы «подключено» с нулём зачисленных, то есть
             // спорила бы сама с собой. Тем же приёмом и по тому же доводу,
             // что `take_request`.
+            //
+            // `refresh_windows` остаётся ради книги (`ui.book`) — она в
+            // глобале до задачи 5.
             reread_book(cx);
             cx.refresh_windows();
         }
@@ -2227,10 +2241,12 @@ fn handle(ev: Ev, cx: &mut App) {
             // Раньше всего остального: пересчёт ниже (`run_readiness`) — тот
             // самый, которого отметка и ждала, и с невзведённой отметкой он
             // уже пойдёт по поднятому порту.
-            on_publish(cx.global_mut::<Ui>(), started);
+            on_publish(cx, started);
             match r {
                 Ok(()) => {
-                    cx.global_mut::<Ui>().raised_publication = true;
+                    // Кадра не просит: «подняли ли мы публикацию» спрашивают
+                    // выход, выключатель и «Сохранить» — на экране его нет.
+                    conn_update(cx, |d, _| d.raised_publication = true);
                     let ui = cx.global::<Ui>();
                     let local = ui.cfg.current().mode == "local";
                     let enabled = ui.enabled.load(Ordering::Relaxed);
@@ -2241,7 +2257,7 @@ fn handle(ev: Ev, cx: &mut App) {
                     // перезапускаются переключателем). В остальных случаях
                     // (туннель, «Сохранить») показом уже ведёт сеанс — трогать
                     // нечего.
-                    let settle = local && enabled && matches!(ui.link, State::Connecting);
+                    let settle = local && enabled && matches!(conn(cx).link, State::Connecting);
                     if settle {
                         set_link(cx, State::Up { since: Instant::now() });
                     }
@@ -2311,14 +2327,17 @@ fn handle(ev: Ev, cx: &mut App) {
                     note_line(cx, status);
                     note_line(cx, report_line(&report));
                 }
-                let ui = cx.global_mut::<Ui>();
-                ui.busy = None;
-                ui.check_requested = false;
+                // «Проверяю…» гаснет — перемена на экране, кадр законен.
+                conn_update(cx, |d, cx| {
+                    d.busy = None;
+                    cx.notify();
+                });
+                cx.global_mut::<Ui>().check_requested = false;
                 // Трей (S1): проверка — другое место, где `busy` возвращается
                 // в `None`, и значок/подсказку надо подвинуть, как у
                 // `Ev::Done` — иначе жёлтый («занят») может застрять до
                 // следующего перехода.
-                sync_tray(ui, Instant::now());
+                sync_tray(cx, Instant::now());
                 // Каталог проекта — тоже как у `Ev::Done`: он не факт набора,
                 // а подробность рядом с ним (`ProjectView`), и своего повода
                 // перечитаться у него нет. Состояние операций больше не
@@ -2338,7 +2357,7 @@ fn handle(ev: Ev, cx: &mut App) {
                 // (громкость переживает отброшенный ответ: кнопку, нажатую
                 // пока считал такт, обслужит тот расчёт, который наконец
                 // применится, а не обязательно этот самый).
-                start_full_pass(cx.global_mut::<Ui>());
+                start_full_pass(cx);
             }
         }
         Ev::Kit(facts) => {
@@ -2347,9 +2366,8 @@ fn handle(ev: Ev, cx: &mut App) {
         }
         Ev::Cheap { sessions, facts } => {
             let now = Instant::now();
-            let ui = cx.global_mut::<Ui>();
-            let window_open = ui.window.is_some();
-            on_cheap(ui, sessions, facts, now, window_open);
+            let window_open = cx.global::<Ui>().window.is_some();
+            on_cheap(cx, sessions, facts, now, window_open);
             // Обещанная страховка к ruling 30.10 («кэш начнёт врать, когда
             // человек поправит запись руками»): галочка подменю приходила в
             // согласие с файлом только при запуске, при смене режима и по итогу
@@ -2843,17 +2861,16 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // него (замок запуска ниже), спрашивает оба глобала разом, и порядок
         // здесь — единственное место, где он назначается.
         state::Journal::install(cx, start.speaks_to_console());
+        // И связь — тем же порядком и там же: замок она принимает уже
+        // посчитанным (`launch` считает его до того, как `Ui` вообще появился
+        // — начальное значение переключателя обязано его слушаться).
+        state::Link::install(cx, state::LinkData::new(gate.clone()));
         cx.set_global(Ui {
             kit,
             cfg,
-            session: None,
-            session_gen: 0,
-            link: State::Off,
-            bind_failed: None,
             enabled: Arc::new(AtomicBool::new(serve_on_start)),
             door,
             serving: session::Serving::default(),
-            gate: gate.clone(),
             facts: Vec::new(),
             verdict: Verdict::Checking,
             kit_facts: Vec::new(),
@@ -2871,12 +2888,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             facts_full_at: None,
             tab: Tab::default(),
             project: None,
-            progress: None,
-            cancel: Arc::new(AtomicBool::new(false)),
             dirty: false,
-            busy: None,
-            pending: 0,
-            raised_publication: false,
             tray,
             tray_shown: None,
             window: None,
@@ -2887,7 +2899,6 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             declined: Vec::new(),
             show_code: false,
             codes: crate::codes::Codes::default(),
-            flows: Vec::new(),
             partners: Vec::new(),
             agents: Vec::new(),
             // Ключ для агента на запуске не спрашивается, в отличие от книги строкой выше: его дорога вправе ПИСАТЬ файл (рождение
@@ -2900,7 +2911,6 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             tooltip_at: None,
             question_shown: None,
             agent_clicks: [None; crate::editors::AGENTS.len()],
-            publishing: None,
             tx,
         });
         // Единый тик приложения: сам решает свой срок (занято — секунда,
@@ -2919,8 +2929,8 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             loop {
                 cx.background_executor().timer(TICK_BUSY).await;
                 let busy = cx.update(|cx| {
-                    let ui = cx.global::<Ui>();
-                    ui.progress.is_some() || ui.busy.is_some() || ui.window.is_some()
+                    let d = conn(cx);
+                    d.progress.is_some() || d.busy.is_some() || cx.global::<Ui>().window.is_some()
                 });
                 idle = if busy { Duration::ZERO } else { idle + TICK_BUSY };
                 if busy || idle >= TICK_IDLE {
@@ -3054,8 +3064,8 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // потоком, строки придут `Ev::Line`.
         start_skill_refresh(cx);
         if serve_on_start {
-            match start_session(cx.global_mut::<Ui>()) {
-                Ok(()) => ensure_publication_now(cx.global_mut::<Ui>()),
+            match start_session(cx) {
+                Ok(()) => ensure_publication_now(cx),
                 Err(e) => note_line(cx, Line { kind: Kind::Fail, text: e }),
             }
         }
@@ -3084,13 +3094,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
 /// менялась, и 219 мест, где её зовут без журнала, не тронуты.
 #[cfg(test)]
 pub fn in_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
-    let mut app = gpui_kit::TestApp::new();
-    app.update(|cx| {
-        // Журнал — первым, как в `launch`: `Ui` без него не проживёт и строки.
-        state::Journal::install(cx, false);
-        cx.set_global(Ui::for_test());
-        f(cx)
-    })
+    in_app_with(|_| {}, f)
 }
 
 /// `Ui` из приложения пробы — короткое имя для `cx.global_mut::<Ui>()`.
@@ -3105,17 +3109,37 @@ pub fn ui_of(cx: &mut App) -> &mut Ui {
 }
 
 /// То же, но `Ui` правится до того, как станет глобалом: пробе часто нужны
-/// свои параметры, вкладка или сеанс ещё до первой строки.
+/// свои параметры или вкладка ещё до первой строки.
+///
+/// Состояние СВЯЗИ здесь не правится, и это не недосмотр: сущность рождается
+/// только из `&mut App`, то есть уже после `prepare`. Пробе, которой нужен
+/// свой сеанс, замок или `link`, положено сказать об этом первой же строкой
+/// внутри `f` — через `conn_update`, той же дорогой, какой это делает окно.
+/// Второй фикстуры «и связь тоже» не заводим: она была бы вторым устройством
+/// на тот же вопрос.
+///
+/// Замок считается от НЕПРАВЛЕНОГО `Ui`, до `prepare`, — ровно как считала
+/// прежняя `Ui::for_test`: проба, которой нужен другой замок, ставит его сама.
 #[cfg(test)]
 pub fn in_app_with<R>(prepare: impl FnOnce(&mut Ui), f: impl FnOnce(&mut App) -> R) -> R {
     let mut app = gpui_kit::TestApp::new();
     app.update(|cx| {
+        // Журнал — первым, как в `launch`: `Ui` без него не проживёт и строки.
         state::Journal::install(cx, false);
         let mut ui = Ui::for_test();
+        let link = state::LinkData::new(gate_now(&ui.kit, &ui.cfg));
         prepare(&mut ui);
         cx.set_global(ui);
+        state::Link::install(cx, link);
         f(cx)
     })
+}
+
+/// Правка состояния связи из пробы — короткое имя для `conn_update` без
+/// `Context`: пробы правят поля, а кадр в них смотреть некому.
+#[cfg(test)]
+pub fn conn_of<R>(cx: &mut App, f: impl FnOnce(&mut LinkData) -> R) -> R {
+    conn_update(cx, |d, _| f(d))
 }
 
 #[cfg(test)]
@@ -3132,23 +3156,18 @@ impl Ui {
         // задано» программа не выдумывает), а окну в тестах нужны рабочие
         // параметры — иначе `save_host` отказывает на незаполненном поле.
         let (kit, cfg) = (Kit::at(dir), crate::cfg::filled_for_test());
-        // Замок считается, как в `launch`, а не заводится пустым: в каталоге
-        // теста нет ни файла параметров, ни разложенных инструментов, и
-        // фикстура с `None` обещала бы «включать можно» там, где нельзя — на
-        // этом обещании тесты «Сохранить» расходились бы с живой программой.
-        let gate = gate_now(&kit, &cfg);
+        // Замок уехал в `state::LinkData` вместе со всей связью; считает его
+        // так же, как `launch`, — фикстура приложения (`in_app_with`), и
+        // довод прежний: в каталоге теста нет ни файла параметров, ни
+        // разложенных инструментов, и `None` обещал бы «включать можно» там,
+        // где нельзя.
         Ui {
             kit,
             cfg,
-            session: None,
-            session_gen: 0,
-            link: State::Off,
-            bind_failed: None,
             enabled: Arc::new(AtomicBool::new(true)),
             // Двери у окна теста нет: настоящую она занимала бы на машине имя у живой копии, а проверяют её свои тесты (`door`).
             door: None,
             serving: session::Serving::default(),
-            gate,
             facts: Vec::new(),
             verdict: Verdict::Checking,
             kit_facts: Vec::new(),
@@ -3166,12 +3185,7 @@ impl Ui {
             facts_full_at: None,
             tab: Tab::default(),
             project: None,
-            progress: None,
-            cancel: Arc::new(AtomicBool::new(false)),
             dirty: false,
-            busy: None,
-            pending: 0,
-            raised_publication: false,
             tray: None,
             tray_shown: None,
             window: None,
@@ -3186,7 +3200,6 @@ impl Ui {
             declined: Vec::new(),
             show_code: false,
             codes: crate::codes::Codes::default(),
-            flows: Vec::new(),
             partners: Vec::new(),
             agents: Vec::new(),
             // Снимка ключа у тестового `Ui` нет по тому же доводу, что книги выше: кому он нужен, тот кладёт его той же дорогой,
@@ -3198,7 +3211,6 @@ impl Ui {
             tooltip_at: None,
             question_shown: None,
             agent_clicks: [None; crate::editors::AGENTS.len()],
-            publishing: None,
             tx,
         }
     }
@@ -3206,7 +3218,7 @@ impl Ui {
 
 /// Сеанс, которому заведомо некуда дозвониться (порт только что закрыт) —
 /// тот же приём, что в `session.rs`: тест не ждёт настоящей связи, ему
-/// важно лишь то, что `ui.session` не пусто.
+/// важно лишь то, что `LinkData::session` не пусто.
 #[cfg(test)]
 fn doomed_session(ui: &Ui) -> crate::session::Session {
     session::start_with_enabled(

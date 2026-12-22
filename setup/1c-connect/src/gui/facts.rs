@@ -146,7 +146,7 @@ pub fn run_readiness(cx: &mut App) {
     // слушаться его уже на ближайшей отрисовке. На такт этот вызов НЕ
     // переезжает — см. `start_full_pass`.
     refresh_gate(cx);
-    start_full_pass(cx.global_mut::<Ui>());
+    start_full_pass(cx);
 }
 
 /// Тот же расчёт, но без холодного замка — путь такта (Critical 3 ревью
@@ -176,19 +176,25 @@ pub fn run_readiness(cx: &mut App) {
 ///
 /// `true` — расчёт правда начался (а не был только помечен повтором): такт
 /// по этому решает, можно ли запомнить прочитанный дешёвый набор.
-pub fn start_full_pass(ui: &mut Ui) -> bool {
-    if !serving(ui) {
+pub fn start_full_pass(cx: &mut App) -> bool {
+    if !serving(cx.global::<Ui>(), conn(cx)) {
         // Остальной набор при выключенных MCP не считается (докстрока выше),
         // а состояние комплекта — считается всегда: оно от настроек не
         // зависит вовсе, и человек идёт на вкладку «Инструменты» ровно за
         // ним — доехал ли комплект целиком и какие в нём версии (спека
         // 31.10, повод 1). Вердикт от этого не меняется: `verdict_of` при
         // `!serving` отдаёт `Off`, не глядя на факты.
-        spawn_kit_pass(ui);
+        spawn_kit_pass(cx.global::<Ui>());
         return false;
     }
-    let Some(gen) = start_facts(ui, Instant::now()) else { return false };
-    spawn_full_pass(ui, gen, ui.check_requested);
+    // Отметка публикации приезжает ПАРАМЕТРОМ, а не читается внутри: решение
+    // «считать или подождать» остаётся чистой функцией от того, что ей дали, —
+    // ради этого весь переезд и затевается, — и её пробы живут без приложения.
+    let publishing = conn(cx).publishing;
+    let ui = cx.global_mut::<Ui>();
+    let Some(gen) = start_facts(ui, publishing, Instant::now()) else { return false };
+    let loud = ui.check_requested;
+    spawn_full_pass(cx.global::<Ui>(), conn(cx), gen, loud);
     true
 }
 
@@ -228,14 +234,14 @@ pub fn spawn_kit_pass(ui: &Ui) {
 /// reqwest, чтение путей) обязана договорить ответом, иначе `facts_pending`
 /// остался бы взведённым навсегда, — на панике отдаём не пустой набор
 /// («всё хорошо»), а видимую причину.
-pub fn spawn_full_pass(ui: &Ui, gen: u64, loud: bool) {
+pub fn spawn_full_pass(ui: &Ui, d: &LinkData, gen: u64, loud: bool) {
     // Тихий путь — `quiet_ctx`, а не `ctx_for`: ни строки в журнале, ни фазы
     // в карточке хода. Громкий зовёт `verify::run`, которая печатает фазу и
     // сама же зовёт `gather` — отдельного набора шагов для кнопки не нужно.
     let ctx = if loud { ctx_for(ui) } else { quiet_ctx(ui) };
     let tx = ui.tx.clone();
     // Считаем на потоке окна: `Ui` в поток не уходит.
-    let ports = ports_use(ui);
+    let ports = ports_use(d);
     std::thread::spawn(move || {
         guarded(
             &tx,
@@ -270,7 +276,12 @@ pub fn spawn_full_pass(ui: &Ui, gen: u64, loud: bool) {
 /// пропавшего потока, если он всё-таки придёт, отбросит поколение
 /// (`apply_facts`). Человеку об этом не говорим: он видит, что следующий
 /// пересчёт прошёл, и этого довольно.
-pub fn start_facts(ui: &mut Ui, now: Instant) -> Option<u64> {
+/// `publishing` — отметка идущего подъёма публикации
+/// (`state::LinkData::publishing`): приходит параметром, потому что решение
+/// принимается по ней, а живёт она в соседней сущности. Один аргумент против
+/// `&App` целиком: так проба спрашивает «пережидает ли расчёт публикацию» без
+/// приложения и без окна.
+pub fn start_facts(ui: &mut Ui, publishing: Option<Instant>, now: Instant) -> Option<u64> {
     if ui.facts_pending && !readiness_lost(ui.facts_since, now) {
         ui.facts_again = true;
         return None;
@@ -301,7 +312,7 @@ pub fn start_facts(ui: &mut Ui, now: Instant) -> Option<u64> {
     // а пережидание отдаёт набор один раз и сразу правдой. Повтор принесёт
     // сам `Ev::Publish` (`run_readiness`), а если поток умрёт молча — срок
     // (`publishing_busy`).
-    if publishing_busy(ui.publishing, now) {
+    if publishing_busy(publishing, now) {
         ui.facts_again = true;
         return None;
     }
@@ -322,9 +333,9 @@ pub fn start_facts(ui: &mut Ui, now: Instant) -> Option<u64> {
 /// `facts_again`), а `check_requested` просит, чтобы результат, который
 /// применится первым, получил громкий показ (отчёт, строки журнала, вкладка
 /// «Журнал») — тот самый, который кнопка обещала своим нажатием.
-pub fn request_check(ui: &mut Ui, now: Instant) -> Option<u64> {
+pub fn request_check(ui: &mut Ui, publishing: Option<Instant>, now: Instant) -> Option<u64> {
     ui.check_requested = true;
-    start_facts(ui, now)
+    start_facts(ui, publishing, now)
 }
 
 /// Ответ потока расчёта; защёлка снимается, отметка полного расчёта ставится
@@ -372,13 +383,13 @@ pub fn apply_facts(cx: &mut App, gen: u64, facts: Vec<Check>) -> bool {
         // Отметка полного расчёта — на ЛЮБОЙ пришедший набор от владельца
         // защёлки, ДО разбора повтора (Critical 1 ревью задач 5+6). Раньше
         // она ставилась только в ветке «повтора не просили», и получалась
-        // живая блокировка: пока держится `ui.busy`/`ui.progress`, такт идёт
+        // живая блокировка: пока держится `LinkData::busy`/`LinkData::progress`, такт идёт
         // раз в секунду, `since_full` всё ещё больше порога, значит каждый
         // такт просит повтор — готовый набор выбрасывался, расчёт
         // перезапускался, `last-check.txt` переписывался по кругу, а
         // `gather` ходил к базе без паузы. Ровно анти-цель спеки.
         ui.facts_full_at = Some(Instant::now());
-        // «Проверяю…» снимается тем же ответом: `ui.busy` висел до громкого
+        // «Проверяю…» снимается тем же ответом: `LinkData::busy` висел до громкого
         // показа, а до него дело не доходило — карточка стояла на «Проверяю…»
         // вечно. Операцию (`Busy::Ext`/`Busy::Project`) ответ расчёта не
         // трогает: её конец объявляет `Ev::Done`.
@@ -388,22 +399,35 @@ pub fn apply_facts(cx: &mut App, gen: u64, facts: Vec<Check>) -> bool {
         // карточка мигает, возвращается к вердикту и через проход снова
         // уходит в «Проверяю…». Живой блокировки это не возвращает: цикл
         // рвёт отметка `facts_full_at` выше, а она безусловна.
-        if ui.busy == Some(Busy::Check) && !ui.check_requested {
-            ui.busy = None;
-        }
+        //
+        // Сама занятость уехала в сущность связи, и гасит её запись ниже:
+        // решение прежнее до буквы, переменился один носитель.
     }
+    let quiet = cx.global::<Ui>().check_requested;
+    // Кадр — по ответу записи: «Проверяю…» гаснет на экране, и это перемена;
+    // ответ, который гасить нечего, экрана не меняет.
+    conn_change(cx, |d| {
+        let done = d.busy == Some(Busy::Check) && !quiet;
+        if done {
+            d.busy = None;
+        }
+        done
+    });
+    let ui = cx.global_mut::<Ui>();
     // Пришедший набор ПРИМЕНЯЕТСЯ всегда: `again` значит «посчитай ещё раз
     // после», а не «этот ответ не нужен» (Critical 1). Выбрасывать свежие
     // факты, которые уже оплачены походом к базе, не за что — следующий
     // расчёт их только подтвердит.
     let again = std::mem::take(&mut ui.facts_again);
     let was = ui.verdict.clone();
-    if serving(ui) {
+    let on = serving(cx.global::<Ui>(), conn(cx));
+    let ui = cx.global_mut::<Ui>();
+    if on {
         ui.facts = facts;
     } else {
         ui.facts = Vec::new();
     }
-    ui.verdict = verdict_of(serving(ui), &ui.facts);
+    ui.verdict = verdict_of(on, &ui.facts);
     // Час — это момент, когда набор стал ПОЛНЫМ (решение 6 спеки), поэтому
     // ставится он только вместе с настоящим набором. Уронённому набору
     // (выключили обслуживание, пока расчёт шёл) час ни к чему: показывать
@@ -419,7 +443,7 @@ pub fn apply_facts(cx: &mut App, gen: u64, facts: Vec<Check>) -> bool {
     // Значок считается по вердикту (`tray_state_now` → `panel::card`): без
     // этой строки карточка желтела, а значок оставался прежним — зелёным или
     // «занято» (находка S1 итогового ревью).
-    sync_tray(ui, Instant::now());
+    sync_tray(cx, Instant::now());
     if let Some(line) = said {
         note_line(cx, line);
     }
@@ -472,14 +496,18 @@ pub fn verdict_line(was: &Verdict, now: &Verdict) -> Option<Line> {
 /// Ничего не считает при выключенном обслуживании (`serving`, та же причина,
 /// что у `start_full_pass`) — дешёвые факты тогда некому показывать. Решение
 /// про дорогой расчёт принимает `on_cheap`, когда поток ответит.
-pub fn tick_facts(ui: &mut Ui, now: Instant, window_open: bool) {
-    if !serving(ui) || ui.cheap_pending {
+pub fn tick_facts(cx: &mut App, now: Instant, window_open: bool) {
+    if !serving(cx.global::<Ui>(), conn(cx)) {
+        return;
+    }
+    let ui = cx.global_mut::<Ui>();
+    if ui.cheap_pending {
         return;
     }
     let since_cheap = ui.cheap_at.map(|t| now.saturating_duration_since(t)).unwrap_or(Duration::MAX);
     let whole = since_cheap >= if window_open { SLOW_OPEN } else { SLOW_HIDDEN };
     ui.cheap_pending = true;
-    spawn_cheap(ui, whole);
+    spawn_cheap(cx.global::<Ui>(), conn(cx), whole);
 }
 
 /// Поток дешёвого такта: число открытых сеансов 1С всегда, весь дешёвый набор
@@ -487,11 +515,11 @@ pub fn tick_facts(ui: &mut Ui, now: Instant, window_open: bool) {
 /// договорить, иначе `cheap_pending` остался бы взведённым навсегда и такт
 /// замолчал бы до конца сеанса; на панике отдаём незнание, а не выдуманный
 /// нуль сеансов.
-pub fn spawn_cheap(ui: &Ui, whole: bool) {
+pub fn spawn_cheap(ui: &Ui, d: &LinkData, whole: bool) {
     let ctx = quiet_ctx(ui);
     let tx = ui.tx.clone();
-    // Считаем на потоке окна: `Ui` в поток не уходит.
-    let ports = ports_use(ui);
+    // Считаем на потоке окна: ни `Ui`, ни сущность связи в поток не уходят.
+    let ports = ports_use(d);
     std::thread::spawn(move || {
         guarded(
             &tx,
@@ -521,11 +549,12 @@ pub fn spawn_cheap(ui: &Ui, whole: bool) {
 /// ещё раз. Лишние 230–330 мс раз в полминуты в фоновом потоке дешевле, чем
 /// тащить дешёвую половину из `gather` наружу отдельным возвратом. Станет
 /// дорого — отдавать её вместе с набором и класть сюда.
-pub fn on_cheap(ui: &mut Ui, sessions: Option<usize>, facts: Option<Vec<Check>>, now: Instant, window_open: bool) {
-    ui.cheap_pending = false;
-    if !serving(ui) {
+pub fn on_cheap(cx: &mut App, sessions: Option<usize>, facts: Option<Vec<Check>>, now: Instant, window_open: bool) {
+    cx.global_mut::<Ui>().cheap_pending = false;
+    if !serving(cx.global::<Ui>(), conn(cx)) {
         return;
     }
+    let ui = cx.global_mut::<Ui>();
     // Первый ответ — ещё не смена: сравнивать не с чем.
     let sessions_moved = match sessions {
         Some(n) => ui.sessions.replace(n).is_some_and(|was| was != n),
@@ -535,29 +564,34 @@ pub fn on_cheap(ui: &mut Ui, sessions: Option<usize>, facts: Option<Vec<Check>>,
         ui.cheap_at = Some(now);
     }
     let since_full = ui.facts_full_at.map(|t| now.saturating_duration_since(t)).unwrap_or(Duration::MAX);
-    let fresh = facts.as_deref().unwrap_or(&ui.prev_cheap);
-    let go = sessions_moved || needs_full_pass(&ui.prev_cheap, fresh, since_full, window_open);
-    let started = go && start_full_pass(ui);
+    let go = {
+        let fresh = facts.as_deref().unwrap_or(&ui.prev_cheap);
+        sessions_moved || needs_full_pass(&ui.prev_cheap, fresh, since_full, window_open)
+    };
+    // Заимствование глобала обязано кончиться здесь: `start_full_pass` просит
+    // `cx` целиком — связь он читает из соседней сущности.
+    let started = go && start_full_pass(cx);
     // Запомнить прочитанное можно только вместе с расчётом, который его и
     // прочёл (Minor 11): расчёт, которому досталась лишь отметка повтора,
     // пойдёт по старой почве, и если забыть изменение здесь, повода пойти за
     // дорогими фактами больше никто не вспомнит.
     if let Some(f) = facts {
         if started || !go {
-            ui.prev_cheap = f;
+            cx.global_mut::<Ui>().prev_cheap = f;
         }
     }
 }
 
 /// Как мы относимся к портам рабочего места прямо сейчас: занимаем их
-/// (`WeListen`) или пытались и не смогли (`WeFailed`, `Ui::bind_failed`).
+/// (`WeListen`) или пытались и не смогли (`WeFailed`,
+/// `state::LinkData::bind_failed`).
 /// Второе — знание о себе, и в набор фактов оно обязано попасть: держателя
 /// может быть не видно вовсе, и тогда без этого признака набор отвечает
 /// «порты свободны», вердикт — «всё готово», а карточка рядом красная
 /// (находка владельца 26.10: «журнал врёт — сперва отказ, потом сразу всё
 /// готово»).
-pub fn ports_use(ui: &Ui) -> verify::PortUse {
-    if ui.bind_failed.is_some() {
+pub fn ports_use(d: &LinkData) -> verify::PortUse {
+    if d.bind_failed.is_some() {
         verify::PortUse::WeFailed
     } else {
         verify::PortUse::WeListen

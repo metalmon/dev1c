@@ -98,22 +98,29 @@ fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
             // Потолок — поле МАШИНЫ с 10.11 (докстрока `Cfg::write`): «в файле
             // read_write» значит корневой ключ, а не ключ карточки.
             ui.cfg = ui.cfg.clone().with_access("read_write");
+        },
+        |cx| {
             // Настоящий `Session` — та же ячейка (`Live`), что и в работающей
             // программе; слушатели ей заводить незачем (`cfg_now`/`update_cfg` не
             // зависят от того, поднялись ли реальные порты).
-            let session = crate::session::start(ui.cfg.clone(), ui.kit.clone(), Arc::new(|_| {}), |_| {});
+            //
+            // Заводится ЗДЕСЬ, а не в `prepare`: сеанс живёт в сущности связи, а
+            // сущности до `App` нет вовсе.
+            let (cfg, kit) = {
+                let ui = cx.global::<Ui>();
+                (ui.cfg.clone(), ui.kit.clone())
+            };
+            let session = crate::session::start(cfg, kit, Arc::new(|_| {}), |_| {});
             // Живое ужесточение — то же самое, что `apply_access` делает в ветке
             // отказа записи: клон живого `Cfg` с одним подменённым полем.
             session.update_cfg(session.cfg_now().with_access("read_only"));
             assert_eq!(session.cfg_now().access(), "read_only", "вводная: живое ужесточение применилось");
-            ui.session = Some(session);
-        },
-        |cx| {
+            conn_of(cx, |d| d.session = Some(session));
             // Показ окна перечитывает файл, где `write` всё ещё "read_write" —
             // запись на диск не удалась, файл её не увидел.
             let from_disk = cx.global::<Ui>().cfg.clone();
             adopt_cfg(cx, from_disk);
-            let s = cx.global_mut::<Ui>().session.take().expect("сеанс потерян");
+            let s = conn_of(cx, |d| d.session.take()).expect("сеанс потерян");
             assert_eq!(s.cfg_now().access(), "read_write", "откат на то, что в файле — честный, не баг");
             let _ = s.stop();
         },
@@ -146,7 +153,7 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
             ui.enabled.store(false, Ordering::Relaxed);
         },
         |cx| {
-            assert!(!serving(cx.global::<Ui>()), "выключено — иначе тест проверяет не то");
+            assert!(!serving(cx.global::<Ui>(), conn(cx)), "выключено — иначе тест проверяет не то");
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, fact());
             let ui = cx.global::<Ui>();
@@ -156,7 +163,7 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
             // А при поднятом флаге тот же набор доезжает — значит отбросил его
             // именно выключенный переключатель, а не что-то ещё.
             ui.enabled.store(true, Ordering::Relaxed);
-            assert!(serving(ui));
+            assert!(serving(cx.global::<Ui>(), conn(cx)));
             apply_facts(cx, gen, fact());
             let ui = cx.global::<Ui>();
             assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
@@ -170,16 +177,16 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
 /// обслуживание и рвёт сеанс — на секундном такте уснувшая флешка с
 /// комплектом выключала коннектор под человеком. В каталоге теста замок
 /// заперт (ни инструментов, ни платформы), поэтому `refresh_gate` на этом
-/// пути сразу виден: `ui.gate` стал бы `Some`.
+/// пути сразу виден: `LinkData::gate` стал бы `Some`.
 #[test]
 fn the_tick_path_never_asks_the_cold_gate() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
             assert!(gate_now(&ui.kit, &ui.cfg).is_some(), "в каталоге теста замок обязан быть заперт");
-            ui.gate = None;
         },
         |cx| {
+            conn_of(cx, |d| d.gate = None);
             // Защёлка СВОБОДНА, и расчёт правда заводится (Important 3 ревью
             // круга 2): прежняя версия входила с занятой защёлкой и выходила на
             // раннем возврате, так что `refresh_gate`, поставленный после
@@ -187,16 +194,15 @@ fn the_tick_path_never_asks_the_cold_gate() {
             // дотягивается — он шлёт `Ev`, — так что смотреть после возврата
             // можно без гонки.
             assert!(!cx.global::<Ui>().facts_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
-            assert!(start_full_pass(cx.global_mut::<Ui>()), "расчёт по такту не начался — тест проверяет не то");
-            let ui = cx.global::<Ui>();
-            assert!(ui.facts_pending, "защёлка не взведена");
-            assert!(ui.gate.is_none(), "такт позвал замок — он может погасить обслуживание под человеком");
-            assert!(ui.enabled.load(Ordering::Relaxed), "и он его погасил");
+            assert!(start_full_pass(cx), "расчёт по такту не начался — тест проверяет не то");
+            assert!(cx.global::<Ui>().facts_pending, "защёлка не взведена");
+            assert!(conn(cx).gate.is_none(), "такт позвал замок — он может погасить обслуживание под человеком");
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "и он его погасил");
 
             // А путь событий (включение, «Сохранить», конец операции) замок
             // по-прежнему считает — он остался на своих прежних поводах.
             run_readiness(cx);
-            assert!(cx.global::<Ui>().gate.is_some(), "замок пропал и с событий тоже");
+            assert!(conn(cx).gate.is_some(), "замок пропал и с событий тоже");
         },
     );
 }
@@ -584,19 +590,19 @@ fn which_titles_are_the_old_log_lines() {
 #[test]
 fn working_is_true_while_busy_connecting_or_a_background_refresh_is_in_flight() {
     use super::Busy;
-    let mut ui = Ui::for_test();
-    assert!(!ui.working(), "покой");
-    ui.busy = Some(Busy::Check);
-    assert!(ui.working(), "операция/проверка идёт");
-    ui.busy = None;
-    ui.link = State::Connecting;
-    assert!(ui.working(), "подключение туннеля идёт");
-    ui.link = State::Off;
-    assert!(!ui.working());
-    ui.pending = 1;
-    assert!(ui.working(), "фоновое обновление состояния идёт");
-    ui.pending = 0;
-    assert!(!ui.working());
+    let mut d = LinkData::new(None);
+    assert!(!d.working(), "покой");
+    d.busy = Some(Busy::Check);
+    assert!(d.working(), "операция/проверка идёт");
+    d.busy = None;
+    d.link = State::Connecting;
+    assert!(d.working(), "подключение туннеля идёт");
+    d.link = State::Off;
+    assert!(!d.working());
+    d.pending = 1;
+    assert!(d.working(), "фоновое обновление состояния идёт");
+    d.pending = 0;
+    assert!(!d.working());
 }
 
 #[test]
@@ -625,15 +631,15 @@ fn git_and_platform_phases_can_be_cancelled() {
 
 #[test]
 fn done_clears_progress_and_renews_cancel() {
-    let mut ui = Ui::for_test();
+    let mut d = LinkData::new(None);
     let now = Instant::now();
-    ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-    let old_cancel = ui.cancel.clone();
+    d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
+    let old_cancel = d.cancel.clone();
     old_cancel.store(true, Ordering::Relaxed);
-    on_done(&mut ui, None, false);
-    assert!(ui.progress.is_none());
-    assert!(!ui.cancel.load(Ordering::Relaxed));
-    assert!(!Arc::ptr_eq(&old_cancel, &ui.cancel));
+    on_done(&mut d, None, false);
+    assert!(d.progress.is_none());
+    assert!(!d.cancel.load(Ordering::Relaxed));
+    assert!(!Arc::ptr_eq(&old_cancel, &d.cancel));
 }
 
 /// Успех говорит — наблюдение владельца 30.10 («по журналу непонятно, успех

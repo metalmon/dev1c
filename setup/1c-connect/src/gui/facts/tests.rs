@@ -12,6 +12,19 @@ use std::time::{Duration, Instant};
 /// Пошёл новый расчёт — набор на экране остаётся прежним, «Проверяю…» не
 /// возвращается (задача 5): такт гоняет этот путь каждые секунды, и
 /// сброс на каждый старт превратил бы карточку в мигающую.
+/// `start_facts`/`request_check` берут отметку публикации параметром (она
+/// живёт в соседней сущности), и пробе её надо достать оттуда же, откуда её
+/// достаёт окно. Дорога одна — эта обёртка; второй её в пробах не заводится.
+fn start_facts_now(cx: &mut App, now: Instant) -> Option<u64> {
+    let publishing = conn(cx).publishing;
+    start_facts(cx.global_mut::<Ui>(), publishing, now)
+}
+
+fn request_check_now(cx: &mut App, now: Instant) -> Option<u64> {
+    let publishing = conn(cx).publishing;
+    request_check(cx.global_mut::<Ui>(), publishing, now)
+}
+
 #[test]
 fn a_recalculation_keeps_the_previous_verdict_on_screen() {
     in_app_with(
@@ -20,16 +33,16 @@ fn a_recalculation_keeps_the_previous_verdict_on_screen() {
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
             assert!(matches!(cx.global::<Ui>().verdict, Verdict::Ready));
-            start_facts(cx.global_mut::<Ui>(), Instant::now());
+            start_facts_now(cx, Instant::now());
             assert!(matches!(cx.global::<Ui>().verdict, Verdict::Ready), "{:?}", cx.global::<Ui>().verdict);
         },
     );
 }
 
 /// Critical 1 ревью задач 5+6 — живая блокировка: «Проверить» зависало
-/// навсегда. Пока держится `ui.busy`, такт идёт раз в секунду и каждый
+/// навсегда. Пока держится `LinkData::busy`, такт идёт раз в секунду и каждый
 /// раз просит повтор; прежний код в этом случае выбрасывал готовый
-/// набор, не ставил отметку полного расчёта и не снимал `ui.busy` — то
+/// набор, не ставил отметку полного расчёта и не снимал `LinkData::busy` — то
 /// есть карточка стояла на «Проверяю…» вечно, а `gather` ходил к базе
 /// без паузы.
 #[test]
@@ -37,12 +50,12 @@ fn a_set_that_arrives_while_a_repeat_is_pending_is_applied_and_ends_the_chain() 
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.busy = Some(Busy::Check);
         },
         |cx| {
-            let gen = start_facts(cx.global_mut::<Ui>(), Instant::now()).expect("расчёт пошёл");
+            conn_of(cx, |d| d.busy = Some(Busy::Check));
+            let gen = start_facts_now(cx, Instant::now()).expect("расчёт пошёл");
             // Такт при идущем расчёте: второго потока нет, просьба о повторе есть.
-            assert!(start_facts(cx.global_mut::<Ui>(), Instant::now()).is_none());
+            assert!(start_facts_now(cx, Instant::now()).is_none());
             assert!(cx.global::<Ui>().facts_again);
 
             let again = apply_facts(cx, gen, vec![Check::fail("проект", "не разложен", "install")]);
@@ -50,18 +63,17 @@ fn a_set_that_arrives_while_a_repeat_is_pending_is_applied_and_ends_the_chain() 
             let ui = cx.global::<Ui>();
             assert!(matches!(ui.verdict, Verdict::NotReady(_)), "готовый набор выброшен: {:?}", ui.verdict);
             assert!(ui.facts_full_at.is_some(), "отметка полного расчёта не поставлена — такт просил бы повтор вечно");
-            assert_eq!(ui.busy, None, "«Проверяю…» не снято — карточка стоит на нём навсегда");
+            assert_eq!(conn(cx).busy, None, "«Проверяю…» не снято — карточка стоит на нём навсегда");
 
             // Отметка свежая, и следующий такт на том же дешёвом наборе молчит —
             // череда расчётов кончилась сама, без отдельного тормоза.
             let since = Instant::now().saturating_duration_since(ui.facts_full_at.unwrap());
             assert!(!needs_full_pass(&ui.prev_cheap, &ui.prev_cheap, since, true));
             // Операцию ответ расчёта не трогает — её конец объявляет `Ev::Done`.
-            let ui = cx.global_mut::<Ui>();
-            ui.busy = Some(Busy::Project);
-            let own = ui.facts_gen;
+            conn_of(cx, |d| d.busy = Some(Busy::Project));
+            let own = cx.global::<Ui>().facts_gen;
             apply_facts(cx, own, Vec::new());
-            assert_eq!(cx.global::<Ui>().busy, Some(Busy::Project));
+            assert_eq!(conn(cx).busy, Some(Busy::Project));
         },
     );
 }
@@ -105,10 +117,10 @@ fn a_finished_check_becomes_the_verdict() {
 #[test]
 fn a_second_recompute_waits_for_the_first() {
     in_app(|cx| {
-        let gen = start_facts(cx.global_mut::<Ui>(), Instant::now()).expect("первый расчёт идёт сам");
+        let gen = start_facts_now(cx, Instant::now()).expect("первый расчёт идёт сам");
         assert!(cx.global::<Ui>().facts_pending);
 
-        assert!(start_facts(cx.global_mut::<Ui>(), Instant::now()).is_none(), "второго потока нет");
+        assert!(start_facts_now(cx, Instant::now()).is_none(), "второго потока нет");
         let ui = cx.global::<Ui>();
         assert!(ui.facts_again, "повтор помечен");
         assert_eq!(ui.facts_gen, gen, "поколение не трогаем — считает всё тот же поток");
@@ -117,7 +129,7 @@ fn a_second_recompute_waits_for_the_first() {
         assert!(apply_facts(cx, gen, Vec::new()), "по возврату — пересчитать");
         let ui = cx.global::<Ui>();
         assert!(!ui.facts_pending && !ui.facts_again);
-        assert_eq!(start_facts(cx.global_mut::<Ui>(), Instant::now()), Some(gen + 1));
+        assert_eq!(start_facts_now(cx, Instant::now()), Some(gen + 1));
     });
 }
 
@@ -130,10 +142,10 @@ fn a_second_recompute_waits_for_the_first() {
 #[test]
 fn the_check_button_does_not_race_the_tick() {
     in_app(|cx| {
-        let gen = start_facts(cx.global_mut::<Ui>(), Instant::now()).expect("такт начал расчёт первым");
+        let gen = start_facts_now(cx, Instant::now()).expect("такт начал расчёт первым");
         assert!(cx.global::<Ui>().facts_pending);
 
-        assert!(request_check(cx.global_mut::<Ui>(), Instant::now()).is_none(), "кнопка пошла в базу вторым потоком");
+        assert!(request_check_now(cx, Instant::now()).is_none(), "кнопка пошла в базу вторым потоком");
         let ui = cx.global::<Ui>();
         assert!(ui.facts_again, "повтор помечен — тем же флагом, что у такта");
         assert!(ui.check_requested, "и громкий показ достанется ему");
@@ -151,35 +163,41 @@ fn the_check_button_does_not_race_the_tick() {
 /// 0,6–0,8 с и пять подпроцессов, ровно когда человек смотрит на карточку.
 #[test]
 fn the_window_thread_tick_only_raises_the_latch() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.sessions = Some(3);
-    ui.prev_cheap = vec![Check::pass("в базе открыт сеанс", "нет")];
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.sessions = Some(3);
+            ui.prev_cheap = vec![Check::pass("в базе открыт сеанс", "нет")];
+        },
+        |cx| {
+            // Защёлка СВОБОДНА, и такт правда доходит до конца (Important 3 ревью
+            // круга 2): прежняя версия входила с `cheap_pending = true` и выходила
+            // на собственном страже, так что все четыре `assert` были истинны
+            // тривиально — верни `verify::cheap` на поток окна после стража, и
+            // тест бы не заметил. Поток `spawn_cheap` до `Ui` не дотягивается, он
+            // шлёт `Ev`, поэтому смотреть сразу после возврата можно без гонки.
+            assert!(!cx.global::<Ui>().cheap_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
+            tick_facts(cx, Instant::now(), true);
+            let ui = cx.global::<Ui>();
+            assert!(ui.cheap_pending, "такт не завёл потока — тест проверяет не то");
+            assert_eq!(ui.sessions, Some(3), "такт посчитал сеансы на потоке окна");
+            assert_eq!(ui.prev_cheap.len(), 1, "такт посчитал дешёвый набор на потоке окна");
+            assert!(ui.cheap_at.is_none(), "такт отметил дешёвый набор, которого не считал");
+            assert!(!ui.facts_again && !ui.facts_pending, "такт сам полез за дорогими фактами");
 
-    // Защёлка СВОБОДНА, и такт правда доходит до конца (Important 3 ревью
-    // круга 2): прежняя версия входила с `cheap_pending = true` и выходила
-    // на собственном страже, так что все четыре `assert` были истинны
-    // тривиально — верни `verify::cheap` на поток окна после стража, и
-    // тест бы не заметил. Поток `spawn_cheap` до `Ui` не дотягивается, он
-    // шлёт `Ev`, поэтому смотреть сразу после возврата можно без гонки.
-    assert!(!ui.cheap_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
-    tick_facts(&mut ui, Instant::now(), true);
-    assert!(ui.cheap_pending, "такт не завёл потока — тест проверяет не то");
-    assert_eq!(ui.sessions, Some(3), "такт посчитал сеансы на потоке окна");
-    assert_eq!(ui.prev_cheap.len(), 1, "такт посчитал дешёвый набор на потоке окна");
-    assert!(ui.cheap_at.is_none(), "такт отметил дешёвый набор, которого не считал");
-    assert!(!ui.facts_again && !ui.facts_pending, "такт сам полез за дорогими фактами");
+            // Пока поток не ответил, второго такт не заводит.
+            let before = ui.facts_gen;
+            tick_facts(cx, Instant::now(), true);
+            assert_eq!(cx.global::<Ui>().facts_gen, before);
 
-    // Пока поток не ответил, второго такт не заводит.
-    let before = ui.facts_gen;
-    tick_facts(&mut ui, Instant::now(), true);
-    assert_eq!(ui.facts_gen, before);
-
-    // Выключено — не считается ничего, и поток не заводится (спека).
-    ui.cheap_pending = false;
-    ui.enabled.store(false, Ordering::Relaxed);
-    tick_facts(&mut ui, Instant::now(), true);
-    assert!(!ui.cheap_pending, "при выключенном обслуживании такт всё равно пошёл считать");
+            // Выключено — не считается ничего, и поток не заводится (спека).
+            let ui = cx.global_mut::<Ui>();
+            ui.cheap_pending = false;
+            ui.enabled.store(false, Ordering::Relaxed);
+            tick_facts(cx, Instant::now(), true);
+            assert!(!cx.global::<Ui>().cheap_pending, "при выключенном обслуживании такт всё равно пошёл считать");
+        },
+    );
 }
 
 /// Important 8 ревью задач 5+6: проводка такта (Critical 1 и 3 живут
@@ -190,50 +208,62 @@ fn the_window_thread_tick_only_raises_the_latch() {
 #[test]
 fn a_cheap_answer_asks_for_the_expensive_pass_without_overtaking_it() {
     let free = vec![Check::pass("в базе открыт сеанс", "нет")];
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.gate = None;
-    // Полный расчёт уже идёт: эскалация обязана только попросить добавку.
-    ui.facts_pending = true;
-    ui.facts_since = Some(Instant::now());
-    ui.cheap_pending = true;
+    let fresh = free.clone();
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            // Полный расчёт уже идёт: эскалация обязана только попросить добавку.
+            ui.facts_pending = true;
+            ui.facts_since = Some(Instant::now());
+            ui.cheap_pending = true;
+        },
+        |cx| {
+            conn_of(cx, |d| d.gate = None);
 
-    on_cheap(&mut ui, Some(0), Some(free.clone()), Instant::now(), true);
-    assert!(!ui.cheap_pending, "защёлка дешёвого такта не отпущена — такт замолчал бы навсегда");
-    assert!(ui.facts_again, "первый дешёвый набор не позвал дорогие факты");
-    assert!(ui.cheap_at.is_some(), "отметка дешёвого набора не поставлена");
-    assert!(ui.gate.is_none(), "такт позвал холодный замок (Critical 3)");
-    assert_eq!(ui.sessions, Some(0));
-    // Minor 11: расчёт получил только отметку повтора — прочитанное за ним
-    // не запоминаем, иначе изменение пропадёт между тактом и ответом.
-    assert!(ui.prev_cheap.is_empty(), "дешёвый набор запомнен расчётом, который его не читал");
+            on_cheap(cx, Some(0), Some(fresh.clone()), Instant::now(), true);
+            let ui = cx.global::<Ui>();
+            assert!(!ui.cheap_pending, "защёлка дешёвого такта не отпущена — такт замолчал бы навсегда");
+            assert!(ui.facts_again, "первый дешёвый набор не позвал дорогие факты");
+            assert!(ui.cheap_at.is_some(), "отметка дешёвого набора не поставлена");
+            assert!(conn(cx).gate.is_none(), "такт позвал холодный замок (Critical 3)");
+            assert_eq!(cx.global::<Ui>().sessions, Some(0));
+            // Minor 11: расчёт получил только отметку повтора — прочитанное за ним
+            // не запоминаем, иначе изменение пропадёт между тактом и ответом.
+            assert!(cx.global::<Ui>().prev_cheap.is_empty(), "дешёвый набор запомнен расчётом, который его не читал");
 
-    // Сменилось число открытых сеансов — повод переспросить базу сам по
-    // себе, без всего дешёвого набора: ровно ради этого нужен секундный
-    // такт («закрыл Предприятие — через секунду-две позеленело»).
-    ui.facts_again = false;
-    on_cheap(&mut ui, Some(1), None, Instant::now(), true);
-    assert!(ui.facts_again, "открытое/закрытое «Предприятие» не позвало пересчёт");
-    assert_eq!(ui.sessions, Some(1));
+            // Сменилось число открытых сеансов — повод переспросить базу сам по
+            // себе, без всего дешёвого набора: ровно ради этого нужен секундный
+            // такт («закрыл Предприятие — через секунду-две позеленело»).
+            cx.global_mut::<Ui>().facts_again = false;
+            on_cheap(cx, Some(1), None, Instant::now(), true);
+            let ui = cx.global::<Ui>();
+            assert!(ui.facts_again, "открытое/закрытое «Предприятие» не позвало пересчёт");
+            assert_eq!(ui.sessions, Some(1));
 
-    // То же число, тот же дешёвый набор и свежая отметка полного расчёта —
-    // повода нет, и прочитанное запоминается (сравнивать следующий такт
-    // будет с ним).
-    ui.facts_again = false;
-    ui.facts_full_at = Some(Instant::now());
-    ui.prev_cheap = free.clone();
-    on_cheap(&mut ui, Some(1), Some(free.clone()), Instant::now(), true);
-    assert!(!ui.facts_again, "такт зовёт дорогие факты на каждом тике");
-    assert_eq!(ui.prev_cheap, free);
+            // То же число, тот же дешёвый набор и свежая отметка полного расчёта —
+            // повода нет, и прочитанное запоминается (сравнивать следующий такт
+            // будет с ним).
+            let ui = cx.global_mut::<Ui>();
+            ui.facts_again = false;
+            ui.facts_full_at = Some(Instant::now());
+            ui.prev_cheap = fresh.clone();
+            on_cheap(cx, Some(1), Some(fresh.clone()), Instant::now(), true);
+            let ui = cx.global::<Ui>();
+            assert!(!ui.facts_again, "такт зовёт дорогие факты на каждом тике");
+            assert_eq!(ui.prev_cheap, fresh);
 
-    // Выключили — ответ потока защёлку отпускает и больше ничего.
-    ui.cheap_pending = true;
-    ui.enabled.store(false, Ordering::Relaxed);
-    on_cheap(&mut ui, Some(7), Some(Vec::new()), Instant::now(), true);
-    assert!(!ui.cheap_pending);
-    assert!(!ui.facts_again, "вердикт считается при выключенном обслуживании");
-    assert_eq!(ui.sessions, Some(1), "при выключенном обслуживании такт что-то запомнил");
-    assert_eq!(ui.prev_cheap, free);
+            // Выключили — ответ потока защёлку отпускает и больше ничего.
+            let ui = cx.global_mut::<Ui>();
+            ui.cheap_pending = true;
+            ui.enabled.store(false, Ordering::Relaxed);
+            on_cheap(cx, Some(7), Some(Vec::new()), Instant::now(), true);
+            let ui = cx.global::<Ui>();
+            assert!(!ui.cheap_pending);
+            assert!(!ui.facts_again, "вердикт считается при выключенном обслуживании");
+            assert_eq!(ui.sessions, Some(1), "при выключенном обслуживании такт что-то запомнил");
+            assert_eq!(ui.prev_cheap, fresh);
+        },
+    );
 }
 
 /// Дефект (заказчик 2026-10-21): в строку итога вписали полный путь
@@ -346,10 +376,10 @@ fn a_busy_verdict_is_never_green_on_any_surface() {
     // Значок: жёлтый «занято», не зелёный.
     let mut ui = Ui::for_test();
     ui.cfg.current_mut().mode = "local".into();
-    ui.link = up;
-    ui.gate = None;
     ui.verdict = busy;
-    assert_eq!(tray_state_now(&ui, now), TrayState::Busy);
+    let mut d = LinkData::new(None);
+    d.link = up;
+    assert_eq!(tray_state_now(&ui, &d, now), TrayState::Busy);
 
     // И журнал про занятость говорит — своими словами, не «не всё готово».
     let line = warn_reason(&ui.verdict).expect("журналу есть что сказать");
@@ -372,21 +402,21 @@ fn nothing_is_computed_after_the_switch_went_off() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            let gen = start_facts(cx.global_mut::<Ui>(), Instant::now()).expect("расчёт пошёл");
-            assert!(start_facts(cx.global_mut::<Ui>(), Instant::now()).is_none(), "второго потока нет — только просьба о повторе");
+            let gen = start_facts_now(cx, Instant::now()).expect("расчёт пошёл");
+            assert!(start_facts_now(cx, Instant::now()).is_none(), "второго потока нет — только просьба о повторе");
             assert!(cx.global::<Ui>().facts_again);
             cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
             let again = apply_facts(cx, gen, vec![Check::fail("проект", "не разложен", "install")]);
             assert!(again, "повтор был обещан — решает о нём не этот тест");
             // Ровно то, что делает `Ev::Ready` на `again`.
-            assert!(!start_full_pass(cx.global_mut::<Ui>()), "набор считается после выключения");
+            assert!(!start_full_pass(cx), "набор считается после выключения");
             let ui = cx.global::<Ui>();
             assert!(!ui.facts_pending, "защёлка взведена — значит поток ушёл в базу");
 
             // А при живом обслуживании тот же вызов расчёт заводит — значит
             // отказал именно сторож, а не что-то ещё.
             ui.enabled.store(true, Ordering::Relaxed);
-            assert!(start_full_pass(cx.global_mut::<Ui>()), "сторож держит и включённое обслуживание");
+            assert!(start_full_pass(cx), "сторож держит и включённое обслуживание");
             assert!(cx.global::<Ui>().facts_pending);
         },
     );
@@ -467,7 +497,7 @@ fn the_journal_speaks_only_when_the_verdict_changes() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            assert!(serving(cx.global::<Ui>()), "иначе тест проверяет не то");
+            assert!(serving(cx.global::<Ui>(), conn(cx)), "иначе тест проверяет не то");
             let fact = || vec![Check::fail("проект", "не разложен", "1c-connect install")];
             let gen = cx.global::<Ui>().facts_gen;
             let before = journal_lines(cx).len();
@@ -496,7 +526,7 @@ fn the_badge_counts_only_bad_facts() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            assert!(serving(cx.global::<Ui>()), "иначе набор не применится и тест проверяет не то");
+            assert!(serving(cx.global::<Ui>(), conn(cx)), "иначе набор не применится и тест проверяет не то");
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, facts);
             assert_eq!(problem_count(&cx.global::<Ui>().facts), 1);
@@ -552,17 +582,17 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.busy = Some(Busy::Check);
             ui.check_requested = true;
         },
         |cx| {
-            let gen = start_facts(cx.global_mut::<Ui>(), Instant::now()).expect("расчёт пошёл");
+            conn_of(cx, |d| d.busy = Some(Busy::Check));
+            let gen = start_facts_now(cx, Instant::now()).expect("расчёт пошёл");
 
             // Тихий ответ пришёл, а кнопке ещё должен громкий показ — «Проверяю…»
             // не гаснет, и отметка кнопки цела.
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
             let ui = cx.global::<Ui>();
-            assert_eq!(ui.busy, Some(Busy::Check), "карточка мигнула: «Проверяю…» сняли до отчёта");
+            assert_eq!(conn(cx).busy, Some(Busy::Check), "карточка мигнула: «Проверяю…» сняли до отчёта");
             assert!(ui.check_requested, "отметка кнопки съедена, и отчёт достанется чужому повтору");
             // Но отметка полного расчёта безусловна — цикл рвёт именно она.
             assert!(ui.facts_full_at.is_some(), "живая блокировка вернулась");
@@ -573,7 +603,7 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
             // ещё и фазу со строками, поэтому ждём именно набор.
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             cx.global_mut::<Ui>().tx = tx;
-            assert!(start_full_pass(cx.global_mut::<Ui>()), "повтор не начался");
+            assert!(start_full_pass(cx), "повтор не начался");
             assert!(loudness_of_the_pass(&mut rx), "кнопка нажата, а расчёт пошёл тихим — отчёта человек не увидит");
             assert!(cx.global::<Ui>().kit.state_path("last-check.txt").exists(), "громкий расчёт отчёта не написал");
         },
@@ -586,7 +616,7 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             cx.global_mut::<Ui>().tx = tx;
             assert!(!cx.global::<Ui>().check_requested);
-            assert!(start_full_pass(cx.global_mut::<Ui>()), "расчёт по такту не начался");
+            assert!(start_full_pass(cx), "расчёт по такту не начался");
             assert!(!loudness_of_the_pass(&mut rx), "тихий расчёт попросил громкий показ");
             assert!(!cx.global::<Ui>().kit.state_path("last-check.txt").exists(), "отчёт написан без нажатия кнопки");
         },
@@ -634,9 +664,9 @@ fn a_lost_readiness_thread_does_not_latch_forever() {
     // Якорь в будущем: на свежей машине `Instant::now() - 5 мин` паникует.
     let now = Instant::now() + Duration::from_secs(3600);
     in_app(|cx| {
-        let gen = start_facts(cx.global_mut::<Ui>(), now).expect("первый расчёт идёт сам");
-        assert!(start_facts(cx.global_mut::<Ui>(), now + Duration::from_secs(30)).is_none(), "второй поток поверх живого");
-        assert_eq!(start_facts(cx.global_mut::<Ui>(), now + READINESS_LOST + Duration::from_secs(1)), Some(gen + 1));
+        let gen = start_facts_now(cx, now).expect("первый расчёт идёт сам");
+        assert!(start_facts_now(cx, now + Duration::from_secs(30)).is_none(), "второй поток поверх живого");
+        assert_eq!(start_facts_now(cx, now + READINESS_LOST + Duration::from_secs(1)), Some(gen + 1));
         // Ответ снимает и защёлку, и отметку времени — иначе следующий
         // расчёт считал бы себя потерянным с рождения.
         apply_facts(cx, gen + 1, Vec::new());
@@ -654,13 +684,15 @@ fn a_verdict_reaches_the_tray_and_the_log() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.link = State::Up { since: Instant::now() };
-            // Замок закрыл бы карточку собой (в каталоге теста он заперт), а речь
-            // здесь про вердикт.
-            ui.gate = None;
             ui.tray_shown = None;
         },
         |cx| {
+            conn_of(cx, |d| {
+                d.link = State::Up { since: Instant::now() };
+                // Замок закрыл бы карточку собой (в каталоге теста он заперт), а речь
+                // здесь про вердикт.
+                d.gate = None;
+            });
             let gen = cx.global::<Ui>().facts_gen;
             let fail = Check::fail("проект", "/home/dev3/project не разложен", "1c-connect install");
 
@@ -707,16 +739,19 @@ fn the_set_is_not_recomputed_while_an_agent_click_is_in_flight() {
     let now = Instant::now() + Duration::from_secs(3600);
     ui.agent_clicks[2] = Some(now);
 
-    assert!(start_facts(&mut ui, now).is_none(), "расчёт пошёл в щель между `remove` и `add`");
+    assert!(start_facts(&mut ui, None, now).is_none(), "расчёт пошёл в щель между `remove` и `add`");
     assert!(ui.facts_again, "пересчёт не обещан — набор остался бы прежним до медленного такта");
     assert!(!ui.facts_pending, "защёлка набора взведена чужой работой");
 
     // Итог щелчка (`Ev::Agent` → `run_readiness`) отпускает пересчёт; то же
     // делает и срок защёлки, если ответа не будет никогда.
-    assert!(start_facts(&mut ui, now + super::AGENT_CLICK_LOST + Duration::from_secs(1)).is_some(), "срок щелчка не отпустил пересчёт");
+    assert!(
+        start_facts(&mut ui, None, now + super::AGENT_CLICK_LOST + Duration::from_secs(1)).is_some(),
+        "срок щелчка не отпустил пересчёт"
+    );
     ui.facts_pending = false;
     ui.agent_clicks[2] = None;
-    assert!(start_facts(&mut ui, now).is_some(), "ответ щелчка не отпустил пересчёт");
+    assert!(start_facts(&mut ui, None, now).is_some(), "ответ щелчка не отпустил пересчёт");
 }
 
 /// Снимок владельца 31.10: включил MCP — журнал сказал «не всё готово: порт
@@ -730,25 +765,29 @@ fn the_set_is_not_recomputed_while_the_publication_is_being_raised() {
     ui.enabled.store(true, Ordering::Relaxed);
     // Якорь в будущем: на свежей машине `Instant::now() - 60 с` паникует.
     let now = Instant::now() + Duration::from_secs(3600);
-    ui.publishing = Some(now);
+    let mut d = LinkData::new(None);
+    d.publishing = Some(now);
 
-    assert!(start_facts(&mut ui, now).is_none(), "расчёт пошёл по ещё не поднятому порту публикации");
+    assert!(start_facts(&mut ui, d.publishing, now).is_none(), "расчёт пошёл по ещё не поднятому порту публикации");
     assert!(ui.facts_again, "пересчёт не обещан — набор остался бы прежним до медленного такта");
     assert!(!ui.facts_pending, "защёлка набора взведена чужой работой");
 
     // Срок отпускает отметку аварийно: поток мог умереть молча (паника
     // события не посылает), и без срока набор не посчитался бы больше ни разу.
-    assert!(start_facts(&mut ui, now + super::PUBLISH_LOST + Duration::from_secs(1)).is_some(), "срок подъёма не отпустил пересчёт");
+    assert!(
+        start_facts(&mut ui, d.publishing, now + super::PUBLISH_LOST + Duration::from_secs(1)).is_some(),
+        "срок подъёма не отпустил пересчёт"
+    );
     ui.facts_pending = false;
 
-    // Ответ подъёма (`Ev::Publish` → `on_publish`) отпускает пересчёт — и
-    // снимает отметку только тот подъём, что её поставил.
-    ui.publishing = Some(now);
-    super::super::on_publish(&mut ui, now + Duration::from_secs(1));
-    assert!(start_facts(&mut ui, now).is_none(), "чужой запоздавший ответ снял отметку живого подъёма");
-    ui.publishing = Some(now);
-    super::super::on_publish(&mut ui, now);
-    assert!(start_facts(&mut ui, now).is_some(), "ответ подъёма не отпустил пересчёт");
+    // Ответ подъёма (`Ev::Publish` → `LinkData::publish_done`) отпускает пересчёт
+    // — и снимает отметку только тот подъём, что её поставил.
+    d.publishing = Some(now);
+    d.publish_done(now + Duration::from_secs(1));
+    assert!(start_facts(&mut ui, d.publishing, now).is_none(), "чужой запоздавший ответ снял отметку живого подъёма");
+    d.publishing = Some(now);
+    d.publish_done(now);
+    assert!(start_facts(&mut ui, d.publishing, now).is_some(), "ответ подъёма не отпустил пересчёт");
 }
 
 /// Проводка срока (находка S4): мост спрашивает часы на каждый вызов и

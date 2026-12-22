@@ -45,22 +45,23 @@ fn the_switch_going_off_drops_the_set() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            assert!(serving(cx.global::<Ui>()));
+            assert!(serving(cx.global::<Ui>(), conn(cx)));
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, bad());
-            let ui = cx.global_mut::<Ui>();
+            let ui = cx.global::<Ui>();
             assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
             assert_eq!(problem_count(&ui.facts), 1);
-            sync_tray(ui, Instant::now());
+            sync_tray(cx, Instant::now());
+            let ui = cx.global::<Ui>();
             assert_eq!(problem_count(&ui.facts), 1, "набор уронили при живом обслуживании");
             assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
 
             // Путь первый: щелчок по переключателю.
             assert!(!flip_enabled_only(cx), "щелчок выключил");
-            let ui = cx.global_mut::<Ui>();
-            ui.link = local_display("local", false, ui.link.clone());
-            sync_tray(ui, Instant::now());
-            assert!(!serving(ui));
+            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            sync_tray(cx, Instant::now());
+            let ui = cx.global::<Ui>();
+            assert!(!serving(ui, conn(cx)));
             assert!(ui.facts.is_empty(), "бейдж и вкладка показывают набор выключенного обслуживания");
             assert_eq!(problem_count(&ui.facts), 0);
             assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
@@ -68,12 +69,12 @@ fn the_switch_going_off_drops_the_set() {
 
             // Путь второй: замок защёлкнулся и погасил обслуживание сам.
             ui.enabled.store(true, Ordering::Relaxed);
-            let gen = ui.facts_gen;
+            let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, bad());
             assert_eq!(cx.global::<Ui>().facts.len(), 1, "набор не вернулся — второй путь проверять нечем");
             douse_serving(cx);
             let ui = cx.global::<Ui>();
-            assert!(!serving(ui));
+            assert!(!serving(ui, conn(cx)));
             assert!(ui.facts.is_empty(), "замок погасил обслуживание, а набор остался на экране");
             assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
         },
@@ -102,17 +103,18 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
-            assert!(serving(cx.global::<Ui>()));
+            assert!(serving(cx.global::<Ui>(), conn(cx)));
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
-            let ui = cx.global_mut::<Ui>();
+            let ui = cx.global::<Ui>();
             assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
             assert!(ui.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
 
             ui.enabled.store(false, Ordering::Relaxed);
-            ui.link = local_display("local", false, ui.link.clone());
-            sync_tray(ui, Instant::now());
-            assert!(!serving(ui));
+            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            sync_tray(cx, Instant::now());
+            let ui = cx.global::<Ui>();
+            assert!(!serving(ui, conn(cx)));
             assert!(ui.facts.is_empty(), "набор выключенного обслуживания остался на экране");
 
             // Ответ кит-прохода — ровно то, что делает с ним `Ev::Kit`. Ждём со
@@ -158,7 +160,7 @@ fn the_hour_belongs_to_a_full_set() {
 
             // Пустой набор при живом обслуживании — часа ему не положено
             // (`apply_facts`): час ставится только вместе с настоящим набором.
-            assert!(serving(cx.global::<Ui>()), "иначе час уронило бы выключение, а не эта ветка");
+            assert!(serving(cx.global::<Ui>(), conn(cx)), "иначе час уронило бы выключение, а не эта ветка");
             let gen = cx.global::<Ui>().facts_gen;
             apply_facts(cx, gen, Vec::new());
             assert!(cx.global::<Ui>().facts_at.is_none(), "час остался от набора, которого нет");
@@ -169,8 +171,9 @@ fn the_hour_belongs_to_a_full_set() {
             let ui = cx.global_mut::<Ui>();
             assert!(ui.facts_at.is_some());
             ui.enabled.store(false, Ordering::Relaxed);
-            ui.link = local_display("local", false, ui.link.clone());
-            sync_tray(ui, Instant::now());
+            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            sync_tray(cx, Instant::now());
+            let ui = cx.global::<Ui>();
             assert!(ui.facts.is_empty());
             assert!(ui.facts_at.is_none(), "«проверено в 15:54» при выключенном обслуживании");
         },
@@ -188,10 +191,10 @@ fn link_lines_say_what_happened_without_naming_an_environment() {
 
 #[test]
 fn a_stale_session_generation_is_not_current() {
-    let mut ui = Ui::for_test();
-    ui.session_gen = 2;
-    assert!(!link_is_current(&ui, 1), "поколение 1 устарело, текущее — 2");
-    assert!(link_is_current(&ui, 2));
+    let mut d = LinkData::new(None);
+    d.session_gen = 2;
+    assert!(!link_is_current(&d, 1), "поколение 1 устарело, текущее — 2");
+    assert!(link_is_current(&d, 2));
 }
 
 /// Critical задачи 9: включение после отказа bind обязано пробовать
@@ -201,36 +204,45 @@ fn a_stale_session_generation_is_not_current() {
 /// 26.10: десяток «порт 7771 уже занят» на давно свободном порту).
 #[test]
 fn enabling_after_a_bind_failure_starts_a_fresh_session() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    with_params_file(&ui);
-    ui.session = Some(ended_session(&ui));
     let why = "порт 7771 занят, кем — не видно".to_string();
-    ui.link = State::Failed(why.clone());
-    ui.bind_failed = Some(why);
-    let gen_before = ui.session_gen;
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            with_params_file(ui);
+        },
+        |cx| {
+            let session = ended_session(cx.global::<Ui>());
+            let gen_before = conn_of(cx, |d| {
+                d.session = Some(session);
+                d.link = State::Failed(why.clone());
+                d.bind_failed = Some(why.clone());
+                d.session_gen
+            });
 
-    start_session(&mut ui).expect("файл параметров на месте");
+            start_session(cx).expect("файл параметров на месте");
 
-    assert_eq!(ui.session_gen, gen_before + 1, "после отказа включение заводит новый сеанс, а не выходит молча");
-    assert_eq!(ui.bind_failed, None, "прежний отказ принадлежал кончившемуся сеансу — новый скажет о портах сам");
-    let _ = ui.session.take().unwrap().stop();
+            let d = conn(cx);
+            assert_eq!(d.session_gen, gen_before + 1, "после отказа включение заводит новый сеанс, а не выходит молча");
+            assert_eq!(d.bind_failed, None, "прежний отказ принадлежал кончившемуся сеансу — новый скажет о портах сам");
+            let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
 
-    // И тот же ответ, когда показанное состояние об отказе не говорит:
-    // решает сам сеанс (`Session::finished`), а не запомненный текст и не
-    // карточка. Отказ — следствие конца сеанса, а не его причина, и
-    // спрашивать надо о конце.
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    with_params_file(&ui);
-    ui.session = Some(ended_session(&ui));
-    ui.link = State::Off;
-    let gen_before = ui.session_gen;
+            // И тот же ответ, когда показанное состояние об отказе не говорит:
+            // решает сам сеанс (`Session::finished`), а не запомненный текст и не
+            // карточка. Отказ — следствие конца сеанса, а не его причина, и
+            // спрашивать надо о конце.
+            let session = ended_session(cx.global::<Ui>());
+            let gen_before = conn_of(cx, |d| {
+                d.session = Some(session);
+                d.link = State::Off;
+                d.session_gen
+            });
 
-    start_session(&mut ui).expect("файл параметров на месте");
+            start_session(cx).expect("файл параметров на месте");
 
-    assert_eq!(ui.session_gen, gen_before + 1, "кончившийся сеанс поднимается заново и без показанного отказа");
-    let _ = ui.session.take().unwrap().stop();
+            assert_eq!(conn(cx).session_gen, gen_before + 1, "кончившийся сеанс поднимается заново и без показанного отказа");
+            let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+        },
+    );
 }
 
 /// Обратная сторона: живой сеанс вторым поверх себя не поднимается —
@@ -241,22 +253,29 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
 /// проваливаться молча.
 #[test]
 fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    with_params_file(&ui);
-    let (session, quiet) = live_session(&ui);
-    ui.session = Some(session);
-    let gen_before = ui.session_gen;
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            with_params_file(ui);
+        },
+        |cx| {
+            let (session, quiet) = live_session(cx.global::<Ui>());
+            let gen_before = conn_of(cx, |d| {
+                d.session = Some(session);
+                d.session_gen
+            });
 
-    start_session(&mut ui).expect("файл параметров на месте");
-    assert_eq!(ui.session_gen, gen_before, "второй сеанс поверх живого не нужен");
+            start_session(cx).expect("файл параметров на месте");
+            assert_eq!(conn(cx).session_gen, gen_before, "второй сеанс поверх живого не нужен");
 
-    ui.link = State::Failed("порт 7771 занят".into());
-    start_session(&mut ui).expect("файл параметров на месте");
-    assert_eq!(ui.session_gen, gen_before + 1, "показанный отказ — повод попробовать заново");
+            conn_of(cx, |d| d.link = State::Failed("порт 7771 занят".into()));
+            start_session(cx).expect("файл параметров на месте");
+            assert_eq!(conn(cx).session_gen, gen_before + 1, "показанный отказ — повод попробовать заново");
 
-    let _ = ui.session.take().unwrap().stop();
-    drop(quiet);
+            let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+            drop(quiet);
+        },
+    );
 }
 
 #[test]
@@ -264,24 +283,25 @@ fn flip_enabled_only_touches_the_flag_and_nothing_else() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.session = Some(doomed_session(ui));
         },
         |cx| {
-            let ui = cx.global::<Ui>();
-            let gen_before = ui.session_gen;
-            assert!(ui.enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
+            let session = doomed_session(cx.global::<Ui>());
+            let gen_before = conn_of(cx, |d| {
+                d.session = Some(session);
+                d.session_gen
+            });
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
             assert!(!flip_enabled_only(cx));
             assert!(!cx.global::<Ui>().enabled.load(Ordering::Relaxed));
             assert!(flip_enabled_only(cx));
-            let ui = cx.global_mut::<Ui>();
-            assert!(ui.enabled.load(Ordering::Relaxed));
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed));
             // `flip_enabled_only` — только флаг: сеанс она не трогает, поколение
             // то же. Отпускание слушателей при выключении живёт в `toggle_link`
             // (с 26.10: выключено значит выключено), и его эта проба не гоняет: ей
             // хватает одного флага. Оговорка «харнесса для него нет» снята — живое
             // приложение пробы у крейта теперь есть (`gui::in_app`).
-            assert_eq!(ui.session_gen, gen_before);
-            let _ = ui.session.take().unwrap().stop();
+            assert_eq!(conn(cx).session_gen, gen_before);
+            let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
         },
     );
 }
@@ -345,7 +365,7 @@ fn the_gate_line_mentions_startup_only_when_startup_was_asked_for() {
 fn the_gate_reason_reaches_the_bridge() {
     in_app(|cx| {
         refresh_gate(cx);
-        assert!(cx.global::<Ui>().gate.is_some(), "в каталоге теста нет ни параметров, ни инструментов — замок заперт");
+        assert!(conn(cx).gate.is_some(), "в каталоге теста нет ни параметров, ни инструментов — замок заперт");
     });
     let reason = crate::bridge::off_reason();
     assert!(reason.is_some(), "причина замка не доехала до моста");
@@ -360,24 +380,24 @@ fn a_failed_publication_tells_the_agent_what_really_happened() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.gate = None;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
+            conn_of(cx, |d| d.gate = None);
             let shown = publication_failure(cx, "расширение не ответило");
-            let ui = cx.global_mut::<Ui>();
-            ui.link = shown;
-            sync_tray(ui, Instant::now());
+            conn_of(cx, |d| d.link = shown);
+            sync_tray(cx, Instant::now());
 
             let text = crate::bridge::disabled_text(crate::bridge::off_reason().as_deref());
             assert!(text.contains("расширение не ответило"), "{text}");
             assert_ne!(text, crate::bridge::DISABLED_TEXT, "агенту советуют включить то, чего никто не выключал");
 
             // А когда выключил человек, прежний совет и есть правда.
-            let ui = cx.global_mut::<Ui>();
-            ui.link = State::Off;
-            ui.bind_failed = None;
-            sync_tray(ui, Instant::now());
+            conn_of(cx, |d| {
+                d.link = State::Off;
+                d.bind_failed = None;
+            });
+            sync_tray(cx, Instant::now());
             assert_eq!(crate::bridge::disabled_text(crate::bridge::off_reason().as_deref()), crate::bridge::DISABLED_TEXT);
         },
     );
@@ -391,18 +411,19 @@ fn a_failed_publication_tells_the_agent_what_really_happened() {
 fn serving_means_the_flag_the_bridge_reads() {
     let mut ui = Ui::for_test();
     assert_eq!(ui.cfg.current().mode, "tunnel");
-    ui.link = State::Up { since: Instant::now() };
+    let mut d = LinkData::new(None);
+    d.link = State::Up { since: Instant::now() };
     ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!serving(&ui), "туннель поднят, а обслуживание погашено — это не «обслуживаем»");
+    assert!(!serving(&ui, &d), "туннель поднят, а обслуживание погашено — это не «обслуживаем»");
     ui.enabled.store(true, Ordering::Relaxed);
-    assert!(serving(&ui));
-    ui.link = State::Off;
-    assert!(!serving(&ui), "в туннеле без сеанса вызову некуда ехать");
+    assert!(serving(&ui, &d));
+    d.link = State::Off;
+    assert!(!serving(&ui, &d), "в туннеле без сеанса вызову некуда ехать");
     // В локальном режиме слушатели подняты всегда — говорит только флаг.
     ui.cfg.current_mut().mode = "local".into();
-    assert!(serving(&ui));
+    assert!(serving(&ui, &d));
     ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!serving(&ui));
+    assert!(!serving(&ui, &d));
 }
 
 /// Отказ публикации гасит обслуживание, а не только красит карточку:
@@ -422,7 +443,7 @@ fn a_failed_publication_douses_serving() {
                 State::Failed(why) => assert!(why.contains("расширение не ответило"), "{why}"),
                 other => panic!("ожидался отказ, а не {other:?}"),
             }
-            assert!(!serving(cx.global::<Ui>()), "карточка говорит «Не подключён», а вызовы обслуживаются");
+            assert!(!serving(cx.global::<Ui>(), conn(cx)), "карточка говорит «Не подключён», а вызовы обслуживаются");
         },
     );
 }
@@ -437,17 +458,16 @@ fn a_latching_gate_reaches_the_tray_even_with_nothing_to_douse() {
         |ui| {
             // Гасить нечего — ветка `douse_serving` не берётся вовсе.
             ui.enabled.store(false, Ordering::Relaxed);
-            ui.gate = None;
             ui.tray_shown = None;
         },
         |cx| {
+            conn_of(cx, |d| d.gate = None);
             refresh_gate(cx);
-            let ui = cx.global::<Ui>();
-            assert!(ui.gate.is_some(), "в каталоге теста замок обязан защёлкнуться");
-            let shown = ui.tray_shown.clone().expect("замок не дошёл до трея");
+            assert!(conn(cx).gate.is_some(), "в каталоге теста замок обязан защёлкнуться");
+            let shown = cx.global::<Ui>().tray_shown.clone().expect("замок не дошёл до трея");
             assert!(shown.locked, "пункт меню остался нажимаемым при запертом замке");
             // Пункт трея и переключатель окна читают один и тот же замок.
-            assert_eq!(shown.locked, ui.gate.is_some());
+            assert_eq!(shown.locked, conn(cx).gate.is_some());
         },
     );
 }
@@ -462,19 +482,21 @@ fn a_gate_that_latches_douses_serving_once() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            ui.link = State::Up { since: Instant::now() };
-            // Замок был открыт, обслуживание шло — ровно то положение, из которого
-            // правка toml руками роняет условие. «Сохранить» здесь никто не жал.
-            ui.gate = None;
         },
         |cx| {
+            conn_of(cx, |d| {
+                d.link = State::Up { since: Instant::now() };
+                // Замок был открыт, обслуживание шло — ровно то положение, из которого
+                // правка toml руками роняет условие. «Сохранить» здесь никто не жал.
+                d.gate = None;
+            });
             assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "фикстура заводит обслуживание включённым");
             let log_before = journal_lines(cx).len();
             refresh_gate(cx);
-            let ui = cx.global::<Ui>();
-            assert!(ui.gate.is_some(), "в каталоге теста условия не выполнены");
-            assert!(!ui.enabled.load(Ordering::Relaxed), "обслуживание погашено пересчётом, а не «Сохранить»");
-            assert_eq!(ui.link, State::Off, "карточка и переключатель показывают «выключено»");
+            let d = conn(cx);
+            assert!(d.gate.is_some(), "в каталоге теста условия не выполнены");
+            assert_eq!(d.link, State::Off, "карточка и переключатель показывают «выключено»");
+            assert!(!cx.global::<Ui>().enabled.load(Ordering::Relaxed), "обслуживание погашено пересчётом, а не «Сохранить»");
             assert_eq!(journal_lines(cx).len(), log_before + 1, "о гашении сказано один раз");
             // Второй пересчёт при том же замке молчит: гасить уже нечего.
             let log_after = journal_lines(cx).len();
@@ -486,21 +508,20 @@ fn a_gate_that_latches_douses_serving_once() {
 
 /// Обратное направление: включать обслуживание ворота не умеют — это дело
 /// человека. Пересчёт при выключенном обслуживании не трогает ни флага,
-/// ни журнала; переключатель отпирается сам, по `ui.gate`
+/// ни журнала; переключатель отпирается сам, по замку сущности связи
 /// (`panel::switch_locked`).
 #[test]
 fn the_gate_never_switches_serving_back_on() {
     in_app_with(
         |ui| {
             ui.enabled.store(false, Ordering::Relaxed);
-            ui.gate = None;
         },
         |cx| {
+            conn_of(cx, |d| d.gate = None);
             let log_before = journal_lines(cx).len();
             refresh_gate(cx);
-            let ui = cx.global::<Ui>();
-            assert!(ui.gate.is_some(), "замок защёлкнулся");
-            assert!(!ui.enabled.load(Ordering::Relaxed), "ворота обслуживание не включают");
+            assert!(conn(cx).gate.is_some(), "замок защёлкнулся");
+            assert!(!cx.global::<Ui>().enabled.load(Ordering::Relaxed), "ворота обслуживание не включают");
             assert_eq!(journal_lines(cx).len(), log_before, "гасить было нечего — говорить не о чем");
         },
     );
@@ -927,7 +948,7 @@ fn being_enrolled_is_not_a_word_on_the_row() {
 /// Жизнь карточки — это её управляющий поток, а не транспорт рабочего места.
 ///
 /// Падал так: пятого признака у `Enroll` не было вовсе, и слово состояния
-/// читало `ui.link` — ОДИН сеанс SSH на машину. Четыре карточки с четырьмя
+/// читало `LinkData::link` — ОДИН сеанс SSH на машину. Четыре карточки с четырьмя
 /// разными судьбами (одна звонит, вторая держит поток, третья оборвалась и
 /// возвращается, четвёртая не заведена) показывали на экране одно и то же
 /// слово, то есть врали про три из четырёх.
@@ -1027,17 +1048,18 @@ fn the_window_tells_the_door_the_state_of_every_card() {
         c.mode = "tunnel".into();
     }
     ui.cfg.connections[2].mode = "local".into();
-    ui.link = State::Up { since: Instant::now() };
+    let mut d = LinkData::new(None);
+    d.link = State::Up { since: Instant::now() };
 
-    let v = door_view(&ui);
+    let v = door_view(&ui, &d);
     let cards = v.cards.expect("окно о связи СООБЩАЕТ, а не молчит");
     assert_eq!(cards.len(), 1, "строку получает только та карточка, которой есть что сказать о связи: {cards:?}");
     assert_eq!(cards[0].name, "Ромашка", "транспорт принадлежит текущей карточке и только ей");
     assert_eq!(cards[0].word, contract_word(Contract::Up).unwrap(), "слово — из общего словаря, а не своё");
 
     // Связи нет ни у кого — и это СКАЗАНО пустым списком, а не умолчано `None`: разница названа типом (`door::StatusView::cards`).
-    ui.link = State::Off;
-    assert_eq!(door_view(&ui).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
+    d.link = State::Off;
+    assert_eq!(door_view(&ui, &d).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
 }
 
 /// **Слово и цвет назначаются вместе, и сторож этого — здесь** (Important 4 ревью всей работы).

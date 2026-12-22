@@ -1049,7 +1049,8 @@ fn the_window_tells_the_door_the_state_of_every_card() {
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
 
-    let v = door_view(&ui, &d);
+    let en = crate::gui::EnrollmentData::default();
+    let v = door_view(&ui, &d, &en);
     let cards = v.cards.expect("окно о связи СООБЩАЕТ, а не молчит");
     assert_eq!(cards.len(), 1, "строку получает только та карточка, которой есть что сказать о связи: {cards:?}");
     assert_eq!(cards[0].name, "Ромашка", "транспорт принадлежит текущей карточке и только ей");
@@ -1057,7 +1058,7 @@ fn the_window_tells_the_door_the_state_of_every_card() {
 
     // Связи нет ни у кого — и это СКАЗАНО пустым списком, а не умолчано `None`: разница названа типом (`door::StatusView::cards`).
     d.link = State::Off;
-    assert_eq!(door_view(&ui, &d).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
+    assert_eq!(door_view(&ui, &d, &en).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
 }
 
 /// **Слово и цвет назначаются вместе, и сторож этого — здесь** (Important 4 ревью всей работы).

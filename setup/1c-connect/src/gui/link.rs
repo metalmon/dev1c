@@ -541,7 +541,7 @@ pub fn set_serving(cx: &mut App, on: bool) {
     ui.enabled.store(on, Ordering::Relaxed);
     // Непрошедшая запись — не тишина: она оставляет на диске «on» при уже выключенном обслуживании, то есть разрешение, которого человек не давал (минорная находка ревью задачи 2).
     let failed = crate::allow::write(&ui.kit, on).err();
-    tell_the_door(ui, conn(cx));
+    tell_the_door(ui, conn(cx), enrollment(cx));
     if let Some(e) = failed {
         note_line(
             cx,
@@ -569,7 +569,7 @@ pub fn transport_of(current: &str, l: &State, name: &str) -> Option<State> {
 ///
 /// `serving` берётся у того же флага, который мост читает на каждый вызов, а не передаётся отдельно: `set_serving` кладёт его туда
 /// первым же делом и только потом зовёт сюда, а два выражения одного значения были бы двумя мерами на один вопрос.
-pub fn door_view(ui: &Ui, d: &LinkData) -> crate::door::StatusView {
+pub fn door_view(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> crate::door::StatusView {
     let current = ui.cfg.current().name.clone();
     let cards = ui
         .cfg
@@ -583,7 +583,7 @@ pub fn door_view(ui: &Ui, d: &LinkData) -> crate::door::StatusView {
                 return None;
             }
             let l = transport_of(&current, &d.link, &c.name);
-            let word = contract_of(l.as_ref(), &crate::gui::panel::enroll_facts(ui, d, &c.name)).and_then(contract_word)?;
+            let word = contract_of(l.as_ref(), &crate::gui::panel::enroll_facts(ui, d, e, &c.name)).and_then(contract_word)?;
             Some(crate::door::CardState { name: c.name.clone(), word: word.to_string() })
         })
         .collect();
@@ -596,9 +596,9 @@ pub fn door_view(ui: &Ui, d: &LinkData) -> crate::door::StatusView {
 /// `status` из другого сеанса обязан прочесть новое, а не ждать тика. Тик (`gui::tick`) — перемены, которых никто не «делал»: поток
 /// карточки поднялся, код погас, заявка истекла. Без второго снимок про связь устаревал бы с первой же переменой и становился ложью
 /// от ЖИВОГО, которой верят больше, чем лежалому с диска.
-pub fn tell_the_door(ui: &Ui, d: &LinkData) {
+pub fn tell_the_door(ui: &Ui, d: &LinkData, e: &EnrollmentData) {
     if let Some(door) = &ui.door {
-        door.show(door_view(ui, d));
+        door.show(door_view(ui, d, e));
     }
 }
 
@@ -660,7 +660,7 @@ pub fn restart_session(cx: &mut App, base_path: String) {
     let serving = ui.serving.clone();
     // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
     // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: enrollment(cx).waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });
@@ -759,7 +759,7 @@ pub fn start_session(cx: &mut App) -> Result<(), String> {
     let serving = ui.serving.clone();
     // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
     // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: enrollment(cx).waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });

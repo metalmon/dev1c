@@ -916,15 +916,15 @@ fn an_agent_click_is_latched_and_answers_with_its_own_event() {
             // предела, и без этого галочка зависшего агента была бы мертва до
             // перезапуска приложения.
             let later = now + AGENT_CLICK_LOST + Duration::from_secs(1);
-            assert!(!agent_click_busy(cx.global::<Ui>().agent_clicks[0], later), "срок не вышел");
+            assert!(!agent_click_busy(crate::gui::enrollment(cx).agent_clicks[0], later), "срок не вышел");
             assert!(toggle_agent_ui(cx, 0, true, later, || None), "по истечении срока щелчок всё равно не пускают");
             assert_eq!(next_agent(&mut rx), (0, None, later), "ответ пришёл с отметкой не своего щелчка");
             // Запоздавший ответ отпущенного щелчка безвреден: защёлку живого он не
             // снимает — сверка по отметке (`on_agent`).
             on_agent(cx, 0, None, now);
-            assert_eq!(cx.global::<Ui>().agent_clicks[0], Some(later), "запоздавший ответ снял защёлку следующего щелчка");
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[0], Some(later), "запоздавший ответ снял защёлку следующего щелчка");
             on_agent(cx, 0, None, later);
-            assert_eq!(cx.global::<Ui>().agent_clicks[0], None, "свой ответ защёлку не снял");
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[0], None, "свой ответ защёлку не снял");
 
             // Паника в потоке — тоже ответ: иначе агент оставался бы неподатливым до
             // срока без всякой причины.
@@ -935,7 +935,7 @@ fn an_agent_click_is_latched_and_answers_with_its_own_event() {
             std::panic::set_hook(prev);
             assert_eq!(panicked, (2, None, now));
             on_agent(cx, 2, None, now);
-            assert_eq!(cx.global::<Ui>().agent_clicks[2], None, "паника оставила галочку агента мёртвой");
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[2], None, "паника оставила галочку агента мёртвой");
         },
     );
 }

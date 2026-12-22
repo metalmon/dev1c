@@ -380,7 +380,7 @@ fn a_busy_verdict_is_never_green_on_any_surface() {
     ui.cfg.current_mut().mode = "local".into();
     let mut d = LinkData::new(None);
     d.link = up;
-    assert_eq!(tray_state_now(&ui, &d, &busy, now), TrayState::Busy);
+    assert_eq!(tray_state_now(&ui, &d, &crate::gui::EnrollmentData::default(), &busy, now), TrayState::Busy);
 
     // И журнал про занятость говорит — своими словами, не «не всё готово».
     let line = warn_reason(&busy).expect("журналу есть что сказать");
@@ -735,18 +735,18 @@ fn a_verdict_reaches_the_tray_and_the_log() {
 fn the_set_is_not_recomputed_while_an_agent_click_is_in_flight() {
     // Якорь в будущем: на свежей машине `Instant::now() - 90 с` паникует.
     let now = Instant::now() + Duration::from_secs(3600);
-    // Через приложение, а не на голой сущности: щелчок живёт в `Ui`
-    // (`agent_clicks`), решение — в `FactsData`, и проверяется здесь ИМЕННО
-    // шов между ними (`start_facts` → `agent_clicks_busy`). Собери пробу на
-    // одной сущности — и щелчок перестал бы доезжать до решения, а она
+    // Через приложение, а не на голой сущности: щелчок живёт в зачислении
+    // (`EnrollmentData::agent_clicks`), решение — в `FactsData`, и проверяется
+    // здесь ИМЕННО шов между ними (`start_facts` → `agent_clicks_busy`). Собери
+    // пробу на одной сущности — и щелчок перестал бы доезжать до решения, а она
     // осталась бы зелёной.
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
             ui.enabled.store(true, Ordering::Relaxed);
-            ui.agent_clicks[2] = Some(now);
         },
         |cx| {
+            enroll_of(cx, |e| e.agent_clicks[2] = Some(now));
             assert!(start_facts(cx, now).is_none(), "расчёт пошёл в щель между `remove` и `add`");
             let f = readiness(cx);
             assert!(f.facts_again, "пересчёт не обещан — набор остался бы прежним до медленного такта");
@@ -756,7 +756,7 @@ fn the_set_is_not_recomputed_while_an_agent_click_is_in_flight() {
             // делает и срок защёлки, если ответа не будет никогда.
             assert!(start_facts(cx, now + super::AGENT_CLICK_LOST + Duration::from_secs(1)).is_some(), "срок щелчка не отпустил пересчёт");
             readiness_of(cx, |f| f.facts_pending = false);
-            cx.global_mut::<Ui>().agent_clicks[2] = None;
+            enroll_of(cx, |e| e.agent_clicks[2] = None);
             assert!(start_facts(cx, now).is_some(), "ответ щелчка не отпустил пересчёт");
         },
     );

@@ -7,7 +7,7 @@ use super::{
     badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, conn, conn_update, descriptor_changed,
     ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
     save_tray_ceiling, save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme,
-    toggle_agent, toggle_link, window, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
+    toggle_agent, toggle_link, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
 use crate::editors;
@@ -494,11 +494,11 @@ pub fn tray_state_of(dot: super::Dot) -> TrayState {
 /// и форма решения — не отдельный признак для агента, а одна проверка по
 /// ВСЕМ соединениям сразу, той же мерой, что уже поднимает строку списка
 /// (`link::list`).
-pub(crate) fn anything_knocking(ui: &Ui, d: &LinkData) -> bool {
+pub(crate) fn anything_knocking(ui: &Ui, d: &LinkData, en: &EnrollmentData) -> bool {
     let current = ui.cfg.current().name.clone();
     ui.cfg.connections.iter().any(|c| {
         let transport = link::transport_of(&current, &d.link, &c.name);
-        let e = super::panel::enroll_facts(ui, d, &c.name);
+        let e = super::panel::enroll_facts(ui, d, en, &c.name);
         link::waits_for_answer(c, transport.as_ref(), &e)
     })
 }
@@ -520,8 +520,8 @@ pub(crate) fn anything_knocking(ui: &Ui, d: &LinkData) -> bool {
 /// отдать слова стука: два органа одного окна говорили разное одновременно.
 /// Добавленная проверка `LinkData::busy.is_none()` — тот же признак, что у значка,
 /// не второй его пересчёт.
-pub(crate) fn knocking_now(ui: &Ui, d: &LinkData) -> bool {
-    d.busy.is_none() && d.progress.is_none() && anything_knocking(ui, d)
+pub(crate) fn knocking_now(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> bool {
+    d.busy.is_none() && d.progress.is_none() && anything_knocking(ui, d, e)
 }
 
 /// Слова подсказки значка, когда стучится партнёр или агент — одни на
@@ -1965,6 +1965,8 @@ mod tests {
         let mut ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
+        #[allow(unused_mut)]
+        let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "local".into();
         d.link = State::Up { since: now };
         // `Ui::for_test` считает замок по каталогу теста, и там он заперт
@@ -1976,25 +1978,25 @@ mod tests {
         // Вердикт — параметром: он уехал в сущность готовности, а
         // `tray_state_now` функция читающая, и приложения GPUI ей не нужно
         // (закон фазы).
-        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Up, "всё сошлось — зелёный");
+        assert_eq!(tray_state_now(&ui, &d, &en, &Verdict::Ready, now), TrayState::Up, "всё сошлось — зелёный");
         // Вердикт провален — своё состояние, и зелёным оно не бывает.
-        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Warn);
+        assert_eq!(tray_state_now(&ui, &d, &en, &fail, now), TrayState::Warn);
         // Вердикт ещё не посчитан — «занято», не зелёный.
-        assert_eq!(tray_state_now(&ui, &d, &Verdict::Checking, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &en, &Verdict::Checking, now), TrayState::Busy);
         // Идёт операция — побеждает она, даже поверх провалившегося вердикта.
         d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &en, &fail, now), TrayState::Busy);
         d.progress = None;
         // Идёт проверка — карточки хода у неё нет, но значку это занятость.
         d.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, &d, &fail, now), TrayState::Busy);
+        assert_eq!(tray_state_now(&ui, &d, &en, &fail, now), TrayState::Busy);
         d.busy = None;
         // Замок и выключенное обслуживание — серый.
         d.gate = Some("не задан пользователь базы".into());
-        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Off);
+        assert_eq!(tray_state_now(&ui, &d, &en, &Verdict::Ready, now), TrayState::Off);
         d.gate = None;
         d.link = State::Off;
-        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Off);
+        assert_eq!(tray_state_now(&ui, &d, &en, &Verdict::Ready, now), TrayState::Off);
     }
 
     /// Задача 7 работы 7.12: при свёрнутом в трей окне стук агента уходил в
@@ -2021,6 +2023,8 @@ mod tests {
         let mut ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
+        #[allow(unused_mut)]
+        let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "local".into();
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
@@ -2028,24 +2032,26 @@ mod tests {
         // Вердикт — параметром: он живёт в сущности готовности, а эта проба
         // про стук, и своего приложения ей не нужно.
         let ready = Verdict::Ready;
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "пока не стучали — обычный зелёный");
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up, "пока не стучали — обычный зелёный");
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
+        en.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Warn, "ждёт агент — значок в состоянии «нужен человек»");
 
-        ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
+        en.waiting.lock().clear();
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
 
         // Партнёр: та же мера, другая дорога к ней — заявка К КАРТОЧКЕ, не к гостю.
         let mut ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
+        #[allow(unused_mut)]
+        let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "tunnel".into();
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up);
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up);
 
         let card = ui.cfg.current().clone();
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2058,10 +2064,10 @@ mod tests {
                 says_name: "Заказчик".into(),
             },
         };
-        ui.waiting.take(Pending::new(request, tx));
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
-        ui.waiting.lock().clear();
-        assert_eq!(tray_state_now(&ui, &d, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
+        en.waiting.take(Pending::new(request, tx));
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Warn, "ждёт партнёр — та же мера, что у агента");
+        en.waiting.lock().clear();
+        assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up, "ответили — вернулся в прежнее");
     }
 
     /// Круг правок 1, Important ревью: «Проверить» ставит `d.busy` БЕЗ карточки хода (`d.progress`) — значок
@@ -2080,19 +2086,21 @@ mod tests {
         let mut ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
+        #[allow(unused_mut)]
+        let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "local".into();
         ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
+        en.waiting.take(Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
 
         // Идёт проверка — карточки хода у неё нет, но значку (и подсказке) это та же занятость.
         d.busy = Some(Busy::Check);
-        assert_eq!(tray_state_now(&ui, &d, &Verdict::Ready, now), TrayState::Busy, "занятость побеждает даже поверх стука");
+        assert_eq!(tray_state_now(&ui, &d, &en, &Verdict::Ready, now), TrayState::Busy, "занятость побеждает даже поверх стука");
         assert!(
-            !knocking_now(&ui, &d),
+            !knocking_now(&ui, &d, &en),
             "подсказка обязана увидеть ту же занятость, что и значок — иначе она отдаст слова стука поверх жёлтого «Проверяю…»"
         );
     }

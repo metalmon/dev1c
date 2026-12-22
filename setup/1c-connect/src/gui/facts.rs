@@ -206,7 +206,7 @@ pub fn start_full_pass(cx: &mut App) -> bool {
 /// трогает, на экран не приезжает (доводы — в докстроках полей).
 pub fn start_facts(cx: &mut App, now: Instant) -> Option<u64> {
     let publishing = conn(cx).publishing;
-    let agent_busy = agent_clicks_busy(cx.global::<Ui>(), now);
+    let agent_busy = agent_clicks_busy(enrollment(cx), now);
     readiness_update(cx, |f, _| f.start(publishing, agent_busy, now))
 }
 
@@ -214,16 +214,16 @@ pub fn start_facts(cx: &mut App, now: Instant) -> Option<u64> {
 /// (`FactsData::request_check`).
 pub fn request_check(cx: &mut App, now: Instant) -> Option<u64> {
     let publishing = conn(cx).publishing;
-    let agent_busy = agent_clicks_busy(cx.global::<Ui>(), now);
+    let agent_busy = agent_clicks_busy(enrollment(cx), now);
     readiness_update(cx, |f, _| f.request_check(publishing, agent_busy, now))
 }
 
 /// Идёт ли работа хоть по одному агенту — та помеха расчёту, что живёт в
-/// `Ui::agent_clicks` (щель между `remove` и `add`, см. `FactsData::start`).
+/// `EnrollmentData::agent_clicks` (щель между `remove` и `add`, см. `FactsData::start`).
 /// Своё имя затем, чтобы два зова выше читали её одинаково, а не переписывали
 /// свёртку по-своему.
-pub fn agent_clicks_busy(ui: &Ui, now: Instant) -> bool {
-    ui.agent_clicks.iter().any(|&t| agent_click_busy(t, now))
+pub fn agent_clicks_busy(e: &EnrollmentData, now: Instant) -> bool {
+    e.agent_clicks.iter().any(|&t| agent_click_busy(t, now))
 }
 
 /// Поток двух фактов о комплекте (`verify::kit_facts`) — тех же, что считает

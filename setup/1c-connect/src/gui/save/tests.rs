@@ -1779,14 +1779,17 @@ fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
         with_params_file(ui_of(cx));
         let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
         access_of(ui_of(cx), "Buh");
-        crate::gui::save::reread_partners(ui_of(cx));
-        assert!(ui_of(cx).partners.iter().any(|(c, _)| c == &id), "фикстура: партнёр записан, карточке есть куда возвращаться");
+        crate::gui::save::reread_partners(cx);
+        assert!(
+            crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id),
+            "фикстура: партнёр записан, карточке есть куда возвращаться"
+        );
 
         set_role(cx, "Buh", "accept").unwrap();
 
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
         assert!(partners.of(&id).is_none(), "принимающая карточка звонить не вправе — записи о партнёре больше нет");
-        assert!(ui_of(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
+        assert!(crate::gui::enrollment(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
         assert!(
             journal_lines(cx).iter().any(|l| l.text.contains("больше не помнит")),
             "потерю возврата человек слышит словами: {:?}",
@@ -1827,7 +1830,7 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
                 .unwrap()
                 .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
                 .unwrap();
-            crate::gui::save::reread_partners(ui_of(cx));
+            crate::gui::save::reread_partners(cx);
 
             match field {
                 "role" => set_role(cx, "Buh", to).unwrap(),
@@ -1836,7 +1839,7 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
 
             let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
             assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
-            assert!(ui_of(cx).partners.iter().any(|(c, _)| c == &id), "«{field}»: и снимок окна его числит");
+            assert!(crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id), "«{field}»: и снимок окна его числит");
             let lines = journal_lines(cx);
             assert!(
                 !lines.iter().any(|l| l.text.contains("больше не помнит")),
@@ -2494,12 +2497,12 @@ fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
         assert_eq!(partners.of(&id).unwrap().key, key, "возвращаться карточке есть куда, и это не зависело от её имени");
         // И снимок окна находит партнёра под тем же ключом — то есть «Подключиться» в переименованной карточке ведёт туда же, куда вело.
         // Перечтение здесь своё: `rename` его больше не делает, и это правильно — менять в снимке нечего.
-        crate::gui::save::reread_partners(ui_of(cx));
+        crate::gui::save::reread_partners(cx);
         assert_eq!(
-            ui_of(cx).partners.first().map(|(card, _)| card.clone()),
+            crate::gui::enrollment(cx).partners.first().map(|(card, _)| card.clone()),
             Some(id),
             "снимок окна о карточке того же ключа: {:?}",
-            ui_of(cx).partners
+            crate::gui::enrollment(cx).partners
         );
     });
 }
@@ -2600,8 +2603,8 @@ fn the_tick_sees_an_approval_given_by_another_hand() {
         let keys = crate::agentkey::shared(ui_of(cx).kit.state()).expect("хранилище ключей этого каталога");
 
         // Приглашение попадает в поле тем же тактом, каким его кладёт живая программа.
-        refresh_book_on_tick(ui_of(cx), now);
-        let (whose, shown) = ui_of(cx).agent_key.clone().expect("такт спросил про текущую карточку");
+        refresh_book_on_tick(cx, now);
+        let (whose, shown) = crate::gui::enrollment(cx).agent_key.clone().expect("такт спросил про текущую карточку");
         assert_eq!(whose, id, "снимок держится вместе со своим хозяином");
         let invitation = shown.expect("первый ключ рождается сам, без действия человека").key;
 
@@ -2609,9 +2612,9 @@ fn the_tick_sees_an_approval_given_by_another_hand() {
         keys.approve(&print, &"Zed".into(), now).expect("свежее приглашение обязано одобряться");
 
         // Один такт — и оба ответа снимка про эту карточку сходятся с диском.
-        refresh_book_on_tick(ui_of(cx), now);
-        assert_eq!(ui_of(cx).agent_key, Some((id.clone(), None)), "строка ушла с диска, и поле её больше не держит");
-        let (card, clients) = ui_of(cx).agent_clients.clone().expect("второй ответ того же похода");
+        refresh_book_on_tick(cx, now);
+        assert_eq!(crate::gui::enrollment(cx).agent_key, Some((id.clone(), None)), "строка ушла с диска, и поле её больше не держит");
+        let (card, clients) = crate::gui::enrollment(cx).agent_clients.clone().expect("второй ответ того же похода");
         assert_eq!(card, id, "и он про ту же карточку");
         let [client] = &clients[..] else {
             panic!("одобренный клиент стоит в списке «Кому разрешено»: {clients:?}")
@@ -2620,7 +2623,8 @@ fn the_tick_sees_an_approval_given_by_another_hand() {
 
         // А это то, что человек ВИДИТ: ответчик поля — тот же, которого спрашивает отрисовка.
         let card = ui_of(cx).cfg.current().clone();
-        let field = crate::gui::panel::local_access(ui_of(cx), &card, Some(7799), now).expect("дорога у этой карточки работает");
+        let field = crate::gui::panel::local_access(cx.global::<Ui>(), crate::gui::enrollment(cx), &card, Some(7799), now)
+            .expect("дорога у этой карточки работает");
         assert_eq!(field.key, None, "значка копирования над удостоверением клиента не бывает (спека, часть 5)");
         assert!(!field.address.is_empty(), "а адрес на месте: дорога-то работает");
     });
@@ -2642,11 +2646,15 @@ fn the_tick_empties_the_field_when_the_shown_string_runs_out() {
         let now = std::time::SystemTime::now();
         let tomorrow = now + crate::ticket::LIFETIME + std::time::Duration::from_secs(1);
 
-        refresh_book_on_tick(ui_of(cx), now);
-        assert!(ui_of(cx).agent_key.as_ref().is_some_and(|(_, shown)| shown.is_some()), "сперва в поле живая строка");
+        refresh_book_on_tick(cx, now);
+        assert!(crate::gui::enrollment(cx).agent_key.as_ref().is_some_and(|(_, shown)| shown.is_some()), "сперва в поле живая строка");
 
-        refresh_book_on_tick(ui_of(cx), tomorrow);
-        assert_eq!(ui_of(cx).agent_key, Some((id, None)), "сутки прошли — в поле пусто: мёртвую строку со значком копирования не держат");
+        refresh_book_on_tick(cx, tomorrow);
+        assert_eq!(
+            crate::gui::enrollment(cx).agent_key,
+            Some((id, None)),
+            "сутки прошли — в поле пусто: мёртвую строку со значком копирования не держат"
+        );
     });
 }
 
@@ -2675,7 +2683,7 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
             crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap().of(&id).is_none(),
             "партнёр ушёл вместе с карточкой — иначе программа звонит призраком при следующем запуске"
         );
-        assert!(ui_of(cx).partners.is_empty(), "снимок окна перечитан: {:?}", ui_of(cx).partners);
+        assert!(crate::gui::enrollment(cx).partners.is_empty(), "снимок окна перечитан: {:?}", crate::gui::enrollment(cx).partners);
 
         // Третья память, ключёванная карточкой. Без этой проверки строку чистки в
         // `access_follows_delete` сняли бы при следующей правке функции, и ничего
@@ -3077,12 +3085,12 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
     in_app(|cx| {
         use crate::enroll::Decision;
         let card = a_card_key();
-        ui_of(cx).waiting.take(gone_pending(a_request()));
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
 
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::NoAnswer);
-        assert_eq!(ui_of(cx).waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
-        assert!(!ui_of(cx).waiting.lock()[0].answered(), "и ответом не считается");
-        assert!(ui_of(cx).declined.is_empty(), "и отказом не притворяется");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
+        assert!(!crate::gui::enrollment(cx).waiting.lock()[0].answered(), "и ответом не считается");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "и отказом не притворяется");
         // Стережётся СМЫСЛ, а не буква: человеку сказано, что просьба не пропала
         // и ответить ещё можно. Прежде тест держал дословное «ждёт ответа» — и
         // держал бы его вечно, хотя сама формулировка была нашей заметкой себе
@@ -3096,16 +3104,16 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
         // «Ответили» вместо «сняли со списка»: со списка заявку снимает уборка
         // (`enroll::Requests` — там довод, зачем отвеченная лежит до неё), а с
         // экрана она пропадает в ту же секунду — ждать её больше нечего.
-        assert!(ui_of(cx).waiting.lock()[0].answered(), "отказ — это ответ: ждать эту заявку больше нечего");
-        assert!(!ui_of(cx).waiting.lock()[0].reachable(), "и на экране её больше нет");
-        assert_eq!(ui_of(cx).declined, vec![card.clone()], "а исход остаётся: слово «отклонено» на строке");
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].answered(), "отказ — это ответ: ждать эту заявку больше нечего");
+        assert!(!crate::gui::enrollment(cx).waiting.lock()[0].reachable(), "и на экране её больше нет");
+        assert_eq!(crate::gui::enrollment(cx).declined, vec![card.clone()], "а исход остаётся: слово «отклонено» на строке");
 
         // Разрешение по новой заявке стирает прошлый исход: карточка больше не
         // «отклонено».
-        ui_of(cx).waiting.take(gone_pending(a_request()));
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
-        assert!(ui_of(cx).waiting.lock()[0].answered(), "разрешение — тоже ответ");
-        assert!(ui_of(cx).declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].answered(), "разрешение — тоже ответ");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
     });
 }
 
@@ -3117,13 +3125,13 @@ fn the_answer_travels_back_to_the_conversation() {
     in_app(|cx| {
         use crate::enroll::Decision;
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        ui_of(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 
         // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
         // ждал бы подключения, которого не будет.
-        ui_of(cx).waiting.take(gone_pending(a_request()));
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
         assert!(journal_lines(cx).last().unwrap().line.text.contains("не удалось"), "{:?}", journal_lines(cx).last());
     });
@@ -3136,13 +3144,13 @@ fn the_answer_travels_back_to_the_conversation() {
 #[test]
 fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
     in_app(|cx| {
-        ui_of(cx).declined.push(a_card_key());
+        crate::gui::enroll_of(cx, |e| e.declined.push(a_card_key()));
         take_request(cx, gone_pending(a_request()));
-        assert_eq!(ui_of(cx).waiting.lock().len(), 1);
-        assert!(ui_of(cx).declined.is_empty(), "новая заявка перебивает прошлый исход");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1);
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "новая заявка перебивает прошлый исход");
 
         take_request(cx, gone_pending(a_request()));
-        assert_eq!(ui_of(cx).waiting.lock().len(), 1, "тот же ключ — та же заявка, а не вторая запись о ней");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "тот же ключ — та же заявка, а не вторая запись о ней");
 
         // Заявка по другой карточке соседку не трогает: отзыв и разрешение
         // адресуются карточкой, и путать их нельзя.
@@ -3157,7 +3165,7 @@ fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
         };
         let other = crate::enroll::Request { about, ..a_request() };
         take_request(cx, gone_pending(other));
-        assert_eq!(ui_of(cx).waiting.lock().len(), 2);
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 2);
     });
 }
 
@@ -3187,7 +3195,7 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
         let shown = a.who.clone();
         // Пока человек сверяет отпечаток по телефону, встаёт в очередь Б.
         take_request(cx, crate::gui::Pending::new(b.clone(), b_tx));
-        assert_eq!(ui_of(cx).waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
 
         answer_request(cx, a.card_name(), &shown, Decision::Allow);
         assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
@@ -3200,7 +3208,7 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
         );
         // Б осталась ждать своей очереди — её человек увидит своим диалогом. Считаются ЖДУЩИЕ, а не все записи списка: отвеченная А
         // лежит там до уборки нарочно (`enroll::Requests`), но ждать её больше нечего и на экране её нет.
-        let held = ui_of(cx).waiting.lock();
+        let held = crate::gui::enrollment(cx).waiting.lock();
         let still: Vec<&crate::gui::Pending> = held.iter().filter(|p| p.reachable()).collect();
         assert_eq!(still.len(), 1);
         assert_eq!(still[0].request.who, b.who);
@@ -3222,9 +3230,9 @@ fn an_answer_to_a_gone_request_touches_no_one_else() {
         answer_request(cx, b.card_name(), &gone, Decision::Deny);
         // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
         assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
-        assert_eq!(ui_of(cx).waiting.lock().len(), 1, "чужая заявка со списка не снимается");
-        assert!(ui_of(cx).waiting.lock()[0].reachable(), "и ждать её не перестала");
-        assert!(ui_of(cx).declined.is_empty(), "исхода, которого человек не выбирал про ЭТУ сторону, карточка не носит");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "чужая заявка со списка не снимается");
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].reachable(), "и ждать её не перестала");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "исхода, которого человек не выбирал про ЭТУ сторону, карточка не носит");
         // Смысл, а не буква: человеку сказано, что ТОЙ просьбы уже нет и что
         // делать дальше. Прежняя формулировка объясняла ему наше устройство
         // («отпечаток был у другой стороны») — такую строку вслух не произнесут.
@@ -3247,23 +3255,27 @@ fn the_book_is_reread_after_the_person_allows() {
     in_app(|cx| {
         use crate::enroll::Decision;
         let state = ui_of(cx).kit.state().to_path_buf();
-        ui_of(cx).book = Some(crate::enrolled::Book::open(&state).unwrap());
+        crate::gui::enroll_of(cx, |e| e.book = Some(crate::enrolled::Book::open(&state).unwrap()));
         let card = a_card_key();
-        assert_eq!(ui_of(cx).book.as_ref().unwrap().of(&card).len(), 0, "иначе тест проверяет не то");
+        assert_eq!(crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card).len(), 0, "иначе тест проверяет не то");
 
         // Так это и происходит на деле: зачисление пишет ДРУГОЙ `Book` на тот же
         // файл, пока окно держит свой снимок.
         let peer = a_request_peer();
         let mut conversation = crate::enrolled::Book::open(&state).unwrap();
         conversation.enroll(&card, peer, "Заказчик", true, crate::wire::Side::WithAgents, None).unwrap();
-        assert_eq!(ui_of(cx).book.as_ref().unwrap().of(&card).len(), 0, "снимок окна о чужой записи сам не узнаёт — это и была находка");
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card).len(),
+            0,
+            "снимок окна о чужой записи сам не узнаёт — это и была находка"
+        );
 
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        ui_of(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
         answer_request(cx, Some("Ромашка"), &crate::enroll::Who::Peer(peer), Decision::Allow);
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение обязано уехать — иначе перечтения и не будет");
 
-        let parties = ui_of(cx).book.as_ref().unwrap().of(&card);
+        let parties = crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card);
         assert_eq!(parties.len(), 1, "карточка сразу после «Разрешить» обязана показать зачисленную сторону");
         assert_eq!(parties[0].key, peer);
     });
@@ -3276,16 +3288,20 @@ fn the_book_is_reread_after_the_person_allows() {
 fn the_book_is_reread_when_a_request_arrives() {
     in_app(|cx| {
         let state = ui_of(cx).kit.state().to_path_buf();
-        ui_of(cx).book = Some(crate::enrolled::Book::open(&state).unwrap());
+        crate::gui::enroll_of(cx, |e| e.book = Some(crate::enrolled::Book::open(&state).unwrap()));
         let peer = a_request_peer();
         crate::enrolled::Book::open(&state)
             .unwrap()
             .enroll(&"Клевер".into(), peer, "Сосед", false, crate::wire::Side::WithAgents, None)
             .unwrap();
-        assert_eq!(ui_of(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(), 0, "иначе тест проверяет не то");
+        assert_eq!(crate::gui::enrollment(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(), 0, "иначе тест проверяет не то");
 
         take_request(cx, gone_pending(a_request()));
-        assert_eq!(ui_of(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(), 1, "книга обязана быть перечитана на событии о заявке");
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(),
+            1,
+            "книга обязана быть перечитана на событии о заявке"
+        );
     });
 }
 
@@ -3299,12 +3315,12 @@ fn allowing_drops_the_code_it_spent() {
         use crate::enroll::Decision;
         let card = a_card_key();
         let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-        ui_of(cx).codes.lock().push((card.clone(), ticket));
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui_of(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
 
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
-        assert!(ui_of(cx).codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
+        assert!(crate::gui::enrollment(cx).codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
     });
 }
 
@@ -3323,10 +3339,10 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
         use crate::enroll::Decision;
         let card = a_card_key();
         let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-        ui_of(cx).codes.lock().push((card.clone(), ticket));
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
         // Разговор кончился: отвечать некуда — ровно то, о чём окно и говорит
         // словами «там уже не ждут ответа».
-        ui_of(cx).waiting.take(gone_pending(a_request()));
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
 
         answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
 
@@ -3335,7 +3351,7 @@ fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
             "фикстура: ответ и правда не доехал — {:?}",
             journal_lines(cx).last()
         );
-        assert_eq!(ui_of(cx).codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
+        assert_eq!(crate::gui::enrollment(cx).codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
     });
 }
 
@@ -3370,27 +3386,35 @@ fn answering_a_local_client_leaves_the_partner_code_and_the_card_outcome_alone()
         use crate::enroll::Decision;
         let card = a_card_key();
         let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-        ui_of(cx).codes.lock().push((card.clone(), ticket));
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
         let local = a_local_client_request();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        ui_of(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
 
         answer_request(cx, Some("Ромашка"), &local.who, Decision::Allow);
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "фикстура: ответ и правда дошёл — иначе тест стережёт не то");
-        assert_eq!(ui_of(cx).codes.lock().len(), 1, "код выдан партнёру и не востребован: местному клиенту гасить его нечем");
+        assert_eq!(
+            crate::gui::enrollment(cx).codes.lock().len(),
+            1,
+            "код выдан партнёру и не востребован: местному клиенту гасить его нечем"
+        );
 
         // Отказ местному — тоже не исход карточки: слово «отклонено» на её строке
         // говорит о партнёрском подключении.
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        ui_of(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
         answer_request(cx, Some("Ромашка"), &local.who, Decision::Deny);
-        assert!(ui_of(cx).declined.is_empty(), "отклонённый местный клиент не ставит карточке исхода: {:?}", ui_of(cx).declined);
+        assert!(
+            crate::gui::enrollment(cx).declined.is_empty(),
+            "отклонённый местный клиент не ставит карточке исхода: {:?}",
+            crate::gui::enrollment(cx).declined
+        );
 
         // И приход его заявки прошлого отказа ПАРТНЁРУ не отменяет — тот же вопрос
         // и тот же ответчик.
-        ui_of(cx).declined.push(card.clone());
+        crate::gui::enroll_of(cx, |e| e.declined.push(card.clone()));
         take_request(cx, gone_pending(a_local_client_request()));
-        assert_eq!(ui_of(cx).declined, vec![card], "отказ партнёру на строке остаётся: местный клиент не про него");
+        assert_eq!(crate::gui::enrollment(cx).declined, vec![card], "отказ партнёру на строке остаётся: местный клиент не про него");
     });
 }
 
@@ -3483,14 +3507,21 @@ fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
         let key = iroh::SecretKey::from_bytes(&[11u8; 32]).public();
         let mut book = crate::enrolled::Book::open(ui_of(cx).kit.state()).expect("книга допуска завелась");
         book.enroll(&card, key, "Заказчик", true, crate::wire::Side::WithAgents, None).expect("зачисление записалось");
-        ui_of(cx).book = Some(book);
+        crate::gui::enroll_of(cx, |e| e.book = Some(book));
 
         // Чужой процесс — своя `Book` на тот же файл, ровно как набранный `1c-connect revoke`.
         crate::enrolled::Book::open(ui_of(cx).kit.state()).expect("книга допуска").revoke(&card, key).expect("отзыв записался");
-        assert_eq!(ui_of(cx).book.as_ref().expect("книга у окна").of(&card).len(), 1, "снимок окна устарел — иначе мере нечего ловить");
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().expect("книга у окна").of(&card).len(),
+            1,
+            "снимок окна устарел — иначе мере нечего ловить"
+        );
 
-        super::refresh_book_on_tick(ui_of(cx), std::time::SystemTime::now());
-        assert!(ui_of(cx).book.as_ref().expect("книга у окна").of(&card).is_empty(), "за один такт окно обязано узнать об отзыве");
+        super::refresh_book_on_tick(cx, std::time::SystemTime::now());
+        assert!(
+            crate::gui::enrollment(cx).book.as_ref().expect("книга у окна").of(&card).is_empty(),
+            "за один такт окно обязано узнать об отзыве"
+        );
         assert!(journal_lines(cx).is_empty(), "удавшийся такт молчит: журнал носит строки человеку, а не отчёт о своём здоровье");
 
         const SRC: &str = include_str!("../mod.rs");
@@ -3502,7 +3533,7 @@ fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
         // Строки комментариев выброшены, и это не придирка: закомментированный вызов сторож прошёл бы, а имя функции стоит ещё и в
         // прозе над ним (проба краснотой: закомментируй вызов — без этой чистки тест остаётся зелёным).
         let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        assert!(code.contains("refresh_book_on_tick(ui, wall)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
+        assert!(code.contains("refresh_book_on_tick(cx, wall)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
         // И стенные часы у тика ОДНИ на всё, что ниже решает о сроке: два зова `SystemTime::now()` в одном тике — две меры на вопрос
         // «который час» (находка 4 повторного ревью задачи 1).
         assert_eq!(code.matches("SystemTime::now()").count(), 1, "стенные часы тик спрашивает один раз:\n{code}");

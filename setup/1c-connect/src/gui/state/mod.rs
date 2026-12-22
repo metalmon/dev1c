@@ -21,10 +21,12 @@
 //! `cx.global::<Ui>()` продолжает работать везде, где работал, а
 //! `ui.journal.read(cx)` в отрисовке регистрирует настоящую зависимость.
 
+pub mod enroll;
 pub mod facts;
 pub mod journal;
 pub mod link;
 
+pub use enroll::{enrollment, enrollment_change, enrollment_update, Enrollment, EnrollmentData};
 pub use facts::{readiness, readiness_change, readiness_update, Facts, FactsData};
 pub use journal::{Journal, JournalData};
 pub use link::{conn, conn_change, conn_update, Link, LinkData};

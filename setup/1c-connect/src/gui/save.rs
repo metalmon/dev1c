@@ -1493,7 +1493,13 @@ fn partner_follows_role_and_mode(cx: &mut App, before: &Connection, after: &Conn
     }
     partners.forget(&key).map_err(|e| format!("переключение не записано: подключение карточки «{name}» не забыто — {e}"))?;
     // Снимок для показа числит партнёра за карточкой — на диске его уже нет.
-    ui.partners.retain(|(c, _)| c != &key);
+    // Кадр по ответу: отпечаток партнёра стоит в карточке, и пропасть он обязан
+    // сразу, а не к ближайшему такту.
+    enrollment_change(cx, |e| {
+        let had = e.partners.iter().any(|(c, _)| c == &key);
+        e.partners.retain(|(c, _)| c != &key);
+        had
+    });
     note_line(
         cx,
         Line {
@@ -1907,11 +1913,20 @@ pub const DENY: &str = "Отклонить";
 /// Отказ чтения оставляет прежний снимок, а не роняет книгу в `None`: старый
 /// список зачисленных ближе к правде, чем пустой, и число ноль на экране
 /// означало бы «никого не зачислили» там, где просто не прочитался файл.
+/// **Кадр — по ответу записи, а не на каждый зов** (задача 5): список
+/// зачисленных в карточке читает отрисовка, но книга перечитывается и тактом,
+/// раз в секунду при открытом окне, и неизменившийся файл кадра не стоит.
+/// Сравнение — у самой книги (`enrolled::Book: PartialEq`, там и довод, зачем
+/// оно заведено).
 pub fn reread_book(cx: &mut App) {
-    let ui = cx.global_mut::<Ui>();
-    let failed = match crate::enrolled::Book::open(ui.kit.state()) {
+    let state = cx.global::<Ui>().kit.state().to_path_buf();
+    let failed = match crate::enrolled::Book::open(&state) {
         Ok(book) => {
-            ui.book = Some(book);
+            enrollment_change(cx, |e| {
+                let changed = e.book.as_ref() != Some(&book);
+                e.book = Some(book);
+                changed
+            });
             None
         }
         Err(e) => Some(e),
@@ -1919,17 +1934,16 @@ pub fn reread_book(cx: &mut App) {
     if let Some(e) = failed {
         note_line(cx, Line { kind: Kind::Warn, text: format!("Список разрешений не перечитался: {e}") });
     }
-    let ui = cx.global_mut::<Ui>();
-    reread_partners(ui);
-    reread_guests(ui);
+    reread_partners(cx);
+    reread_guests(cx);
     // Стенные часы — здесь: событию срок не нужен ни для чего другого, а тому, кто о сроке СПРАШИВАЕТ, он приходит параметром
     // (`reread_agent_key`, находка 4 повторного ревью задачи 1). Своего правила «сколько живёт приглашение» на этой дороге нет и
     // не появляется: часы она только спрашивает.
-    reread_agent_key(ui, std::time::SystemTime::now());
+    reread_agent_key(cx, std::time::SystemTime::now());
     note_orphans(cx);
 }
 
-/// Приглашение для агента — в снимок окна (`Ui::agent_key`), спросив ДИСК, и
+/// Приглашение для агента — в снимок окна (`EnrollmentData::agent_key`), спросив ДИСК, и
 /// ПЕРВОЕ приглашение рождается здесь же.
 ///
 /// Зовётся по СОБЫТИЯМ (`reread_book` выше) и ТАКТОМ (`refresh_book_on_tick`
@@ -1996,7 +2010,7 @@ pub fn reread_book(cx: &mut App) {
 /// место (`agentkey::Keys::pending`); человеку все три поправляет одно и то же
 /// нажатие — «Выдать новый ключ».
 ///
-/// **Поэтому отсюда же едет и СПИСОК одобренных** (`Ui::agent_clients`, задача
+/// **Поэтому отсюда же едет и СПИСОК одобренных** (`EnrollmentData::agent_clients`, задача
 /// 4): хранилище у двух половин ключа одно, мера «та ли это карточка» одна, и
 /// заводить списку свою дорогу к тому же файлу значило бы спрашивать один
 /// замок дважды разными поводами. Поле и список при этом никогда не покажут
@@ -2021,11 +2035,24 @@ pub fn reread_book(cx: &mut App) {
 /// Строкой журнала об этом говорит только та дорога, где человек САМ попросил
 /// ключ (`panel::new_agent_key`): там ему и ответ, и совет, а здесь он ничего
 /// не нажимал.
-pub fn reread_agent_key(ui: &mut Ui, now: std::time::SystemTime) {
+/// **Кадр — по ответу записи, а не на каждый зов** (задача 5, тот же довод, что
+/// у книги выше): обе половины снимка читает отрисовка карточки
+/// (`panel::local_access`, `panel::agents_now`), а зовётся эта дорога и тактом
+/// — раз в секунду при открытом окне. Неизменившийся ответ хранилища кадра не
+/// стоит, и сравнение здесь настоящее: `agentkey::Pending` и
+/// `agentkey::Client` — `PartialEq`.
+pub fn reread_agent_key(cx: &mut App, now: std::time::SystemTime) {
+    let ui = cx.global::<Ui>();
     let card = ui.cfg.current().clone();
-    if !crate::gui::panel::agent_belongs_to(ui, &card.name) {
-        ui.agent_key = None;
-        ui.agent_clients = None;
+    let belongs = crate::gui::panel::agent_belongs_to(ui, &card.name);
+    let state = ui.kit.state().to_path_buf();
+    if !belongs {
+        enrollment_change(cx, |e| {
+            let changed = e.agent_key.is_some() || e.agent_clients.is_some();
+            e.agent_key = None;
+            e.agent_clients = None;
+            changed
+        });
         return;
     }
     let id = card.id();
@@ -2034,15 +2061,29 @@ pub fn reread_agent_key(ui: &mut Ui, now: std::time::SystemTime) {
     // 2.5), и своей дороги к хранилищу у него нет. Отказ оставляет прежний
     // снимок и уходит в след — ровно как у ключа ниже: пустой список на экране
     // человек прочитал бы как «никому не разрешено» там, где просто занят замок.
-    match crate::agentkey::shared(ui.kit.state()).and_then(|keys| keys.clients(&id)) {
-        Ok(clients) => ui.agent_clients = Some((id.clone(), clients)),
+    match crate::agentkey::shared(&state).and_then(|keys| keys.clients(&id)) {
+        Ok(clients) => {
+            let fresh = Some((id.clone(), clients));
+            enrollment_change(cx, |e| {
+                let changed = e.agent_clients != fresh;
+                e.agent_clients = fresh;
+                changed
+            });
+        }
         Err(why) => crate::debug::aside(|| format!("список одобренных клиентов не прочитался: {why}")),
     }
-    match crate::agentkey::shared(ui.kit.state()).and_then(|keys| keys.pending(&id, now)) {
+    match crate::agentkey::shared(&state).and_then(|keys| keys.pending(&id, now)) {
         // Ответ запоминается ЛЮБОЙ, в том числе «нечего показать» (чаще всего — все выданные ключи предъявлены и одобрены, спека 2.3).
         // Поле тогда пусто, и это не беда — рядом стоит «Выдать новый ключ». Срок показанной строки едет в снимке вместе с ней
         // (`agentkey::Pending`): показ сравнивает с ним и мёртвую строку в поле не держит (`panel::local_access`).
-        Ok(key) => ui.agent_key = Some((id, key)),
+        Ok(key) => {
+            let fresh = Some((id, key));
+            enrollment_change(cx, |e| {
+                let changed = e.agent_key != fresh;
+                e.agent_key = fresh;
+                changed
+            });
+        }
         Err(why) => crate::debug::aside(|| format!("ключ для агента не прочитался: {why}")),
     }
 }
@@ -2060,9 +2101,18 @@ pub fn reread_agent_key(ui: &mut Ui, now: std::time::SystemTime) {
 ///
 /// Отказ оставляет прежний снимок, а не чистит его: старый список ближе к правде, чем пустой, и «никого не пускали» на экране
 /// там, где просто не прочитался файл, — та же беда, от которой закрывается `reread_book`.
-pub fn reread_guests(ui: &mut Ui) {
-    if let Ok(guests) = crate::guests::Guests::open(ui.kit.state()) {
-        ui.agents = guests.all();
+pub fn reread_guests(cx: &mut App) {
+    let state = cx.global::<Ui>().kit.state().to_path_buf();
+    // Кадр — по ответу: список читает карточка (`panel::agents_now`), но зовут
+    // эту дорогу и тактом, а неизменившийся файл кадра не стоит (тот же довод,
+    // что у книги и ключа рядом).
+    if let Ok(guests) = crate::guests::Guests::open(&state) {
+        let fresh = guests.all();
+        enrollment_change(cx, |e| {
+            let changed = e.agents != fresh;
+            e.agents = fresh;
+            changed
+        });
     }
 }
 
@@ -2095,19 +2145,27 @@ pub fn reread_guests(ui: &mut Ui) {
 ///
 /// Партнёров и сирот такт не трогает: их меняет только сама программа, и
 /// чужого писателя у этих двух файлов нет.
-pub fn refresh_book_on_tick(ui: &mut Ui, now: std::time::SystemTime) {
-    if let Ok(book) = crate::enrolled::Book::open(ui.kit.state()) {
-        ui.book = Some(book);
+pub fn refresh_book_on_tick(cx: &mut App, now: std::time::SystemTime) {
+    let state = cx.global::<Ui>().kit.state().to_path_buf();
+    if let Ok(book) = crate::enrolled::Book::open(&state) {
+        // Кадр — по ответу, и ровно здесь это дороже всего: такт идёт раз в
+        // секунду при открытом окне, а книга чаще всего та же самая
+        // (`enrolled::Book: PartialEq`, там довод).
+        enrollment_change(cx, |e| {
+            let changed = e.book.as_ref() != Some(&book);
+            e.book = Some(book);
+            changed
+        });
     }
     // Ключ для агента и список одобренных клиентов — тем же тактом и ровно по тем же двум доводам: это хранилище пишет и чужая
     // рука (набранные `1c-connect allow` и `revoke` отвечают в потоке двери, мимо снимка окна), и ПЕРВЫЙ ключ рождается на этой
     // же дороге (`reread_agent_key`, там довод), то есть без такта новая карточка показывала бы пустое поле до следующего
     // случайного события. Своей меры «а не спросить ли?» у такта здесь нет — довод в той же докстроке.
-    reread_agent_key(ui, now);
+    reread_agent_key(cx, now);
     // Список гостей — тем же тактом и ровно по тому же доводу: его пишет и набранный отзыв из второго процесса, и сама гостевая
     // дверь, когда решение человека применяется (`enroll::Taken::apply` → `guest::Door::let_in`), то есть мимо снимка окна. Без
     // такта разрешённый гость появлялся бы в карточке только на следующем случайном событии.
-    reread_guests(ui);
+    reread_guests(cx);
 }
 
 /// Сказать словами, если разрешения или запомненные подключения числятся за
@@ -2124,13 +2182,13 @@ pub fn refresh_book_on_tick(ui: &mut Ui, now: std::time::SystemTime) {
 /// Говорится один раз на ключ (`JournalData::note_orphan`): книга перечитывается
 /// после каждого события, которое могло её переменить.
 fn note_orphans(cx: &mut App) {
-    let ui = cx.global::<Ui>();
-    let mine: Vec<crate::cfg::CardId> = ui.cfg.connections.iter().map(|c| c.id()).collect();
+    let mine: Vec<crate::cfg::CardId> = cx.global::<Ui>().cfg.connections.iter().map(|c| c.id()).collect();
+    let e = enrollment(cx);
     let mut lost: Vec<crate::cfg::CardId> = Vec::new();
-    if let Some(book) = &ui.book {
+    if let Some(book) = &e.book {
         lost.extend(book.cards().into_iter().filter(|k| !mine.contains(k)));
     }
-    for (card, _) in &ui.partners {
+    for (card, _) in &e.partners {
         if !mine.contains(card) && !lost.contains(card) {
             lost.push(card.clone());
         }
@@ -2175,9 +2233,17 @@ fn note_orphans(cx: &mut App) {
 /// Отказ чтения здесь молчит нарочно: он уже сказан словами соседней
 /// строкой — оба файла лежат в одном каталоге состояния и отказывают по
 /// одной причине, а две строки об одной беде человек читает как две беды.
-pub fn reread_partners(ui: &mut Ui) {
-    if let Ok(partners) = crate::enrolled::Partners::open(ui.kit.state()) {
-        ui.partners = partners.all().into_iter().map(|(card, p)| (card, p.key)).collect();
+pub fn reread_partners(cx: &mut App) {
+    let state = cx.global::<Ui>().kit.state().to_path_buf();
+    // Кадр — по ответу: отпечаток партнёра читает карточка (`panel::card`), а
+    // неизменившийся файл кадра не стоит (тот же довод, что у книги рядом).
+    if let Ok(partners) = crate::enrolled::Partners::open(&state) {
+        let fresh: Vec<(crate::cfg::CardId, iroh::EndpointId)> = partners.all().into_iter().map(|(card, p)| (card, p.key)).collect();
+        enrollment_change(cx, |e| {
+            let changed = e.partners != fresh;
+            e.partners = fresh;
+            changed
+        });
     }
 }
 
@@ -2212,15 +2278,33 @@ fn card_name(ui: &Ui, key: &crate::cfg::CardId) -> String {
 /// который из концов случился, здесь нечем: второй счётчик рядом с чужим сроком разошёлся бы с ним на первой же правке (тот же довод, что
 /// у `Pending::reachable`). Поэтому говорится ровно то, что известно наверняка — ответа слишком долго не было, — и говорится, что делать.
 pub fn prune_enrollment(cx: &mut App, now: SystemTime) {
-    let ui = cx.global_mut::<Ui>();
-    let dead: Vec<crate::cfg::CardId> = {
-        let mut held = ui.codes.lock();
-        let dead = held.iter().filter(|(_, t)| !t.alive(now)).map(|(card, _)| card.clone()).collect();
+    // Кадр — по ответу обеих уборок: пропажа кода и пропажа заявки видны в
+    // строке карточки сразу («ждёт разрешения» и значок кода), а чаще всего
+    // ронять нечего вовсе — такт идёт раз в секунду.
+    let dead: Vec<crate::cfg::CardId> = enrollment_update(cx, |e, cx| {
+        let mut held = e.codes.lock();
+        let dead: Vec<crate::cfg::CardId> = held.iter().filter(|(_, t)| !t.alive(now)).map(|(card, _)| card.clone()).collect();
         held.retain(|(_, t)| t.alive(now));
+        if !dead.is_empty() {
+            cx.notify();
+        }
         dead
-    };
+    });
+    let ui = cx.global::<Ui>();
     let dead: Vec<String> = dead.iter().map(|card| card_name(ui, card)).collect();
-    let gone: Vec<Option<String>> = cx.global_mut::<Ui>().waiting.prune(Instant::now());
+    let gone: Vec<Option<String>> = enrollment_update(cx, |e, cx| {
+        let gone = e.waiting.prune(Instant::now());
+        if !gone.is_empty() {
+            cx.notify();
+        }
+        gone
+    });
+    // Вопрос на экране мог смениться вместе с уборкой — отметка показа и
+    // будильник ставятся заново (`state::enroll::note_question`). Этот зов —
+    // ещё и страховка всем остальным дорогам: он идёт тактом, и вопрос,
+    // оказавшийся на экране мимо названных дорог, получит свою секунду с
+    // опозданием на такт, а не «никогда».
+    crate::gui::panel::note_question_on_screen(cx);
     for card in dead {
         note_line(
             cx,
@@ -2249,7 +2333,6 @@ pub fn prune_enrollment(cx: &mut App, now: SystemTime) {
 /// теперь про то, что ждёт ответа сейчас, а не про то, что человек решил в
 /// прошлый раз (`link::contract_of`, порядок разбора).
 pub fn take_request(cx: &mut App, pending: Pending) {
-    let ui = cx.global_mut::<Ui>();
     let name = pending.request.card_name().map(str::to_string);
     // Само правило приёма — в беке (`enroll::Requests::take`): заявки кладут
     // оба пути подъёма, и вытеснение повтора, очередь чужой стороны и довод
@@ -2261,8 +2344,18 @@ pub fn take_request(cx: &mut App, pending: Pending) {
     // не снимают: гость ходит не к карточке вовсе, а местный клиент пришёл по адресу со своим ключом, и к тому отказу он никакого
     // отношения не имеет.
     let code_card = pending.request.code_card().cloned();
-    let queued = ui.waiting.take(pending);
-    ui.declined.retain(|c| Some(c) != code_card.as_ref());
+    // Кадр зовётся безусловно: заявка в списке — это новая строка «ждёт
+    // разрешения» и, чаще всего, целый экран вопроса. Пустого исхода у приёма
+    // не бывает.
+    let queued = enrollment_update(cx, |e, cx| {
+        let queued = e.waiting.take(pending);
+        e.declined.retain(|c| Some(c) != code_card.as_ref());
+        cx.notify();
+        queued
+    });
+    // Вопрос на экране сменился приходом заявки — вот здесь и заводятся часы
+    // тихой секунды (`ask::ARM`), а не в отрисовке, как было до задачи 5.
+    crate::gui::panel::note_question_on_screen(cx);
     // Новая заявка значит, что по каналу что-то произошло, — а значит книгу
     // мог переписать разговор (зачисление соседней карточки, отзыв из
     // второго процесса). Перечитываем здесь, на событии (Important 3 ревью):
@@ -2324,7 +2417,6 @@ pub fn take_request(cx: &mut App, pending: Pending) {
 /// знает, про кого показало диалог, поэтому `Whose::Any` отсюда не уходит
 /// никогда.
 pub fn answer_request(cx: &mut App, name: Option<&str>, who: &crate::enroll::Who, d: crate::enroll::Decision) {
-    let ui = cx.global_mut::<Ui>();
     use crate::enroll::Decision;
     if d == Decision::NoAnswer {
         // Молчать нельзя — человек закрыл диалог и обязан узнать, что
@@ -2353,7 +2445,19 @@ pub fn answer_request(cx: &mut App, name: Option<&str>, who: &crate::enroll::Who
     // (`prune_enrollment`), а с экрана она пропадает сама — отвеченной
     // заявке отвечать уже некуда (`Pending::reachable`).
     let whose = name.map_or(crate::enroll::Whose::Guest, crate::enroll::Whose::Card);
-    let (code_card, landed) = match ui.waiting.answer(&who.full(), whose, d) {
+    // Кадр зовётся безусловно: отвеченной заявки на экране больше нет
+    // (`Pending::reachable`), то есть пропадает и строка «ждёт разрешения», и
+    // целый экран вопроса. Удача это или нет, решает ответ ниже; списку же
+    // заявок запись случилась в любом случае, кроме ранних выходов — а те не
+    // трогают состояния вовсе.
+    let answer = enrollment_update(cx, |e, cx| {
+        let answer = e.waiting.answer(&who.full(), whose, d);
+        if answer.is_ok() {
+            cx.notify();
+        }
+        answer
+    });
+    let (code_card, landed) = match answer {
         Ok(crate::enroll::Answered { code_card, landed, .. }) => (code_card, landed),
         // Той заявки, которую показали, НЕТ. Отвечать на чужую, стоящую в
         // очереди по той же карточке, нельзя: отпечаток у неё другой, а
@@ -2418,24 +2522,36 @@ pub fn answer_request(cx: &mut App, name: Option<&str>, who: &crate::enroll::Who
     // код нельзя, а исход «отклонено» на строке карточки сказал бы про
     // партнёрское подключение, которого не было.
     if let Some(card) = code_card.as_ref() {
-        match d {
+        // Кадр — по ответу: и слово «отклонено» на строке карточки, и значок
+        // выданного кода читает отрисовка списка, а повтор того же решения
+        // ничего на экране не меняет.
+        enrollment_change(cx, |e| match d {
             Decision::Allow => {
-                ui.declined.retain(|c| c != card);
+                let had = e.declined.iter().any(|c| c == card);
+                e.declined.retain(|c| c != card);
                 // Дошедшее разрешение гасит код карточки — правило целиком и
                 // довод, почему только ДОШЕДШЕЕ, живут у самого запаса
                 // (`codes::Codes::forget`): его же правилом гасит код набранный
                 // `1c-connect allow`, и двух правил на то же самое нет.
+                // Замок запаса не реентрантный: вопрос «был ли код» задаётся
+                // ОТДЕЛЬНЫМ оператором, иначе гашение встало бы на замке,
+                // который держит временный `guard` того же выражения (тот же
+                // ожог, что у `panel::enroll_facts`).
+                let had_code = e.codes.lock().iter().any(|(c, _)| c == card);
                 if sent {
-                    ui.codes.forget(card);
+                    e.codes.forget(card);
                 }
+                had || (sent && had_code)
             }
             Decision::Deny => {
-                if !ui.declined.iter().any(|c| c == card) {
-                    ui.declined.push(card.clone());
+                if e.declined.iter().any(|c| c == card) {
+                    return false;
                 }
+                e.declined.push(card.clone());
+                true
             }
             Decision::NoAnswer => unreachable!("ранний выход выше"),
-        }
+        });
     }
     // Книга в окне — снимок с момента своего чтения (`Book::of` отдаёт его,
     // а не диск), а зачисление пишет её ДРУГОЙ `Book`, тот, что держит
@@ -2477,11 +2593,17 @@ pub fn answer_request(cx: &mut App, name: Option<&str>, who: &crate::enroll::Who
     // ТЕКУЩЕЙ карточки (`panel::agent_belongs_to`), а гашение снимка целиком —
     // это «не знаю про текущую», и отвечает на это одно место.
     if matches!(who, crate::enroll::Who::LocalKey(_)) && sent && matches!(d, Decision::Allow) {
-        ui.agent_key = None;
+        // Кадр — по ответу: строку приглашения в поле карточки читает отрисовка
+        // (`panel::local_access`), и погасить её надо на глазах у нажавшего.
+        enrollment_change(cx, |e| e.agent_key.take().is_some());
     }
     if sent && matches!(d, Decision::Allow) {
         reread_book(cx);
     }
+    // Ответ снял вопрос с экрана, а на его место мог мгновенно встать
+    // следующий — и секунда у того своя (находка проверки безопасности, круг
+    // правок: очередь из двух заявок — обычное дело).
+    crate::gui::panel::note_question_on_screen(cx);
     // Слова об ответе — общие с набранными `allow`/`decline`
     // (`enroll::answered`), и там же разобраны все три случая: ответить
     // некуда, разрешено, отклонено. Молчать нельзя ни в одном из них —

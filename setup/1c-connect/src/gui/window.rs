@@ -3,10 +3,10 @@
 //! владельца 1.11 — окно больше не прячется само по потере фокуса, закрывает
 //! его только явное действие (крестик, Esc, трей).
 
-use super::panel::Panel;
-use super::{run_readiness, Kind, Tab, Ui};
 #[cfg(windows)]
 use super::corners::round_corners;
+use super::panel::Panel;
+use super::{run_readiness, Kind, Tab, Ui};
 use crate::cfg::Cfg;
 use crate::ops_host;
 use gpui_kit::prelude::*;
@@ -270,9 +270,9 @@ fn reread_and_recheck(cx: &mut App) {
         ops_host::settle_chosen_ports(&mut cfg, &ui.kit);
         // Не только в окно, но и в живой сеанс — иначе агент остался бы на
         // старой базе (`gui::adopt_cfg`).
-        super::adopt_cfg(ui, cfg);
+        super::adopt_cfg(cx, cfg);
     }
-    run_readiness(ui);
+    run_readiness(cx);
 }
 
 /// Показать флайаут: если уже открыт — поднять на передний план, иначе
@@ -380,10 +380,11 @@ pub fn show_window(cx: &mut App) {
             let ui = cx.global_mut::<Ui>();
             ui.window = Some(handle);
             ui.panel = Some(panel);
+            let on_log = ui.tab == Tab::Log;
             // Окно открылось сразу на «Журнале» — строки, набежавшие пока оно
             // было спрятано, теперь на виду, бейджу их считать нечего.
-            if ui.tab == Tab::Log {
-                ui.unread = 0;
+            if on_log {
+                super::mark_journal_read(cx);
             }
         }
         // Окно не открылось — программы после этого не будет, и уходит отказ ТОЙ ЖЕ единственной дорогой, что любой другой отказ:

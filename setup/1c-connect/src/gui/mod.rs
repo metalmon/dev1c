@@ -34,6 +34,7 @@ pub mod panel;
 pub mod parts;
 /// Состояние окна в сущностях GPUI — там же сторож состава глобала.
 pub mod state;
+pub use state::{Journal, JournalData};
 pub mod theme;
 pub mod tray;
 pub mod window;
@@ -139,34 +140,15 @@ pub use crate::enroll::Pending;
 pub struct Ui {
     pub kit: Kit,
     pub cfg: Cfg,
-    /// Повторять ли строку журнала в консоль. Да — только у `serve` (`Start::speaks_to_console`): его подняли из командной строки, и
-    /// там сидит человек, которому исход обещан словами. У окна консоли нет вовсе, и `println!` ушёл бы в никуда.
-    pub aloud: bool,
-    /// Какие поля из `cfg.undecryptable` уже сказаны в журнал
-    /// (`panel::undecryptable_line`, `adopt_cfg`) — отдельно от самого
-    /// `cfg.undecryptable`, потому что окно перечитывает файл при каждом
-    /// показе (`window::reread_and_recheck`): без этой метки один и тот же
-    /// нерасшифрованный пароль сыпался бы в журнал на каждое открытие.
-    /// Строка уходит заново только когда список меняется — пароль починили
-    /// (список опустел) или испортился по-новому (другая машина, другая
-    /// учётка).
-    pub undecryptable_noted: Vec<cfg::Undecryptable>,
-    /// Какие находки разбора (`cfg.read_notes`) уже сказаны в журнал — тем
-    /// же приёмом и ровно по той же причине, что `undecryptable_noted`
-    /// выше: окно перечитывает файл при каждом показе, и без метки «уже
-    /// сказано» фраза про опечатку в `current` сыпалась бы в журнал на
-    /// каждое открытие окна.
-    pub read_notes_noted: Vec<String>,
-    /// То же «уже сказано» для ушедших ключей файла (`cfg::Cfg::gone_keys`): фраза о них — сведение, и звучать ей положено один раз
-    /// на загрузку, а не на каждый показ.
-    pub gone_keys_noted: Vec<String>,
-    /// Ключи карточек, о чьём сиротстве человеку уже сказали.
-    ///
-    /// Говорить об этом надо ОДИН раз, а не на каждом событии: книга
-    /// перечитывается после каждого, что могло её переменить, и без памяти
-    /// одна и та же строка легла бы в журнал десятки раз за вечер — тем же
-    /// правилом живут находки чтения настроек рядом.
-    pub orphans_noted: Vec<crate::cfg::CardId>,
+    // Журнал (строки, непрочитанное, `aloud`, метки «уже сказано» и состояние
+    // срока) здесь больше не живёт: он уехал в сущность GPUI
+    // (`state::JournalData`) за своим глобалом `state::Journal`. Довод —
+    // в `state/mod.rs`: глобал окно о своей перемене известить не может
+    // (`App::global` в `accessed_entities` не пишет), сущность может, и
+    // вкладка «Журнал» перерисовывается теперь своим `cx.notify()`, а не
+    // перерисовкой всего окна. Сторож состава (`state/tests.rs`) следит,
+    // чтобы ни одно из этих полей сюда не вернулось: две копии одного
+    // состояния расходятся молча.
     pub session: Option<Session>,
     /// Растёт на каждый новый сеанс и на каждую остановку: хвостовое
     /// событие от уже не текущего сеанса (умирающий поток ещё договаривает)
@@ -293,13 +275,6 @@ pub struct Ui {
     /// `None` — ни разу: такт обязан пойти за дорогими фактами на первом же
     /// такте, а не считать себя «только что посчитавшим».
     pub facts_full_at: Option<Instant>,
-    /// Состояние заглушки лицензии, о котором уже сказано в журнале. Решений
-    /// на нём не принимают — и кнопки (`run_op`), и мост спрашивают часы
-    /// заново; поле нужно только чтобы заметить смену под открытым окном и
-    /// сказать о ней один раз, а не каждый тик.
-    pub licence: crate::licence::State,
-    pub log: Vec<Stamped>,
-    pub unread: usize,
     pub tab: Tab,
     /// Каталог проекта, перечитанный в своём потоке (`refresh_project`);
     /// `None` — ещё не спрашивали.
@@ -899,7 +874,7 @@ pub fn cancel_op(cx: &mut App) {
 pub fn open_path(cx: &mut App, path: &std::path::Path) {
     let mut c = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" });
     if let Err(e) = c.arg(path).spawn() {
-        note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: format!("не открыть {}: {e}", path.display()) });
+        note_line(cx, Line { kind: Kind::Fail, text: format!("не открыть {}: {e}", path.display()) });
         cx.refresh_windows();
     }
 }
@@ -927,17 +902,17 @@ pub fn open_path(cx: &mut App, path: &std::path::Path) {
 /// честно сказать «не применено» и не заводить второй источник истины
 /// рядом с файлом. Тест на это —
 /// `tests::adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk`.
-pub fn adopt_cfg(ui: &mut Ui, cfg: Cfg) {
+pub fn adopt_cfg(cx: &mut App, cfg: Cfg) {
+    let journal = cx.global::<Journal>().0.clone();
     // Задача 4: причина непрочитанного пароля — словами, один раз на
     // загрузку. Список сравнивается с тем, что уже сказано (`undecryptable_noted`),
     // а не с прежним `ui.cfg.undecryptable` — тот на первом же показе совпал
     // бы с новым (оба читают один и тот же файл) и строка не появилась бы
-    // никогда.
-    if cfg.undecryptable != ui.undecryptable_noted {
-        let line = panel::undecryptable_line(&cfg.undecryptable);
-        ui.undecryptable_noted = cfg.undecryptable.clone();
-        if let Some(line) = line {
-            note_line(ui, line);
+    // никогда. Решает это сама сущность журнала (`note_undecryptable`) и
+    // отвечает «переменилось ли»: не переменилось — ни строки, ни кадра.
+    if journal.update(cx, |data, _| data.note_undecryptable(&cfg.undecryptable)) {
+        if let Some(line) = panel::undecryptable_line(&cfg.undecryptable) {
+            note_line(cx, line);
         }
     }
     // Находки разбора (круг починки 1, находки A и D) — тем же приёмом и с
@@ -946,21 +921,25 @@ pub fn adopt_cfg(ui: &mut Ui, cfg: Cfg) {
     // единственное место, где эти находки исправляют, поэтому оно о них
     // говорит, а не отказывается открыться: отказывает на них командная
     // строка (`Cfg::load_with`).
-    if cfg.read_notes != ui.read_notes_noted {
-        ui.read_notes_noted = cfg.read_notes.clone();
+    if journal.update(cx, |data, _| data.note_read_notes(&cfg.read_notes)) {
         for text in cfg.read_notes.iter() {
-            note_line(ui, Line { kind: Kind::Warn, text: text.clone() });
+            note_line(cx, Line { kind: Kind::Warn, text: text.clone() });
         }
     }
     // Ушедшие ключи файла — тем же приёмом «уже сказано», но СВЕДЕНИЕМ: исправлять их не нужно, они просто больше не читаются, и
     // первое же «Сохранить» уносит их с диска само (`cfg::Cfg::gone_keys`).
     let gone = cfg.gone_keys();
-    if gone != ui.gone_keys_noted {
-        ui.gone_keys_noted = gone.clone();
+    if journal.update(cx, |data, _| data.note_gone_keys(&gone)) {
         for text in gone {
-            note_line(ui, Line { kind: Kind::Say, text });
+            note_line(cx, Line { kind: Kind::Say, text });
         }
     }
+    // `notify` тут ни разу не зван нарочно: метка «уже сказано» — кухня, с
+    // экрана её не видно, а видно СТРОКУ, и кадр просит она сама
+    // (`note_line` → `push` → `notify`). Метка без строки (список
+    // переменился, а сказать нечего — `undecryptable_line` вернула `None`)
+    // экрана не меняет вовсе, и кадр на неё был бы лишним.
+    let ui = cx.global_mut::<Ui>();
     ui.cfg = cfg;
     if ui.cfg.current().mode == "local" {
         if let Some(s) = &ui.session {
@@ -1124,10 +1103,13 @@ pub fn run_op(cx: &mut App, which: Which) {
     // Срок спрашиваем у часов здесь, на нажатие, а не берём запомненное при
     // запуске: окно может простоять открытым через полночь срока.
     if let Some(line) = op_refusal(crate::licence::state_now()) {
-        let ui = cx.global_mut::<Ui>();
-        ui.tab = Tab::Log;
-        ui.unread = 0;
-        note_line(ui, line);
+        cx.global_mut::<Ui>().tab = Tab::Log;
+        mark_journal_read(cx);
+        note_line(cx, line);
+        // `refresh_windows` остаётся, и не ради журнала: строку привозит
+        // `notify` сущности, а вот переключение вкладки (`ui.tab`) живёт
+        // по-прежнему в глобале, и известить о нём окно нечем. Снимут его
+        // вместе с остальным состоянием `Ui`.
         cx.refresh_windows();
         return;
     }
@@ -1143,49 +1125,54 @@ pub fn run_op(cx: &mut App, which: Which) {
     // пока обмен говорит строками, он не врёт человеку ни полосой, которая не
     // двигается, ни отменой, которая ничего не отменяет.
     if which == Which::Sync {
-        let ui = cx.global_mut::<Ui>();
-        ui.tab = Tab::Log;
-        ui.unread = 0;
-        note_line(ui, head_line(which.title()));
+        cx.global_mut::<Ui>().tab = Tab::Log;
+        mark_journal_read(cx);
+        note_line(cx, head_line(which.title()));
+        let ui = cx.global::<Ui>();
         let card = ui.cfg.current().id();
-        match ui.peer.as_ref() {
-            None => note_line(ui, Line { kind: Kind::Fail, text: crate::peer::NOT_READY.into() }),
-            Some(peer) => {
-                if let Err(e) = peer.sync(&card) {
-                    note_line(ui, Line { kind: Kind::Fail, text: e });
-                }
-            }
+        let answer = match ui.peer.as_ref() {
+            None => Some(Line { kind: Kind::Fail, text: crate::peer::NOT_READY.into() }),
+            Some(peer) => peer.sync(&card).err().map(|e| Line { kind: Kind::Fail, text: e }),
+        };
+        if let Some(line) = answer {
+            note_line(cx, line);
         }
+        // Остаётся ради `ui.tab`, как выше: журнал о себе говорит сам.
         cx.refresh_windows();
         return;
     }
+    let now = Instant::now();
+    let cancel = Arc::new(AtomicBool::new(false));
     let ui = cx.global_mut::<Ui>();
     ui.busy = Some(match which {
         Which::Export | Which::Import => Busy::Project,
         _ => Busy::Ext,
     });
-    note_line(ui, head_line(which.title()));
-    let now = Instant::now();
-    let cancel = Arc::new(AtomicBool::new(false));
     ui.progress = Some(Running { which, started: now, phase: first_phase(which), seen: now, stale_noted: false });
     ui.cancel = cancel.clone();
     ui.tab = Tab::Log;
-    ui.unread = 0;
     // Подсказка фазы сразу, а не через TOOLTIP_EVERY: иначе первые 60 с
     // новой операции висела бы подсказка от прежней (или «подключён»).
     ui.tooltip_at = Some(now);
+    mark_journal_read(cx);
+    note_line(cx, head_line(which.title()));
     // «Установить» — та же настройка, что `1c-connect install`: выводимые
     // значения считаются здесь один раз и уезжают в toml, а дальше читаются
     // только оттуда (спека, «программа не выдумывает адресов»).
     if which == Which::Install {
-        match ops_host::write_derived_fields(&ui.kit, &mut ui.cfg, false) {
+        let ui = cx.global_mut::<Ui>();
+        let said = match ops_host::write_derived_fields(&ui.kit, &mut ui.cfg, false) {
             Ok(wrote) if !wrote.is_empty() => {
-                note_line(ui, Line { kind: Kind::Ok, text: format!("в {} записано: {}", cfg::FILE, wrote.join(", ")) })
+                Some(Line { kind: Kind::Ok, text: format!("в {} записано: {}", cfg::FILE, wrote.join(", ")) })
             }
-            Ok(_) => {}
-            Err(e) => note_line(ui, Line { kind: Kind::Fail, text: format!("параметры не дописаны: {e:#}") }),
+            Ok(_) => None,
+            Err(e) => Some(Line { kind: Kind::Fail, text: format!("параметры не дописаны: {e:#}") }),
+        };
+        if let Some(line) = said {
+            note_line(cx, line);
         }
     }
+    let ui = cx.global_mut::<Ui>();
     sync_tray(ui, now);
     let ctx = ctx_for(ui);
     let tx = ui.tx.clone();
@@ -1353,7 +1340,7 @@ pub fn toggle_agent(cx: &mut App, i: usize, on: bool) -> bool {
     // (поля — пути, клон дешёвый), а не передаётся ссылкой: поток живёт
     // дольше, чем этот вызов.
     let kit = cx.global::<Ui>().kit.clone();
-    let accepted = toggle_agent_ui(cx.global_mut::<Ui>(), i, on, Instant::now(), move || agent_work(i, on, kit));
+    let accepted = toggle_agent_ui(cx, i, on, Instant::now(), move || agent_work(i, on, kit));
     cx.refresh_windows();
     accepted
 }
@@ -1763,21 +1750,21 @@ fn start_skill_refresh(cx: &mut App) {
 /// по сроку только при следующем вопросе — зависший CLI оставил бы полосу
 /// крутиться навсегда. Своей карточки хода щелчку тоже не заводим — `Progress`
 /// на одну операцию в 25 с несоразмерен.
-fn toggle_agent_ui(ui: &mut Ui, i: usize, on: bool, now: Instant, work: impl FnOnce() -> Option<Line> + Send + 'static) -> bool {
+fn toggle_agent_ui(cx: &mut App, i: usize, on: bool, now: Instant, work: impl FnOnce() -> Option<Line> + Send + 'static) -> bool {
     let label = crate::editors::AGENTS[i].label;
-    if agent_click_busy(ui.agent_clicks[i], now) {
+    if agent_click_busy(cx.global::<Ui>().agent_clicks[i], now) {
         note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Warn, text: format!("{label}: прежний щелчок ещё в работе — дождитесь ответа")
             },
         );
         return false;
     }
-    ui.agent_clicks[i] = Some(now);
+    cx.global_mut::<Ui>().agent_clicks[i] = Some(now);
     let what = if on { format!("открываю {SUBJECT}") } else { format!("закрываю {SUBJECT}") };
-    note_line(ui, Line { kind: Kind::Say, text: format!("{label}: {what}…") });
-    let tx = ui.tx.clone();
+    note_line(cx, Line { kind: Kind::Say, text: format!("{label}: {what}…") });
+    let tx = cx.global::<Ui>().tx.clone();
     AGENT_CLICKS.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || {
         guarded(
@@ -1797,12 +1784,13 @@ fn toggle_agent_ui(ui: &mut Ui, i: usize, on: bool, now: Instant, work: impl FnO
 /// (сверка по `started`), и строка итога ложится в журнал. Отдельно от
 /// обработчика события — там остались только трей и пересчёт, которым нужен
 /// `cx`.
-fn on_agent(ui: &mut Ui, i: usize, line: Option<Line>, started: Instant) {
+fn on_agent(cx: &mut App, i: usize, line: Option<Line>, started: Instant) {
+    let ui = cx.global_mut::<Ui>();
     if ui.agent_clicks[i] == Some(started) {
         ui.agent_clicks[i] = None;
     }
     if let Some(line) = line {
-        note_line(ui, line);
+        note_line(cx, line);
     }
 }
 
@@ -1841,18 +1829,18 @@ fn on_publish(ui: &mut Ui, started: Instant) {
 /// говорит, почему проверять нечего.
 pub fn run_check(cx: &mut App) {
     if !serving(cx.global::<Ui>()) {
-        let ui = cx.global_mut::<Ui>();
-        ui.tab = Tab::Log;
-        ui.unread = 0;
-        note_line(ui, Line { kind: Kind::Warn, text: CHECK_OFF.into() });
+        cx.global_mut::<Ui>().tab = Tab::Log;
+        mark_journal_read(cx);
+        note_line(cx, Line { kind: Kind::Warn, text: CHECK_OFF.into() });
+        // Остаётся ради `ui.tab`, как в `run_op`.
         cx.refresh_windows();
         return;
     }
     let ui = cx.global_mut::<Ui>();
     ui.busy = Some(Busy::Check);
-    note_line(ui, head_line("Проверка"));
     ui.tab = Tab::Log;
-    ui.unread = 0;
+    mark_journal_read(cx);
+    note_line(cx, head_line("Проверка"));
     cx.refresh_windows();
     let ui = cx.global_mut::<Ui>();
     if let Some(gen) = request_check(ui, Instant::now()) {
@@ -1954,10 +1942,16 @@ pub fn quit(cx: &mut App) {
 /// `Ev::Line`: журнал получает каждую строку всегда (в т.ч. на диск,
 /// `1c-connect.log`); во время операции `seen` карточки хода, вдобавок,
 /// подвигается этой строкой — но без `refresh_windows()` на каждую строку, по
-/// спеке «Троттлинг»: `dirty` подхватит `tick` раз в `TICK_BUSY`. Вызывающий
-/// сам решает про `refresh_windows()` вне операции — здесь нет `cx`.
-fn on_line(ui: &mut Ui, line: Line, now: Instant) {
-    note_line(ui, line.clone());
+/// спеке «Троттлинг»: `dirty` подхватит `tick` раз в `TICK_BUSY`.
+///
+/// Прежде довод кончался словами «вызывающий сам решает про
+/// `refresh_windows()` вне операции — здесь нет `cx`». `cx` здесь теперь есть,
+/// и решать стало нечего: строку привозит `notify` сущности журнала. Про
+/// карточку хода (`dirty`) решение осталось прежним — её перерисовку держит
+/// такт, и это задача 6.
+fn on_line(cx: &mut App, line: Line, now: Instant) {
+    note_line(cx, line);
+    let ui = cx.global_mut::<Ui>();
     if let Some(r) = ui.progress.as_mut() {
         r.seen = now;
         ui.dirty = true;
@@ -2035,9 +2029,11 @@ fn tick(cx: &mut App) {
     }
     let ui = cx.global_mut::<Ui>();
     if ui.progress.is_some() {
-        if let Some(line) = ui.progress.as_mut().and_then(|r| stale_line(r, now)) {
-            note_line(ui, line);
+        let stale = ui.progress.as_mut().and_then(|r| stale_line(r, now));
+        if let Some(line) = stale {
+            note_line(cx, line);
         }
+        let ui = cx.global_mut::<Ui>();
         let due = ui.tooltip_at.map(|at| now.saturating_duration_since(at) >= TOOLTIP_EVERY).unwrap_or(true);
         if due {
             let text = tray_tooltip(ui.progress.as_ref(), &ui.link, &ui.cfg.current().mode, &ui.verdict, ui.gate.as_deref(), now);
@@ -2048,7 +2044,6 @@ fn tick(cx: &mut App) {
         }
     }
     note_licence_change(cx);
-    let ui = cx.global_mut::<Ui>();
     // Код и заявка живут часами и минутами, а окно в трее — сутками: тот же
     // тик, что двигает перерисовку, роняет и то, что успело умереть, иначе
     // карточка обещала бы «ждёт разрешения» за погашенный код (Important 1
@@ -2058,7 +2053,8 @@ fn tick(cx: &mut App) {
     // мигом. Прежде их спрашивали двое — уборка здесь и ключ для агента у себя внутри (`save::reread_agent_key`), — и срок на
     // уровне окна оказывался непроверяемым: подставить тесту свой миг было нечем (находка 4 повторного ревью задачи 1).
     let wall = SystemTime::now();
-    prune_enrollment(ui, wall);
+    prune_enrollment(cx, wall);
+    let ui = cx.global_mut::<Ui>();
     // И книгу допуска — тем же тиком: менять её вправе чужой процесс (набранный `1c-connect revoke`), а своего такта у окна для
     // этого не было вовсе — снятая сторона висела бы в списке без срока. Теперь срок у этой устарелости есть и он назван:
     // `refresh_book_on_tick`.
@@ -2098,19 +2094,17 @@ fn handle(ev: Ev, cx: &mut App) {
             }
         }
         Ev::Line(line) => {
-            let now = Instant::now();
-            let ui = cx.global_mut::<Ui>();
-            let running = ui.progress.is_some();
-            on_line(ui, line, now);
-            if !running {
-                cx.refresh_windows();
-            }
+            // `refresh_windows` снят целиком, и это первый снятый за ветку:
+            // событие было РОВНО про строку журнала, а она теперь доезжает
+            // своим `cx.notify()` из сущности. Ветвь «идёт операция» при этом
+            // не исчезла: карточке хода по-прежнему хватает `dirty` и такта
+            // (спека, «Троттлинг»), и решает это `on_line`.
+            on_line(cx, line, Instant::now());
         }
         Ev::Progress(p) => on_progress(cx.global_mut::<Ui>(), p, Instant::now()),
         Ev::Done { err, cancelled } => {
-            let ui = cx.global_mut::<Ui>();
-            let line = on_done(ui, err, cancelled);
-            note_line(ui, line.clone());
+            let line = on_done(cx.global_mut::<Ui>(), err, cancelled);
+            note_line(cx, line.clone());
             // Отказ платформы — словами: что это было и что делать. Строкой
             // НИЖЕ сырого текста, как подсказка провалившегося факта
             // (`check_lines`): сам текст 1С человек видит по-прежнему, а
@@ -2119,7 +2113,7 @@ fn handle(ev: Ev, cx: &mut App) {
             // (`onec_error`, решение заказчика 25.10.2026).
             let cause = matches!(line.kind, Kind::Fail).then(|| crate::onec_error::explain(&line.text)).flatten();
             if let Some(c) = cause {
-                note_line(ui, Line { kind: Kind::Warn, text: crate::onec_error::hint_line(c) });
+                note_line(cx, Line { kind: Kind::Warn, text: crate::onec_error::hint_line(c) });
             }
             // Короткой причины «в подвал» здесь больше нет (Important 3
             // ревью всей ветки): слота, в который она шла, нет с 9.11, и
@@ -2131,6 +2125,7 @@ fn handle(ev: Ev, cx: &mut App) {
             // `tooltip_at` тоже назад в `None` — следующая операция не должна
             // наследовать свежий штамп и ждать до TOOLTIP_EVERY своей подсказки.
             let now = Instant::now();
+            let ui = cx.global_mut::<Ui>();
             ui.tooltip_at = None;
             sync_tray(ui, now);
             let hidden = ui.window.is_none();
@@ -2152,7 +2147,7 @@ fn handle(ev: Ev, cx: &mut App) {
             refresh_project(cx);
             // Почва могла сдвинуться («Установить» в т.ч.) — вердикт
             // «дойдёт ли агент до базы» устарел, пересчитываем.
-            run_readiness(cx.global_mut::<Ui>());
+            run_readiness(cx);
         }
         Ev::Project(v) => {
             let ui = cx.global_mut::<Ui>();
@@ -2161,7 +2156,7 @@ fn handle(ev: Ev, cx: &mut App) {
             cx.refresh_windows();
         }
         Ev::Agent { i, line, started } => {
-            on_agent(cx.global_mut::<Ui>(), i, line, started);
+            on_agent(cx, i, line, started);
             // Подменю перестраивается всегда, и на молчаливом успехе тоже:
             // это единственное место, где галочка приходит в согласие с тем,
             // что правда лежит в файле агента — щелчок её только попросил.
@@ -2177,7 +2172,7 @@ fn handle(ev: Ev, cx: &mut App) {
             // в карточке «не настроен ни один установленный агент» при
             // настроенном агенте. Он же отпускает пересчёт, который защёлка
             // щелчка держала (`start_facts`).
-            run_readiness(cx.global_mut::<Ui>());
+            run_readiness(cx);
         }
         Ev::Enroll(pending) => {
             // Поднимать окно — только ради заявки, которой ещё есть кому
@@ -2185,7 +2180,7 @@ fn handle(ev: Ev, cx: &mut App) {
             // после того, как человек уже снял трубку (`Pending::reachable`,
             // та же мера, что у слова на строке и у кнопки «Разрешить»).
             let wake = pending.reachable();
-            take_request(cx.global_mut::<Ui>(), pending);
+            take_request(cx, pending);
             // Решение владельца 9.11: заявка ВСПЛЫВАЕТ окном. Прежде она
             // становилась кнопкой «Разрешить» в подвале и строкой журнала —
             // то есть ждала, пока человек сам откроет окно. А порядок жизни
@@ -2218,7 +2213,7 @@ fn handle(ev: Ev, cx: &mut App) {
             // показывала бы «подключено» с нулём зачисленных, то есть
             // спорила бы сама с собой. Тем же приёмом и по тому же доводу,
             // что `take_request`.
-            reread_book(ui);
+            reread_book(cx);
             cx.refresh_windows();
         }
         Ev::Publish { started, r } => {
@@ -2264,20 +2259,20 @@ fn handle(ev: Ev, cx: &mut App) {
                     // причину этого `local` в коде и не нашло — ни в
                     // комментариях, ни в поведении.
                     if enabled {
-                        run_readiness(cx.global_mut::<Ui>());
+                        run_readiness(cx);
                     }
                 }
                 // Карточка не должна врать «MCP включены», когда агент не видит
                 // базу — отказ публикации становится тем же `Failed`, что и у
                 // отказа сеанса, с текстом причины (находка повторного ревью).
                 Err(e) => {
-                    let l = publication_failure(cx.global_mut::<Ui>(), &e);
+                    let l = publication_failure(cx, &e);
                     set_link(cx, l);
                 }
             }
         }
         Ev::Ready(gen, facts, loud) => {
-            let again = apply_facts(cx.global_mut::<Ui>(), gen, facts);
+            let again = apply_facts(cx, gen, facts);
             // Громкий показ — по тому, был ли громким сам расчёт, а не по
             // `again` (Critical 1): набор применён в любом случае, и отчёт,
             // который кнопка обещала, уже лежит на диске. Прежде повтор
@@ -2286,7 +2281,7 @@ fn handle(ev: Ev, cx: &mut App) {
                 // Громкий показ — то, что раньше делал только `Ev::Checks`:
                 // отчёт на диске уже лежит (его написал `spawn_full_pass`),
                 // здесь — журнал и перечитывание проекта.
-                let ui = cx.global_mut::<Ui>();
+                let ui = cx.global::<Ui>();
                 // Итог спрашиваем у `loud_status`: набор мог быть уронен
                 // выключением, пока расчёт шёл, и тогда «Проверка пройдена»
                 // была бы прямой ложью (Important 3 финального ревью).
@@ -2294,21 +2289,22 @@ fn handle(ev: Ev, cx: &mut App) {
                 if ui.facts.is_empty() {
                     // Показывать нечего, и отчёт называть незачем. Кнопку всё
                     // равно отпускаем — иначе «Проверяю…» навсегда.
-                    note_line(ui, status);
+                    note_line(cx, status);
                 } else {
                     let lines = check_lines(&ui.facts);
-                    for line in lines {
-                        note_line(ui, line);
-                    }
                     // Пункта меню «Открыть отчёт» больше нет (заказчик
                     // 2026-10-20: два пункта делали одно и то же) — файл
                     // называет строка журнала, и теперь только она: подвал
                     // не говорит ни итога, ни подсказки к нему (Important 3
                     // ревью всей ветки).
                     let report = ui.kit.state_path("last-check.txt").display().to_string();
-                    note_line(ui, status);
-                    note_line(ui, report_line(&report));
+                    for line in lines {
+                        note_line(cx, line);
+                    }
+                    note_line(cx, status);
+                    note_line(cx, report_line(&report));
                 }
+                let ui = cx.global_mut::<Ui>();
                 ui.busy = None;
                 ui.check_requested = false;
                 // Трей (S1): проверка — другое место, где `busy` возвращается
@@ -2836,14 +2832,13 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // рождается, — поэтому отказ переезжает в карточку числом ноль.
         // Своих слов об этом карточка не придумывает.
         let book = crate::enrolled::Book::open(kit.state()).ok();
+        // Журнал заводится ПЕРЕД `Ui`, а не после: первая же строка, легшая в
+        // него (замок запуска ниже), спрашивает оба глобала разом, и порядок
+        // здесь — единственное место, где он назначается.
+        state::Journal::install(cx, start.speaks_to_console());
         cx.set_global(Ui {
             kit,
             cfg,
-            aloud: start.speaks_to_console(),
-            undecryptable_noted: Vec::new(),
-            read_notes_noted: Vec::new(),
-            gone_keys_noted: Vec::new(),
-            orphans_noted: Vec::new(),
             session: None,
             session_gen: 0,
             link: State::Off,
@@ -2867,9 +2862,6 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
             cheap_at: None,
             redraw_at: None,
             facts_full_at: None,
-            licence: crate::licence::State::Valid,
-            log: Vec::new(),
-            unread: 0,
             tab: Tab::default(),
             project: None,
             progress: None,
@@ -3004,7 +2996,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         // `note_line_seen` всё равно кладёт строку на диск и во вкладку —
         // прочитать её можно, просто не как непрочитанное.
         if let Some(why) = &gate {
-            note_line_seen(cx.global_mut::<Ui>(), gate_line(why, autoconnect_on));
+            note_line_seen(cx, gate_line(why, autoconnect_on));
         }
         // Узел — всегда, а не при включённом обслуживании: принимающая
         // сторона обязана УСЛЫШАТЬ заявку на зачисление, иначе человек,
@@ -3057,7 +3049,7 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         if serve_on_start {
             match start_session(cx.global_mut::<Ui>()) {
                 Ok(()) => ensure_publication_now(cx.global_mut::<Ui>()),
-                Err(e) => note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e }),
+                Err(e) => note_line(cx, Line { kind: Kind::Fail, text: e }),
             }
         }
         if start.shows_window() {
@@ -3070,6 +3062,53 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
         println!("Отключено.");
     }
     Ok(())
+}
+
+/// Живое приложение GPUI на одну пробу, с обоими глобалами на месте.
+///
+/// **Зачем оно понадобилось.** Сущность (`Entity<JournalData>`) рождается
+/// только из `&mut App`, и всё, что пишет в журнал, просит теперь `cx`.
+/// Пробам САМОГО журнала приложение не нужно вовсе — `JournalData` проверяется
+/// напрямую (`state/journal/tests.rs`), и это и есть то разделение, ради
+/// которого переезд затевался. Нужно оно пробам ОКНА: они зовут `save_host`,
+/// `adopt_cfg`, `apply_facts` — а те по дороге говорят в журнал.
+///
+/// `Ui` ставится глобалом тем же `Ui::for_test()`, что и раньше: подпись её не
+/// менялась, и 219 мест, где её зовут без журнала, не тронуты.
+#[cfg(test)]
+pub fn in_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    let mut app = gpui_kit::TestApp::new();
+    app.update(|cx| {
+        // Журнал — первым, как в `launch`: `Ui` без него не проживёт и строки.
+        state::Journal::install(cx, false);
+        cx.set_global(Ui::for_test());
+        f(cx)
+    })
+}
+
+/// `Ui` из приложения пробы — короткое имя для `cx.global_mut::<Ui>()`.
+///
+/// Отдельная функция, а не связывание в переменную, и это не вкус: заимствование
+/// `cx` обязано кончаться на каждой строке — пробы правят глобал и зовут
+/// писателей вперемешку, а писателю нужен весь `cx`. Держи пробы `ui` в
+/// переменной — и следующий же вызов не скомпилируется.
+#[cfg(test)]
+pub fn ui_of(cx: &mut App) -> &mut Ui {
+    cx.global_mut::<Ui>()
+}
+
+/// То же, но `Ui` правится до того, как станет глобалом: пробе часто нужны
+/// свои параметры, вкладка или сеанс ещё до первой строки.
+#[cfg(test)]
+pub fn in_app_with<R>(prepare: impl FnOnce(&mut Ui), f: impl FnOnce(&mut App) -> R) -> R {
+    let mut app = gpui_kit::TestApp::new();
+    app.update(|cx| {
+        state::Journal::install(cx, false);
+        let mut ui = Ui::for_test();
+        prepare(&mut ui);
+        cx.set_global(ui);
+        f(cx)
+    })
 }
 
 #[cfg(test)]
@@ -3094,12 +3133,6 @@ impl Ui {
         Ui {
             kit,
             cfg,
-            // Окно теста, а не `serve`: печатать строки журнала в вывод прогона незачем.
-            aloud: false,
-            undecryptable_noted: Vec::new(),
-            read_notes_noted: Vec::new(),
-            gone_keys_noted: Vec::new(),
-            orphans_noted: Vec::new(),
             session: None,
             session_gen: 0,
             link: State::Off,
@@ -3124,9 +3157,6 @@ impl Ui {
             cheap_at: None,
             redraw_at: None,
             facts_full_at: None,
-            licence: crate::licence::State::Valid,
-            log: Vec::new(),
-            unread: 0,
             tab: Tab::default(),
             project: None,
             progress: None,

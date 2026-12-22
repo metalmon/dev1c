@@ -38,7 +38,7 @@ fn moved_fields_are_gone_from_the_global() {
     for entry in std::fs::read_dir(src.join("gui/state")).expect("каталог сущностей состояния читается") {
         let path = entry.expect("запись каталога").path();
         // Файл с одними тестами — тело тестов целиком: объявление (`mod tests;`) стоит не в нём, а у соседа.
-        if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "tests.rs" || n == "mod.rs") {
+        if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "tests.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("файл сущности читается");

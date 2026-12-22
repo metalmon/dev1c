@@ -14,5 +14,9 @@
 //! `cx.global::<Ui>()` продолжает работать везде, где работал, а
 //! `ui.journal.read(cx)` в отрисовке регистрирует настоящую зависимость.
 
+pub mod journal;
+
+pub use journal::{Journal, JournalData};
+
 #[cfg(test)]
 mod tests;

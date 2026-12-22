@@ -355,7 +355,8 @@ pub use crate::gate::gate_now;
 /// Пересчитать замок и донести причину до моста: пока замок заперт, отказ
 /// агенту несёт её текстом (`bridge::disabled_text`), иначе ни агент, ни
 /// человек не узнают, что править.
-pub fn refresh_gate(ui: &mut Ui) {
+pub fn refresh_gate(cx: &mut App) {
+    let ui = cx.global_mut::<Ui>();
     // Замок именно **защёлкивается**: был открыт — стал заперт. Замок,
     // запертый и до пересчёта, обслуживание уже погасил этим же местом, и
     // гасить второй раз (и говорить второй раз) незачем.
@@ -371,11 +372,14 @@ pub fn refresh_gate(ui: &mut Ui) {
     // Обратное ворота не делают: условие вернулось — переключатель
     // отпирается сам (`panel::switch_locked` смотрит на `ui.gate`), но
     // обслуживание включает человек, а не пересчёт за его спиной.
+    // Гасить обслуживание будем ПОСЛЕ, вместе со строкой: `douse_serving`
+    // сама просит `cx` целиком (через `set_serving`), и держать здесь
+    // заимствование глобала разом с ним нельзя.
+    let mut doused = None;
     if was_open {
         if let Some(why) = ui.gate.clone() {
             if ui.enabled.load(Ordering::Relaxed) {
-                douse_serving(ui);
-                note_line(ui, Line { kind: Kind::Warn, text: format!("{SUBJECT} выключен: {why}") });
+                doused = Some(why);
             }
         }
     }
@@ -386,6 +390,12 @@ pub fn refresh_gate(ui: &mut Ui) {
     // пользователя базы) оставлял пункт серым до следующей операции, а
     // защёлкнувшийся при выключенных MCP — нажимаемым.
     sync_tray(ui, Instant::now());
+    // Строка — последней, уже без заимствования глобала: сказать о погашенном
+    // обслуживании надо, а дорога у строки одна и просит она `cx` целиком.
+    if let Some(why) = doused {
+        douse_serving(cx);
+        note_line(cx, Line { kind: Kind::Warn, text: format!("{SUBJECT} выключен: {why}") });
+    }
 }
 
 /// Погасить обслуживание вызовов, не спрашивая никого: правка убрала холодное
@@ -398,8 +408,9 @@ pub fn refresh_gate(ui: &mut Ui) {
 /// выключение переключателя. В туннельном обслуживание и есть сеанс, поэтому
 /// он опускается целиком, тем же приёмом, что `stop_session` (ей нужен `cx`,
 /// а здесь его нет).
-pub fn douse_serving(ui: &mut Ui) {
-    set_serving(ui, false);
+pub fn douse_serving(cx: &mut App) {
+    set_serving(cx, false);
+    let ui = cx.global_mut::<Ui>();
     if ui.cfg.current().mode == "local" {
         ui.link = local_display("local", false, ui.link.clone());
     } else {
@@ -496,8 +507,8 @@ pub fn gate_line(why: &str, autoconnect_on: bool) -> Line {
 /// самозеленением: оно вернёт ровно тот дефект, против которого писан
 /// раздел спеки «Зелёный значит „работает“» — экран, обещающий работу,
 /// которую никто не подтверждал.
-pub fn publication_failure(ui: &mut Ui, why: &str) -> State {
-    set_serving(ui, false);
+pub fn publication_failure(cx: &mut App, why: &str) -> State {
+    set_serving(cx, false);
     State::Failed(format!("публикация: {why}"))
 }
 
@@ -508,19 +519,21 @@ pub fn publication_failure(ui: &mut Ui, why: &str) -> State {
 /// Снимок двери несёт теперь и состояние карточек (`door_view`, задача 9): прежде здесь стояло `cards: None` — «о связи пока не сообщаю», — потому что класть было нечего.
 ///
 /// **Чего этот установщик НЕ делает — и почему.** Выход из программы (`gui::quit`) пишет на диск «обслуживания нет» своим вызовом и сюда не сведён: он не трогает `ui.enabled` вовсе (процесс кончается), окна к тому мигу уже нет, и о непрошедшей записи он говорит в ФАЙЛ журнала своими словами («при выходе не удалось записать…»), а не строкой на экран. Свести его сюда значило бы отнять у человека именно ту подробность, ради которой строка и писана.
-pub fn set_serving(ui: &mut Ui, on: bool) {
+pub fn set_serving(cx: &mut App, on: bool) {
+    let ui = cx.global_mut::<Ui>();
     ui.enabled.store(on, Ordering::Relaxed);
     // Непрошедшая запись — не тишина: она оставляет на диске «on» при уже выключенном обслуживании, то есть разрешение, которого человек не давал (минорная находка ревью задачи 2).
-    if let Err(e) = crate::allow::write(&ui.kit, on) {
+    let failed = crate::allow::write(&ui.kit, on).err();
+    tell_the_door(ui);
+    if let Some(e) = failed {
         note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Warn,
                 text: format!("не удалось записать, включено ли обслуживание: {e:#} — агент может считать иначе, чем показывает окно"),
             },
         );
     }
-    tell_the_door(ui);
 }
 
 /// Состояние ТРАНСПОРТА принадлежит текущей карточке и только ей: связь в продукте одна на машину (один сеанс SSH), а правда о связи
@@ -606,7 +619,8 @@ fn to_channel_of(ui: &Ui) -> session::ToChannel {
 /// тем же флагом `enabled`, он живёт дольше сеанса. Переход в
 /// «подключаюсь»/«подключён» придёт позже обычным `Ev::Link`, здесь —
 /// только одна строка в журнал про сам факт перезапуска.
-pub fn restart_session(ui: &mut Ui, base_path: String) {
+pub fn restart_session(cx: &mut App, base_path: String) {
+    let ui = cx.global_mut::<Ui>();
     ui.session_gen += 1;
     let gen = ui.session_gen;
     if let Some(s) = ui.session.take() {
@@ -625,7 +639,7 @@ pub fn restart_session(ui: &mut Ui, base_path: String) {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });
     ui.session = Some(session);
-    note_line(ui, Line { kind: Kind::Say, text: format!("{SUBJECT} перезапущен: база {base_path}") });
+    note_line(cx, Line { kind: Kind::Say, text: format!("{SUBJECT} перезапущен: база {base_path}") });
 }
 
 /// Почему обслуживание не идёт — одной строкой для отказа агенту. Порядок
@@ -649,10 +663,12 @@ pub fn set_link(cx: &mut App, l: State) {
     let line = link_line(&l);
     let ui = cx.global_mut::<Ui>();
     ui.link = l.clone();
-    if let Some(line) = line {
-        note_line(ui, line);
-    }
     sync_tray(ui, Instant::now());
+    if let Some(line) = line {
+        note_line(cx, line);
+    }
+    // Остаётся ради `ui.link`: состояние связи — группа задачи 3, и известить
+    // о нём окно пока нечем.
     cx.refresh_windows();
 }
 
@@ -728,9 +744,9 @@ pub fn stop_session(cx: &mut App) {
 /// Переключатель в локальном режиме не трогает сеанс — слушатели уже подняты
 /// и остаются поднятыми (см. `launch`), меняется только то, отвечают ли
 /// вызовы агента. Возвращает новое состояние флага.
-pub fn flip_enabled_only(ui: &mut Ui) -> bool {
-    let on = !ui.enabled.load(Ordering::Relaxed);
-    set_serving(ui, on);
+pub fn flip_enabled_only(cx: &mut App) -> bool {
+    let on = !cx.global::<Ui>().enabled.load(Ordering::Relaxed);
+    set_serving(cx, on);
     on
 }
 
@@ -741,14 +757,13 @@ pub fn toggle_link(cx: &mut App) {
     // сеансом, например правкой toml руками).
     if !serving(cx.global::<Ui>()) {
         if let Some(why) = cx.global::<Ui>().gate.clone() {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: crate::gui::panel::gate_text(&why) });
+            note_line(cx, Line { kind: Kind::Warn, text: crate::gui::panel::gate_text(&why) });
             cx.refresh_windows();
             return;
         }
     }
     if cx.global::<Ui>().cfg.current().mode == "local" {
-        let ui = cx.global_mut::<Ui>();
-        let on = flip_enabled_only(ui);
+        let on = flip_enabled_only(cx);
         // Набор прошлого состояния переключателя старый на экране не держим
         // синхронно (задача 5: «Пошёл новый расчёт — старый не возвращаем»):
         // «Выключено» и так не читает `ui.verdict` вовсе (`card` сворачивает
@@ -790,7 +805,7 @@ pub fn toggle_link(cx: &mut App) {
                 ui.raised_publication = false;
                 let ctx = quiet_ctx(ui);
                 if let Err(e) = ops_host::stop_own_publication(&ctx) {
-                    note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: format!("HTTP-сервис базы не остановлен: {e:#}") });
+                    note_line(cx, Line { kind: Kind::Warn, text: format!("HTTP-сервис базы не остановлен: {e:#}") });
                 }
             }
             // Прежний отказ bind больше не наш: порты мы отпустили, и
@@ -806,7 +821,7 @@ pub fn toggle_link(cx: &mut App) {
         // процесса).
         if let Err(e) = start_session(cx.global_mut::<Ui>()) {
             window::show_window(cx);
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            note_line(cx, Line { kind: Kind::Fail, text: e });
             cx.refresh_windows();
             return;
         }
@@ -829,7 +844,7 @@ pub fn toggle_link(cx: &mut App) {
     // оттуда было нечем: человек чинил условие, поднимал туннель, карточка
     // говорила «Подключён», а каждый вызов агента получал отказ с причиной,
     // которой уже нет (находка ревью).
-    set_serving(cx.global_mut::<Ui>(), !on);
+    set_serving(cx, !on);
     if on {
         stop_session(cx);
         return;
@@ -838,7 +853,7 @@ pub fn toggle_link(cx: &mut App) {
         Ok(()) => ensure_publication_now(cx.global_mut::<Ui>()),
         Err(e) => {
             window::show_window(cx);
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            note_line(cx, Line { kind: Kind::Fail, text: e });
             cx.refresh_windows();
         }
     }

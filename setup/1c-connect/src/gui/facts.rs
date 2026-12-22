@@ -140,13 +140,13 @@ pub fn report_line(report: &str) -> Line {
 /// друг от друга), «Сохранить», показ окна, и теперь ещё и такт (задача 6,
 /// `tick_facts`/`needs_full_pass`) — не только по дискретным событиям, как
 /// было раньше.
-pub fn run_readiness(ui: &mut Ui) {
+pub fn run_readiness(cx: &mut App) {
     // Замок — по тем же событиям, что и набор (почва для них одна), но без
     // потока: он считается по диску и отвечает сразу, а переключатель обязан
     // слушаться его уже на ближайшей отрисовке. На такт этот вызов НЕ
     // переезжает — см. `start_full_pass`.
-    refresh_gate(ui);
-    start_full_pass(ui);
+    refresh_gate(cx);
+    start_full_pass(cx.global_mut::<Ui>());
 }
 
 /// Тот же расчёт, но без холодного замка — путь такта (Critical 3 ревью
@@ -343,7 +343,8 @@ pub fn request_check(ui: &mut Ui, now: Instant) -> Option<u64> {
 /// (`verdict_of(false, ..)` и так дал бы `Off`, но пустой `facts` важен и
 /// сам по себе — поверхности не должны показывать устаревшие факты
 /// выключенной базы).
-pub fn apply_facts(ui: &mut Ui, gen: u64, facts: Vec<Check>) -> bool {
+pub fn apply_facts(cx: &mut App, gen: u64, facts: Vec<Check>) -> bool {
+    let ui = cx.global_mut::<Ui>();
     // Чужое поколение — ответ отставшего потока: ни защёлки, ни набора он не
     // трогает. Защёлку снимает только тот расчёт, который её держит, — его
     // ответ и значит «поток кончился». Раньше её снимал любой ответ, и
@@ -414,13 +415,14 @@ pub fn apply_facts(ui: &mut Ui, gen: u64, facts: Vec<Check>) -> bool {
     // строку значит засыпать журнал. Зелёное тоже новость: прежде говорилось
     // только о жёлтом, и человек, починивший проблему, не читал об этом
     // ничего.
-    if let Some(line) = verdict_line(&was, &ui.verdict) {
-        note_line(ui, line);
-    }
+    let said = verdict_line(&was, &ui.verdict);
     // Значок считается по вердикту (`tray_state_now` → `panel::card`): без
     // этой строки карточка желтела, а значок оставался прежним — зелёным или
     // «занято» (находка S1 итогового ревью).
     sync_tray(ui, Instant::now());
+    if let Some(line) = said {
+        note_line(cx, line);
+    }
     again
 }
 

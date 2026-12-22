@@ -39,37 +39,45 @@ fn the_switch_going_off_drops_the_set() {
     let bad = || vec![Check::fail("проект", "не разложен", "1c-connect install")];
     // Пока обслуживаем — набор на месте: иначе этот тест был бы зелёным и
     // на безусловном сбросе, то есть на сломанном коде.
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.enabled.store(true, Ordering::Relaxed);
-    assert!(serving(&ui));
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, bad());
-    assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
-    assert_eq!(problem_count(&ui.facts), 1);
-    sync_tray(&mut ui, Instant::now());
-    assert_eq!(problem_count(&ui.facts), 1, "набор уронили при живом обслуживании");
-    assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.enabled.store(true, Ordering::Relaxed);
+        },
+        |cx| {
+            assert!(serving(cx.global::<Ui>()));
+            let gen = cx.global::<Ui>().facts_gen;
+            apply_facts(cx, gen, bad());
+            let ui = cx.global_mut::<Ui>();
+            assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
+            assert_eq!(problem_count(&ui.facts), 1);
+            sync_tray(ui, Instant::now());
+            assert_eq!(problem_count(&ui.facts), 1, "набор уронили при живом обслуживании");
+            assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
 
-    // Путь первый: щелчок по переключателю.
-    assert!(!flip_enabled_only(&mut ui), "щелчок выключил");
-    ui.link = local_display("local", false, ui.link.clone());
-    sync_tray(&mut ui, Instant::now());
-    assert!(!serving(&ui));
-    assert!(ui.facts.is_empty(), "бейдж и вкладка показывают набор выключенного обслуживания");
-    assert_eq!(problem_count(&ui.facts), 0);
-    assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
-    assert!(ui.facts_at.is_none(), "«проверено в 15:54» при пустом наборе");
+            // Путь первый: щелчок по переключателю.
+            assert!(!flip_enabled_only(cx), "щелчок выключил");
+            let ui = cx.global_mut::<Ui>();
+            ui.link = local_display("local", false, ui.link.clone());
+            sync_tray(ui, Instant::now());
+            assert!(!serving(ui));
+            assert!(ui.facts.is_empty(), "бейдж и вкладка показывают набор выключенного обслуживания");
+            assert_eq!(problem_count(&ui.facts), 0);
+            assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
+            assert!(ui.facts_at.is_none(), "«проверено в 15:54» при пустом наборе");
 
-    // Путь второй: замок защёлкнулся и погасил обслуживание сам.
-    ui.enabled.store(true, Ordering::Relaxed);
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, bad());
-    assert_eq!(ui.facts.len(), 1, "набор не вернулся — второй путь проверять нечем");
-    douse_serving(&mut ui);
-    assert!(!serving(&ui));
-    assert!(ui.facts.is_empty(), "замок погасил обслуживание, а набор остался на экране");
-    assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
+            // Путь второй: замок защёлкнулся и погасил обслуживание сам.
+            ui.enabled.store(true, Ordering::Relaxed);
+            let gen = ui.facts_gen;
+            apply_facts(cx, gen, bad());
+            assert_eq!(cx.global::<Ui>().facts.len(), 1, "набор не вернулся — второй путь проверять нечем");
+            douse_serving(cx);
+            let ui = cx.global::<Ui>();
+            assert!(!serving(ui));
+            assert!(ui.facts.is_empty(), "замок погасил обслуживание, а набор остался на экране");
+            assert_eq!(ui.verdict, Verdict::Off, "{:?}", ui.verdict);
+        },
+    );
 }
 
 /// Круг исправления 31.10, пункт 2: уронить набор при выключении — половина
@@ -86,41 +94,51 @@ fn the_switch_going_off_drops_the_set() {
 /// сроку. Ждать со сроком, а не бесконечно, — ровно для этого.
 #[test]
 fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
-    let mut ui = Ui::for_test();
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    ui.tx = tx;
-    ui.cfg.current_mut().mode = "local".into();
-    ui.enabled.store(true, Ordering::Relaxed);
-    assert!(serving(&ui));
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, vec![Check::pass("база", "есть")]);
-    assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
-    assert!(ui.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
+    in_app_with(
+        |ui| {
+            ui.tx = tx;
+            ui.cfg.current_mut().mode = "local".into();
+            ui.enabled.store(true, Ordering::Relaxed);
+        },
+        |cx| {
+            assert!(serving(cx.global::<Ui>()));
+            let gen = cx.global::<Ui>().facts_gen;
+            apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
+            let ui = cx.global_mut::<Ui>();
+            assert_eq!(ui.facts.len(), 1, "набор не применился — тест проверяет не то");
+            assert!(ui.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
 
-    ui.enabled.store(false, Ordering::Relaxed);
-    ui.link = local_display("local", false, ui.link.clone());
-    sync_tray(&mut ui, Instant::now());
-    assert!(!serving(&ui));
-    assert!(ui.facts.is_empty(), "набор выключенного обслуживания остался на экране");
+            ui.enabled.store(false, Ordering::Relaxed);
+            ui.link = local_display("local", false, ui.link.clone());
+            sync_tray(ui, Instant::now());
+            assert!(!serving(ui));
+            assert!(ui.facts.is_empty(), "набор выключенного обслуживания остался на экране");
 
-    // Ответ кит-прохода — ровно то, что делает с ним `Ev::Kit`. Ждём со
-    // сроком, а не `block_on(rx.next())`: отправитель жив в `ui.tx`, и
-    // подмена «убрать `spawn_kit_pass` из `sync_tray`» повесила бы тест
-    // навсегда вместо того, чтобы его уронить.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let facts = loop {
-        match rx.try_recv() {
-            Ok(Ev::Kit(facts)) => break facts,
-            Ok(_) => continue,
-            _ => {
-                assert!(Instant::now() < deadline, "кит-проход при выключении не завёлся — вкладке показывать нечего");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    };
-    assert!(!facts.is_empty(), "кит-проход ответил пустым набором");
-    ui.kit_facts = facts;
-    assert!(!crate::gui::panel::tab_facts(&ui.facts, &ui.kit_facts).is_empty(), "вкладка «Инструменты» пуста в момент выключения MCP");
+            // Ответ кит-прохода — ровно то, что делает с ним `Ev::Kit`. Ждём со
+            // сроком, а не `block_on(rx.next())`: отправитель жив в `ui.tx`, и
+            // подмена «убрать `spawn_kit_pass` из `sync_tray`» повесила бы тест
+            // навсегда вместо того, чтобы его уронить.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let facts = loop {
+                match rx.try_recv() {
+                    Ok(Ev::Kit(facts)) => break facts,
+                    Ok(_) => continue,
+                    _ => {
+                        assert!(Instant::now() < deadline, "кит-проход при выключении не завёлся — вкладке показывать нечего");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            };
+            assert!(!facts.is_empty(), "кит-проход ответил пустым набором");
+            let ui = cx.global_mut::<Ui>();
+            ui.kit_facts = facts;
+            assert!(
+                !crate::gui::panel::tab_facts(&ui.facts, &ui.kit_facts).is_empty(),
+                "вкладка «Инструменты» пуста в момент выключения MCP"
+            );
+        },
+    );
 }
 
 /// Minor 3 ревью задач 7+8: час «проверено в 15:54» — это момент, когда
@@ -128,29 +146,35 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
 /// там, где показывать нечего, — врать вдвойне.
 #[test]
 fn the_hour_belongs_to_a_full_set() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.enabled.store(true, Ordering::Relaxed);
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, vec![Check::pass("база", "есть")]);
-    assert!(ui.facts_at.is_some(), "набор полный, а часа нет");
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.enabled.store(true, Ordering::Relaxed);
+        },
+        |cx| {
+            let gen = cx.global::<Ui>().facts_gen;
+            apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
+            assert!(cx.global::<Ui>().facts_at.is_some(), "набор полный, а часа нет");
 
-    // Пустой набор при живом обслуживании — часа ему не положено
-    // (`apply_facts`): час ставится только вместе с настоящим набором.
-    assert!(serving(&ui), "иначе час уронило бы выключение, а не эта ветка");
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, Vec::new());
-    assert!(ui.facts_at.is_none(), "час остался от набора, которого нет");
+            // Пустой набор при живом обслуживании — часа ему не положено
+            // (`apply_facts`): час ставится только вместе с настоящим набором.
+            assert!(serving(cx.global::<Ui>()), "иначе час уронило бы выключение, а не эта ветка");
+            let gen = cx.global::<Ui>().facts_gen;
+            apply_facts(cx, gen, Vec::new());
+            assert!(cx.global::<Ui>().facts_at.is_none(), "час остался от набора, которого нет");
 
-    // И выключение (`sync_tray`) уносит час вместе с набором.
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, vec![Check::pass("база", "есть")]);
-    assert!(ui.facts_at.is_some());
-    ui.enabled.store(false, Ordering::Relaxed);
-    ui.link = local_display("local", false, ui.link.clone());
-    sync_tray(&mut ui, Instant::now());
-    assert!(ui.facts.is_empty());
-    assert!(ui.facts_at.is_none(), "«проверено в 15:54» при выключенном обслуживании");
+            // И выключение (`sync_tray`) уносит час вместе с набором.
+            let gen = cx.global::<Ui>().facts_gen;
+            apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
+            let ui = cx.global_mut::<Ui>();
+            assert!(ui.facts_at.is_some());
+            ui.enabled.store(false, Ordering::Relaxed);
+            ui.link = local_display("local", false, ui.link.clone());
+            sync_tray(ui, Instant::now());
+            assert!(ui.facts.is_empty());
+            assert!(ui.facts_at.is_none(), "«проверено в 15:54» при выключенном обслуживании");
+        },
+    );
 }
 
 #[test]
@@ -237,21 +261,29 @@ fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
 
 #[test]
 fn flip_enabled_only_touches_the_flag_and_nothing_else() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.session = Some(doomed_session(&ui));
-    let gen_before = ui.session_gen;
-    assert!(ui.enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
-    assert!(!flip_enabled_only(&mut ui));
-    assert!(!ui.enabled.load(Ordering::Relaxed));
-    assert!(flip_enabled_only(&mut ui));
-    assert!(ui.enabled.load(Ordering::Relaxed));
-    // `flip_enabled_only` — только флаг: сеанс она не трогает, поколение
-    // то же. Отпускание слушателей при выключении живёт в `toggle_link`
-    // (с 26.10: выключено значит выключено), и ему нужен `&mut App` —
-    // харнесса для него нет, держится ревью.
-    assert_eq!(ui.session_gen, gen_before);
-    let _ = ui.session.take().unwrap().stop();
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.session = Some(doomed_session(ui));
+        },
+        |cx| {
+            let ui = cx.global::<Ui>();
+            let gen_before = ui.session_gen;
+            assert!(ui.enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
+            assert!(!flip_enabled_only(cx));
+            assert!(!cx.global::<Ui>().enabled.load(Ordering::Relaxed));
+            assert!(flip_enabled_only(cx));
+            let ui = cx.global_mut::<Ui>();
+            assert!(ui.enabled.load(Ordering::Relaxed));
+            // `flip_enabled_only` — только флаг: сеанс она не трогает, поколение
+            // то же. Отпускание слушателей при выключении живёт в `toggle_link`
+            // (с 26.10: выключено значит выключено), и его эта проба не гоняет: ей
+            // хватает одного флага. Оговорка «харнесса для него нет» снята — живое
+            // приложение пробы у крейта теперь есть (`gui::in_app`).
+            assert_eq!(ui.session_gen, gen_before);
+            let _ = ui.session.take().unwrap().stop();
+        },
+    );
 }
 
 /// «Подключаться при запуске» замок не обходит: коннектор поднимается,
@@ -311,9 +343,10 @@ fn the_gate_line_mentions_startup_only_when_startup_was_asked_for() {
 /// включить нельзя.
 #[test]
 fn the_gate_reason_reaches_the_bridge() {
-    let mut ui = Ui::for_test();
-    refresh_gate(&mut ui);
-    assert!(ui.gate.is_some(), "в каталоге теста нет ни параметров, ни инструментов — замок заперт");
+    in_app(|cx| {
+        refresh_gate(cx);
+        assert!(cx.global::<Ui>().gate.is_some(), "в каталоге теста нет ни параметров, ни инструментов — замок заперт");
+    });
     let reason = crate::bridge::off_reason();
     assert!(reason.is_some(), "причина замка не доехала до моста");
     assert!(crate::bridge::disabled_text(reason.as_deref()).starts_with(&format!("{}: ", crate::bridge::DISABLED_PREFIX)));
@@ -324,24 +357,30 @@ fn the_gate_reason_reaches_the_bridge() {
 /// агент должен услышать, что лежит публикация.
 #[test]
 fn a_failed_publication_tells_the_agent_what_really_happened() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.gate = None;
-    ui.enabled.store(true, Ordering::Relaxed);
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.gate = None;
+            ui.enabled.store(true, Ordering::Relaxed);
+        },
+        |cx| {
+            let shown = publication_failure(cx, "расширение не ответило");
+            let ui = cx.global_mut::<Ui>();
+            ui.link = shown;
+            sync_tray(ui, Instant::now());
 
-    let shown = publication_failure(&mut ui, "расширение не ответило");
-    ui.link = shown;
-    sync_tray(&mut ui, Instant::now());
+            let text = crate::bridge::disabled_text(crate::bridge::off_reason().as_deref());
+            assert!(text.contains("расширение не ответило"), "{text}");
+            assert_ne!(text, crate::bridge::DISABLED_TEXT, "агенту советуют включить то, чего никто не выключал");
 
-    let text = crate::bridge::disabled_text(crate::bridge::off_reason().as_deref());
-    assert!(text.contains("расширение не ответило"), "{text}");
-    assert_ne!(text, crate::bridge::DISABLED_TEXT, "агенту советуют включить то, чего никто не выключал");
-
-    // А когда выключил человек, прежний совет и есть правда.
-    ui.link = State::Off;
-    ui.bind_failed = None;
-    sync_tray(&mut ui, Instant::now());
-    assert_eq!(crate::bridge::disabled_text(crate::bridge::off_reason().as_deref()), crate::bridge::DISABLED_TEXT);
+            // А когда выключил человек, прежний совет и есть правда.
+            let ui = cx.global_mut::<Ui>();
+            ui.link = State::Off;
+            ui.bind_failed = None;
+            sync_tray(ui, Instant::now());
+            assert_eq!(crate::bridge::disabled_text(crate::bridge::off_reason().as_deref()), crate::bridge::DISABLED_TEXT);
+        },
+    );
 }
 
 /// «Обслуживаем» значит то, что читает мост, — флаг. Туннелю нужен ещё и
@@ -372,15 +411,20 @@ fn serving_means_the_flag_the_bridge_reads() {
 /// (находка S6 итогового ревью).
 #[test]
 fn a_failed_publication_douses_serving() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.enabled.store(true, Ordering::Relaxed);
-    let shown = publication_failure(&mut ui, "расширение не ответило");
-    match &shown {
-        State::Failed(why) => assert!(why.contains("расширение не ответило"), "{why}"),
-        other => panic!("ожидался отказ, а не {other:?}"),
-    }
-    assert!(!serving(&ui), "карточка говорит «Не подключён», а вызовы обслуживаются");
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.enabled.store(true, Ordering::Relaxed);
+        },
+        |cx| {
+            let shown = publication_failure(cx, "расширение не ответило");
+            match &shown {
+                State::Failed(why) => assert!(why.contains("расширение не ответило"), "{why}"),
+                other => panic!("ожидался отказ, а не {other:?}"),
+            }
+            assert!(!serving(cx.global::<Ui>()), "карточка говорит «Не подключён», а вызовы обслуживаются");
+        },
+    );
 }
 
 /// Проводка замка до трея (находка S2): `sync_tray` стояла только внутри
@@ -389,17 +433,23 @@ fn a_failed_publication_douses_serving() {
 /// то, в чём `toggle_link` потом отказывал.
 #[test]
 fn a_latching_gate_reaches_the_tray_even_with_nothing_to_douse() {
-    let mut ui = Ui::for_test();
-    // Гасить нечего — ветка `douse_serving` не берётся вовсе.
-    ui.enabled.store(false, Ordering::Relaxed);
-    ui.gate = None;
-    ui.tray_shown = None;
-    refresh_gate(&mut ui);
-    assert!(ui.gate.is_some(), "в каталоге теста замок обязан защёлкнуться");
-    let shown = ui.tray_shown.clone().expect("замок не дошёл до трея");
-    assert!(shown.locked, "пункт меню остался нажимаемым при запертом замке");
-    // Пункт трея и переключатель окна читают один и тот же замок.
-    assert_eq!(shown.locked, ui.gate.is_some());
+    in_app_with(
+        |ui| {
+            // Гасить нечего — ветка `douse_serving` не берётся вовсе.
+            ui.enabled.store(false, Ordering::Relaxed);
+            ui.gate = None;
+            ui.tray_shown = None;
+        },
+        |cx| {
+            refresh_gate(cx);
+            let ui = cx.global::<Ui>();
+            assert!(ui.gate.is_some(), "в каталоге теста замок обязан защёлкнуться");
+            let shown = ui.tray_shown.clone().expect("замок не дошёл до трея");
+            assert!(shown.locked, "пункт меню остался нажимаемым при запертом замке");
+            // Пункт трея и переключатель окна читают один и тот же замок.
+            assert_eq!(shown.locked, ui.gate.is_some());
+        },
+    );
 }
 
 /// Замок гасит обслуживание везде, где защёлкивается, а не только на
@@ -409,23 +459,29 @@ fn a_latching_gate_reaches_the_tray_even_with_nothing_to_douse() {
 /// Раньше замок правил одни слова в отказе, а флаг оставался поднятым.
 #[test]
 fn a_gate_that_latches_douses_serving_once() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.link = State::Up { since: Instant::now() };
-    assert!(ui.enabled.load(Ordering::Relaxed), "фикстура заводит обслуживание включённым");
-    // Замок был открыт, обслуживание шло — ровно то положение, из которого
-    // правка toml руками роняет условие. «Сохранить» здесь никто не жал.
-    ui.gate = None;
-    let log_before = ui.log.len();
-    refresh_gate(&mut ui);
-    assert!(ui.gate.is_some(), "в каталоге теста условия не выполнены");
-    assert!(!ui.enabled.load(Ordering::Relaxed), "обслуживание погашено пересчётом, а не «Сохранить»");
-    assert_eq!(ui.link, State::Off, "карточка и переключатель показывают «выключено»");
-    assert_eq!(ui.log.len(), log_before + 1, "о гашении сказано один раз");
-    // Второй пересчёт при том же замке молчит: гасить уже нечего.
-    let log_after = ui.log.len();
-    refresh_gate(&mut ui);
-    assert_eq!(ui.log.len(), log_after);
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.link = State::Up { since: Instant::now() };
+            // Замок был открыт, обслуживание шло — ровно то положение, из которого
+            // правка toml руками роняет условие. «Сохранить» здесь никто не жал.
+            ui.gate = None;
+        },
+        |cx| {
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "фикстура заводит обслуживание включённым");
+            let log_before = journal_lines(cx).len();
+            refresh_gate(cx);
+            let ui = cx.global::<Ui>();
+            assert!(ui.gate.is_some(), "в каталоге теста условия не выполнены");
+            assert!(!ui.enabled.load(Ordering::Relaxed), "обслуживание погашено пересчётом, а не «Сохранить»");
+            assert_eq!(ui.link, State::Off, "карточка и переключатель показывают «выключено»");
+            assert_eq!(journal_lines(cx).len(), log_before + 1, "о гашении сказано один раз");
+            // Второй пересчёт при том же замке молчит: гасить уже нечего.
+            let log_after = journal_lines(cx).len();
+            refresh_gate(cx);
+            assert_eq!(journal_lines(cx).len(), log_after);
+        },
+    );
 }
 
 /// Обратное направление: включать обслуживание ворота не умеют — это дело
@@ -434,14 +490,20 @@ fn a_gate_that_latches_douses_serving_once() {
 /// (`panel::switch_locked`).
 #[test]
 fn the_gate_never_switches_serving_back_on() {
-    let mut ui = Ui::for_test();
-    ui.enabled.store(false, Ordering::Relaxed);
-    ui.gate = None;
-    let log_before = ui.log.len();
-    refresh_gate(&mut ui);
-    assert!(ui.gate.is_some(), "замок защёлкнулся");
-    assert!(!ui.enabled.load(Ordering::Relaxed), "ворота обслуживание не включают");
-    assert_eq!(ui.log.len(), log_before, "гасить было нечего — говорить не о чем");
+    in_app_with(
+        |ui| {
+            ui.enabled.store(false, Ordering::Relaxed);
+            ui.gate = None;
+        },
+        |cx| {
+            let log_before = journal_lines(cx).len();
+            refresh_gate(cx);
+            let ui = cx.global::<Ui>();
+            assert!(ui.gate.is_some(), "замок защёлкнулся");
+            assert!(!ui.enabled.load(Ordering::Relaxed), "ворота обслуживание не включают");
+            assert_eq!(journal_lines(cx).len(), log_before, "гасить было нечего — говорить не о чем");
+        },
+    );
 }
 
 // Задача 1 плана `2026-11-03-interface`: строка списка «Связь» — слово

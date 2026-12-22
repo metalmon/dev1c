@@ -2417,10 +2417,11 @@ fn asking_now(ui: &Ui) -> Option<(crate::enroll::Request, usize, std::time::Dura
 /// Оговорка приезжает ЗНАЧЕНИЕМ (`Issued::note`), а не пишется выдачей: бек не знает типа `Line` (закон 8 спеки), и обе дороги к выдаче
 /// говорят её каждая своим голосом — окно строкой в журнал, командная строка печатью. Ложится она ПЕРЕД обычным «код — в карточке» от
 /// `run_link_act`, и порядок в журнале выходит такой: сперва оговорка, потом итог.
-fn issue_code(ui: &mut Ui, card: &str, fresh: bool) -> Result<String, String> {
+fn issue_code(cx: &mut App, card: &str, fresh: bool) -> Result<String, String> {
+    let ui = cx.global::<Ui>();
     let issued = crate::codes::issue(&ui.kit, &ui.cfg, ui.peer.as_ref(), &ui.codes, card, fresh)?;
     if let Some(text) = issued.note {
-        gui::note_line(ui, Line { kind: Kind::Warn, text });
+        gui::note_line(cx, Line { kind: Kind::Warn, text });
     }
     Ok(issued.code)
 }
@@ -2463,7 +2464,8 @@ fn issue_code(ui: &mut Ui, card: &str, fresh: bool) -> Result<String, String> {
 /// Новый ключ тут же попадает в снимок окна (`reread_agent_key`), а не ждёт
 /// такта: человек нажал кнопку и смотрит в поле. Дорога к снимку та же, что у
 /// показа, — второй здесь не заводится.
-fn new_agent_key(ui: &mut Ui, card: &str) {
+fn new_agent_key(cx: &mut App, card: &str) {
+    let ui = cx.global_mut::<Ui>();
     // Строка, которую выдача принесла в руках. Класть её в снимок НАПРЯМУЮ, а
     // не перечитывать диск следом, — живой замер владельца 10.12: журнал
     // говорил «выдан новый ключ», а поле оставалось пустым, и второе нажатие
@@ -2510,7 +2512,8 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
             }
         },
     };
-    gui::note_line(ui, line);
+    gui::note_line(cx, line);
+    let ui = cx.global_mut::<Ui>();
     match issued_now {
         // Удача: ответ известен точно, и диск о нём не спрашивают.
         Some((id, shown)) => ui.agent_key = Some((id, Some(shown))),
@@ -2533,10 +2536,10 @@ fn new_agent_key(ui: &mut Ui, card: &str) {
 /// не нужен (возвращаются по ключу узла), и щелчок означает «попробуй
 /// сейчас». Разбирается это не здесь, а в потоке узла (`peer::target`):
 /// только он знает, записан ли партнёр.
-fn dial_card(ui: &mut Ui, card: &str, code: &str) {
-    let Some(peer) = ui.peer.clone() else {
+fn dial_card(cx: &mut App, card: &str, code: &str) {
+    let Some(peer) = cx.global::<Ui>().peer.clone() else {
         gui::note_line(
-            ui,
+            cx,
             Line {
                 // Слова — общая константа (`peer::NOT_READY`), а не свой литерал: случай тот же самый, в который попадает и набранная
                 // команда, стукнувшая в дверь до подъёма узла, и читать человек обязан одно и то же, какой бы рукой он ни попросил.
@@ -2546,25 +2549,27 @@ fn dial_card(ui: &mut Ui, card: &str, code: &str) {
         );
         return;
     };
-    let Some(key) = key_of(ui, card) else {
+    let Some(key) = key_of(cx.global::<Ui>(), card) else {
         gui::note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Fail, text: format!("Карточки «{card}» в настройках больше нет — подключаться некуда.")
             },
         );
         return;
     };
-    match peer.dial(&key, card, code) {
-        Ok(()) => gui::note_line(ui, Line { kind: Kind::Say, text: format!("Подключаюсь по «{card}»") }),
-        Err(e) => gui::note_line(ui, Line { kind: Kind::Fail, text: e }),
-    }
+    let line = match peer.dial(&key, card, code) {
+        Ok(()) => Line { kind: Kind::Say, text: format!("Подключаюсь по «{card}»") },
+        Err(e) => Line { kind: Kind::Fail, text: e },
+    };
+    gui::note_line(cx, line);
 }
 
 /// Отозвать ОДНУ зачисленную сторону у карточки. Остальные зачисления той же
 /// карточки не трогаются вовсе (`Book::revoke`) — это и есть причина, по
 /// которой отзыв адресуется ключом из строки карточки, а не пунктом меню.
-fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
+fn revoke_party(cx: &mut App, card: &str, key: iroh::EndpointId) {
+    let ui = cx.global_mut::<Ui>();
     let card_key = key_of(ui, card);
     let r = match (ui.book.as_mut(), card_key.as_ref()) {
         (Some(book), Some(card_key)) => book.revoke(card_key, key),
@@ -2585,7 +2590,7 @@ fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
         }
         Err(e) => Line { kind: Kind::Fail, text: e },
     };
-    gui::note_line(ui, line);
+    gui::note_line(cx, line);
 }
 
 // Своего органа у ответа агенту нет и не было нужно: отвечают на заявку — и агента, и партнёра — две кнопки экрана запроса
@@ -2611,7 +2616,8 @@ fn revoke_party(ui: &mut Ui, card: &str, key: iroh::EndpointId) {
 /// (`guest::until_revoked`, тот же файл). Звать их отсюда нечем, и второй меры
 /// «а разрешён ли он ещё» окно не заводит: запись об отзыве уже сделана, а она и
 /// есть ответ.
-fn revoke_allowed(ui: &mut Ui, who: &crate::enroll::Who) {
+fn revoke_allowed(cx: &mut App, who: &crate::enroll::Who) {
+    let ui = cx.global_mut::<Ui>();
     let line = match crate::enroll::revoke_allowed(who, ui.kit.state(), ui.peer.as_ref()) {
         // Снимок правим сразу, не дожидаясь такта: человек нажал и обязан
         // увидеть, что строки больше нет. Писатели списков от этого не
@@ -2635,7 +2641,7 @@ fn revoke_allowed(ui: &mut Ui, who: &crate::enroll::Who) {
             }
         }
     };
-    gui::note_line(ui, line);
+    gui::note_line(cx, line);
 }
 
 // Слова об отозванном агенте живут не здесь, а у самого отзыва
@@ -2782,7 +2788,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 // фраза — одна на все двери (`tray::busy_refusal`, требование
                 // ревью всей ветки): различается только названное действие.
                 let why = gui::tray::busy_refusal(cx.global::<Ui>(), "«Сделать текущим»");
-                gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+                gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                 cx.refresh_windows();
             }
         }
@@ -2821,7 +2827,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
         // последней.
         LinkAct::Delete => {
             if let Some(why) = gui::delete_blocked_reason(cx.global::<Ui>(), subject) {
-                gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+                gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                 cx.refresh_windows();
                 return;
             }
@@ -2837,7 +2843,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 // достижим только изнутри `Proceed`.
                 let stop_session_first = match delete_on_confirm(cx.global::<Ui>(), &name) {
                     DeleteOnConfirm::Blocked(why) => {
-                        gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+                        gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                         cx.refresh_windows();
                         return;
                     }
@@ -2850,7 +2856,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 if stop_session_first {
                     gui::link::stop_session(cx);
                 }
-                match gui::delete_connection(cx.global_mut::<Ui>(), &name) {
+                match gui::delete_connection(cx, &name) {
                     Ok(()) => {
                         // Minor 1 ревью всей ветки: пересчёт готовности и
                         // замка — как у всех соседей, кто правит настройки
@@ -2858,7 +2864,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                         // `save::save_host`). Без него `ui.gate` остаётся
                         // вердиктом УДАЛЁННОЙ карточки, и подвал мог назвать
                         // причиной базу, которой в настройках уже нет.
-                        gui::run_readiness(cx.global_mut::<Ui>());
+                        gui::run_readiness(cx);
                         let (cfg, panel) = {
                             let ui = cx.global::<Ui>();
                             (ui.cfg.clone(), ui.panel.clone())
@@ -2879,7 +2885,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                     // сбрасывать открытую строку значило бы соврать, что
                     // удаление случилось.
                     Err(e) => {
-                        gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+                        gui::note_line(cx, Line { kind: Kind::Fail, text: e });
                         // Important 1 ревью всей ветки: сеанс погашен выше, а
                         // удаление отказало — карточка на месте, настройки
                         // целы, и обслуживать по ним снова можно. Путей
@@ -2897,10 +2903,10 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                                 (ui.enabled.load(Ordering::Relaxed), ui.cfg.current().mode.clone(), ui.gate.clone())
                             };
                             match gui::tray::session_back_refusal(was_enabled, &mode, gate.as_deref()) {
-                                Some(why) => gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: why }),
+                                Some(why) => gui::note_line(cx, Line { kind: Kind::Warn, text: why }),
                                 None => {
                                     if let Err(e) = gui::start_session(cx.global_mut::<Ui>()) {
-                                        gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+                                        gui::note_line(cx, Line { kind: Kind::Fail, text: e });
                                     }
                                 }
                             }
@@ -2927,13 +2933,13 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 cx.refresh_windows();
                 return;
             }
-            dial_card(cx.global_mut::<Ui>(), subject, &typed);
+            dial_card(cx, subject, &typed);
             code.update(cx, |s, cx| s.set_value(String::new(), window, cx));
             cx.refresh_windows();
         }
         LinkAct::ShowCode | LinkAct::NewCode => {
             let fresh = act == LinkAct::NewCode;
-            let r = issue_code(cx.global_mut::<Ui>(), subject, fresh);
+            let r = issue_code(cx, subject, fresh);
             // Показать — значит довезти до глаз: код лежит последним блоком
             // карточки, а нажимают это в подвале и в меню. Просьбу гасит сам
             // якорь у блока кода на ближайшей отрисовке (`scroll_anchor`);
@@ -2962,14 +2968,14 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 }
                 Err(e) => Line { kind: Kind::Fail, text: e },
             };
-            gui::note_line(cx.global_mut::<Ui>(), line);
+            gui::note_line(cx, line);
             cx.refresh_windows();
         }
         // **Выдать новый ключ для агента**: сама выдача и слова — в `new_agent_key` (она же проверяется прогоном), здесь только
         // проводка. Поле ключа наполнит отрисовка (`sync_for_agent`), тем же путём, каким это делает поле кода: править поля из
         // обработчика кнопки в карточке нельзя — панель в этот миг занята.
         LinkAct::NewAgentKey => {
-            new_agent_key(cx.global_mut::<Ui>(), subject);
+            new_agent_key(cx, subject);
             cx.refresh_windows();
         }
         // **Пустить агента**: приём открывает поток узла (`Peer::let_agent_in`), а окно говорит словами и переводит поле кода на
@@ -2996,7 +3002,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 }
                 None => Line { kind: Kind::Warn, text: crate::peer::NOT_READY.to_string() },
             };
-            gui::note_line(cx.global_mut::<Ui>(), line);
+            gui::note_line(cx, line);
             cx.refresh_windows();
         }
         // Запись карточки держит сама панель (`Panel::save_card`): ей нужны
@@ -3013,7 +3019,7 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
 fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
     match gui::add_connection(cx.global_mut::<Ui>(), answer) {
         Ok(name) => {
-            gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: format!("Карточка «{name}» создана") });
+            gui::note_line(cx, Line { kind: Kind::Ok, text: format!("Карточка «{name}» создана") });
             let (cfg, panel) = {
                 let ui = cx.global::<Ui>();
                 (ui.cfg.clone(), ui.panel.clone())
@@ -3022,7 +3028,7 @@ fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
                 p.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
             }
         }
-        Err(e) => gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e }),
+        Err(e) => gui::note_line(cx, Line { kind: Kind::Fail, text: e }),
     }
     cx.refresh_windows();
 }
@@ -3175,12 +3181,12 @@ pub fn axis_plan(q: Question, answer: &'static str, is_current: bool, was_local:
 fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
     for step in plan {
         let wrote = match &step {
-            Step::Keys(keys) => gui::set_keys(cx.global_mut::<Ui>(), name, keys),
-            Step::Publication(answer) => gui::set_publication(cx.global_mut::<Ui>(), name, answer),
+            Step::Keys(keys) => gui::set_keys(cx, name, keys),
+            Step::Publication(answer) => gui::set_publication(cx, name, answer),
             Step::ModeUnderSession(mode) => {
                 if !gui::tray::request_current_mode_change(cx, mode) {
                     let why = gui::tray::busy_refusal(cx.global::<Ui>(), "смену режима");
-                    gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+                    gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                     cx.refresh_windows();
                 }
                 return;
@@ -3188,14 +3194,14 @@ fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
             Step::PublicationUnderSession(answer) => {
                 if !gui::tray::request_current_publication_change(cx, answer) {
                     let why = gui::tray::busy_refusal(cx.global::<Ui>(), "смену публикации");
-                    gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+                    gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                     cx.refresh_windows();
                 }
                 return;
             }
         };
         if let Err(e) = wrote {
-            gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            gui::note_line(cx, Line { kind: Kind::Fail, text: e });
             cx.refresh_windows();
             return;
         }
@@ -4101,7 +4107,7 @@ impl Panel {
                 // экран не читал, и ответа человек не получал (поля и функции
                 // больше нет, Important 3 ревью всей ветки). Строкой отказа,
                 // человек читает её тем же приёмом, что любой другой отказ.
-                gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+                gui::note_line(cx, Line { kind: Kind::Fail, text: e });
                 return false;
             }
             self.original.name = typed.clone();
@@ -4128,12 +4134,12 @@ impl Panel {
                 // нажал «Сохранить» и видит ответ — кнопка перестала предлагаться. Непрочитанное за это обесценивает бейдж. Имя файла
                 // настроек человеку не говорим (находка 26 осмотра 10.11: «Сохранено в 1c-connect.toml» — внутренность на экране).
                 let text = "Имя соединения сохранено".to_string();
-                gui::note_line_seen(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text });
+                gui::note_line_seen(cx, Line { kind: Kind::Ok, text });
             }
             return renamed;
         }
         let host = Connection { name: self.original.name.clone(), ..host };
-        let r = gui::save_host(cx.global_mut::<Ui>(), host.clone());
+        let r = gui::save_host(cx, host.clone());
         let ok = r.is_ok();
         let line = match &r {
             // Без имени файла настроек — та же находка 26, что и у имени выше.
@@ -4153,9 +4159,9 @@ impl Panel {
         // новость там, где её нет. Отказ остаётся громким: погасшей кнопки
         // для него нет, она не погасла.
         if ok {
-            gui::note_line_seen(cx.global_mut::<Ui>(), line);
+            gui::note_line_seen(cx, line);
         } else {
-            gui::note_line(cx.global_mut::<Ui>(), line);
+            gui::note_line(cx, line);
         }
         if ok {
             // Имя у точки отсчёта обязано остаться настоящим, иначе следующий кадр принял бы набранное в поле имя за переименование и
@@ -4624,7 +4630,7 @@ impl Panel {
                                 // которой разрешено только читать (спека 6 ревью задач 6 и 7). Теперь слова идут во всю ширину.
                                 .child(div().min_w_0().text_size(px(12.)).text_color(caption).child(p.access))
                                 .child(parts::button_wide(("revoke", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
-                                    revoke_party(cx.global_mut::<Ui>(), &card, key);
+                                    revoke_party(cx, &card, key);
                                     cx.refresh_windows();
                                 }))),
                         );
@@ -4647,7 +4653,7 @@ impl Panel {
                         let who = row.who();
                         let revoke = row.has_button().then(|| {
                             parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
-                                revoke_allowed(cx.global_mut::<Ui>(), &who);
+                                revoke_allowed(cx, &who);
                                 cx.refresh_windows();
                             }))
                         });
@@ -4791,7 +4797,7 @@ impl Panel {
                 // подсказкой до щелчка.
                 let Some(text) = copied(&value) else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-                gui::note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: said.into() });
+                gui::note_line(cx, Line { kind: Kind::Ok, text: said.into() });
             }))
     }
 
@@ -4853,7 +4859,12 @@ impl Render for Panel {
         // 6 спеки): снимок и был тем расхождением, ради которого всё
         // затевалось — зелёная карточка при «Проблем: 2» рядом. Поля под
         // снимок в `Ui` больше нет, разойтись им теперь нечем.
-        let (unread, failed) = (ui.unread, gui::problem_count(&ui.facts));
+        // Непрочитанное спрашивается у сущности журнала, и это чтение —
+        // то самое, ради которого переезд затевался: кадр, прочитавший
+        // журнал, с этой минуты от него зависит (`EntityMap::read_inner`
+        // кладёт сущность в `accessed_entities`), и `cx.notify()` из записи
+        // перерисует вкладку сам.
+        let (unread, failed) = (gui::journal_unread(cx), gui::problem_count(&ui.facts));
         let has_progress = ui.progress.is_some();
         // Какая операция идёт — для текста под «Сохранить» (`save_hint`) —
         // спрашивает сама `main_button` ниже: подпись и объяснение
@@ -5040,10 +5051,9 @@ impl Render for Panel {
             .children([KitTab::new().label("Связь"), tools_tab, log_tab])
             .on_click(cx.listener(|_, i: &usize, _, cx| {
                 let Some(t) = gui::Tab::ALL.get(*i).copied() else { return };
-                let ui = cx.global_mut::<Ui>();
-                ui.tab = t;
+                cx.global_mut::<Ui>().tab = t;
                 if t == gui::Tab::Log {
-                    ui.unread = 0;
+                    gui::mark_journal_read(cx);
                 }
                 // Состояние git читают при открытии вкладки, как в `app.js`.
                 if t == gui::Tab::Tools {
@@ -5337,7 +5347,7 @@ impl Render for Panel {
                 .into_any_element()
             }
             gui::Tab::Log => {
-                let lines = cx.global::<Ui>().log.clone();
+                let lines = gui::journal_lines(cx);
                 if lines.len() != self.log_len {
                     self.log_len = lines.len();
                     self.log_scroll.scroll_to_bottom();
@@ -5619,10 +5629,10 @@ impl Render for Panel {
                             .disabled(busy_now),
                         )
                         .item(parts::menu_item("Очистить журнал", |_, cx| {
-                            let ui = cx.global_mut::<Ui>();
-                            ui.log.clear();
-                            ui.unread = 0;
-                            cx.refresh_windows();
+                            // `refresh_windows` снят: чистится ровно журнал, и
+                            // о своей пустоте он говорит сам (`clear` →
+                            // `notify`, и только если было что чистить).
+                            gui::clear_journal(cx);
                         }))
                     })
                 }))
@@ -5685,13 +5695,13 @@ impl Render for Panel {
                             d.child({
                                 let (name, who) = (name.clone(), who.clone());
                                 KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
-                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), &who, crate::enroll::Decision::Deny);
+                                    gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Deny);
                                     cx.refresh_windows();
                                 })
                             })
                             .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
                                 move |_, _, cx| {
-                                    gui::answer_request(cx.global_mut::<Ui>(), name.as_deref(), &who, crate::enroll::Decision::Allow);
+                                    gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Allow);
                                     cx.refresh_windows();
                                 },
                             ))
@@ -5887,7 +5897,6 @@ mod tests {
     use crate::verify;
     use common::check::Check;
     use common::Phase;
-    use gpui_kit::px;
     use std::time::{Duration, Instant, SystemTime};
 
     /// Тело функции окна из собственного исходника — для сторожей УСТРОЙСТВА
@@ -7082,12 +7091,17 @@ mod tests {
     /// упасть на ней было нечему.
     #[test]
     fn the_window_says_not_ready_in_the_shared_words() {
-        let mut ui = ui_for("dial", "tunnel", false);
-        assert!(ui.peer.is_none(), "узла нет — это и есть проверяемая щель");
-        dial_card(&mut ui, "Ромашка", "кодик");
-        let said = &ui.log.last().expect("молча щелчок не кончается").line;
-        assert_eq!(said.text, crate::peer::NOT_READY, "слова окна и слова двери — одни");
-        assert_eq!(said.kind, Kind::Fail, "это отказ, а не сведение");
+        crate::gui::in_app_with(
+            |ui| *ui = ui_for("dial", "tunnel", false),
+            |cx| {
+                assert!(cx.global::<Ui>().peer.is_none(), "узла нет — это и есть проверяемая щель");
+                dial_card(cx, "Ромашка", "кодик");
+                let lines = crate::gui::journal_lines(cx);
+                let said = &lines.last().expect("молча щелчок не кончается").line;
+                assert_eq!(said.text, crate::peer::NOT_READY, "слова окна и слова двери — одни");
+                assert_eq!(said.kind, Kind::Fail, "это отказ, а не сведение");
+            },
+        );
     }
 
     /// Решение владельца 10.11: кнопка не запирается и не прячется из-за незаполненного поля — она ведёт к нему. Слот пустеет только
@@ -8159,37 +8173,45 @@ mod tests {
     #[test]
     fn allowing_a_local_client_empties_the_key_field_and_lists_the_client() {
         const PORT: u16 = 7841;
-        let mut ui = Ui::for_test();
-        ui.cfg = cfg_with(&["Ромашка"]);
-        ui.cfg.current_mut().mode = "local".into();
-        let card = ui.cfg.current().clone();
-        let now = SystemTime::now();
-        crate::gui::reread_agent_key(&mut ui, now);
-        let key = local_access(&ui, &card, Some(PORT), now).expect("дорога работает").key.expect("первый ключ рождается сам");
-        let print = crate::agentkey::fingerprint_of(&key);
-
-        // Заявка — та же, что кладёт слушатель (`http::knock`): с хранилищем,
-        // которое впишет удостоверение по «Разрешить».
-        let keys = crate::agentkey::shared(ui.kit.state()).expect("ключи этого каталога открыты");
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let who = crate::enroll::Who::LocalKey(print.clone());
-        let request = crate::enroll::Request {
-            who: who.clone(),
-            about: crate::enroll::About::LocalAgent {
-                card: card.id(), card_name: card.name.clone(), says_name: "Клиент владельца".into()
+        crate::gui::in_app_with(
+            |ui| {
+                ui.cfg = cfg_with(&["Ромашка"]);
+                ui.cfg.current_mut().mode = "local".into();
             },
-        };
-        ui.waiting.take(crate::gui::Pending::new(request, tx).approving(keys.clone()));
-        crate::gui::answer_request(&mut ui, Some(&card.name), &who, crate::enroll::Decision::Allow);
+            |cx| {
+                let card = cx.global::<Ui>().cfg.current().clone();
+                let now = SystemTime::now();
+                crate::gui::reread_agent_key(cx.global_mut::<Ui>(), now);
+                let ui = cx.global::<Ui>();
+                let key = local_access(ui, &card, Some(PORT), now).expect("дорога работает").key.expect("первый ключ рождается сам");
+                let print = crate::agentkey::fingerprint_of(&key);
 
-        assert_eq!(
-            local_access(&ui, &card, Some(PORT), now).expect("дорога работает").key,
-            None,
-            "строки одобренного клиента в поле не бывает: она уже удостоверение, а не приглашение"
+                // Заявка — та же, что кладёт слушатель (`http::knock`): с хранилищем,
+                // которое впишет удостоверение по «Разрешить».
+                let keys = crate::agentkey::shared(ui.kit.state()).expect("ключи этого каталога открыты");
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                let who = crate::enroll::Who::LocalKey(print.clone());
+                let request = crate::enroll::Request {
+                    who: who.clone(),
+                    about: crate::enroll::About::LocalAgent {
+                        card: card.id(),
+                        card_name: card.name.clone(),
+                        says_name: "Клиент владельца".into(),
+                    },
+                };
+                ui.waiting.take(crate::gui::Pending::new(request, tx).approving(keys.clone()));
+                crate::gui::answer_request(cx, Some(&card.name), &who, crate::enroll::Decision::Allow);
+
+                assert_eq!(
+                    local_access(cx.global::<Ui>(), &card, Some(PORT), now).expect("дорога работает").key,
+                    None,
+                    "строки одобренного клиента в поле не бывает: она уже удостоверение, а не приглашение"
+                );
+                let listed = keys.clients(&card.id()).expect("замок свободен");
+                assert_eq!(listed.len(), 1, "а сам клиент стоит в списке разрешённых: {listed:?}");
+                assert_eq!(listed[0].print, print, "и это тот клиент, которому ответили");
+            },
         );
-        let listed = keys.clients(&card.id()).expect("замок свободен");
-        assert_eq!(listed.len(), 1, "а сам клиент стоит в списке разрешённых: {listed:?}");
-        assert_eq!(listed[0].print, print, "и это тот клиент, которому ответили");
     }
 
     /// **«Выдать новый ключ» гасит прежнее невостребованное приглашение**
@@ -8208,51 +8230,57 @@ mod tests {
     #[test]
     fn the_new_key_button_replaces_the_key_and_keeps_it_out_of_the_log() {
         const PORT: u16 = 7841;
-        let mut ui = Ui::for_test();
-        ui.cfg = cfg_with(&["Ромашка"]);
-        ui.cfg.current_mut().mode = "local".into();
-        let card = ui.cfg.current().clone();
-        let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT), SystemTime::now()).expect("дорога работает").key;
-        // Первый ключ рождается на той же дороге, которой окно держит снимок, — не на отрисовке (находка 2 ревью задачи 4).
-        crate::gui::reread_agent_key(&mut ui, SystemTime::now());
-        let first = key_now(&ui).expect("первый ключ рождается сам");
+        crate::gui::in_app_with(
+            |ui| {
+                ui.cfg = cfg_with(&["Ромашка"]);
+                ui.cfg.current_mut().mode = "local".into();
+            },
+            |cx| {
+                let card = cx.global::<Ui>().cfg.current().clone();
+                let key_now = |ui: &Ui| local_access(ui, &card, Some(PORT), SystemTime::now()).expect("дорога работает").key;
+                // Первый ключ рождается на той же дороге, которой окно держит снимок, — не на отрисовке (находка 2 ревью задачи 4).
+                crate::gui::reread_agent_key(cx.global_mut::<Ui>(), SystemTime::now());
+                let first = key_now(cx.global::<Ui>()).expect("первый ключ рождается сам");
 
-        // Перевыпуск кладёт новую строку в снимок САМ: человек нажал кнопку и смотрит в поле, а не ждёт такта.
-        new_agent_key(&mut ui, "Ромашка");
+                // Перевыпуск кладёт новую строку в снимок САМ: человек нажал кнопку и смотрит в поле, а не ждёт такта.
+                new_agent_key(cx, "Ромашка");
 
-        let second = key_now(&ui).expect("перевыпуск отдаёт строку сразу");
-        assert_ne!(first, second, "перевыпуск обязан дать ДРУГУЮ строку — иначе он ничего не отозвал");
-        let keys = crate::agentkey::shared(ui.kit.state()).expect("ключи этого каталога открыты");
-        let now = std::time::SystemTime::now();
-        assert_eq!(
-            keys.knocking(&first, now).expect("замок свободен"),
-            crate::agentkey::Knock::Unknown,
-            "прежний ключ умирает в тот же миг"
+                let second = key_now(cx.global::<Ui>()).expect("перевыпуск отдаёт строку сразу");
+                assert_ne!(first, second, "перевыпуск обязан дать ДРУГУЮ строку — иначе он ничего не отозвал");
+                let keys = crate::agentkey::shared(cx.global::<Ui>().kit.state()).expect("ключи этого каталога открыты");
+                let now = std::time::SystemTime::now();
+                assert_eq!(
+                    keys.knocking(&first, now).expect("замок свободен"),
+                    crate::agentkey::Knock::Unknown,
+                    "прежний ключ умирает в тот же миг"
+                );
+                assert_eq!(
+                    keys.knocking(&second, now).expect("замок свободен"),
+                    crate::agentkey::Knock::Invited(card.id()),
+                    "а новый узнаётся приглашением этой карточки"
+                );
+
+                // Журнал говорит, что ключ новый и где он, и НЕ говорит самого ключа: журнал видно через плечо и он уезжает в отчёты
+                // поддержки (спека, часть 5).
+                let lines = crate::gui::journal_lines(cx);
+                let said = &lines.last().expect("молча кнопка не кончается").line;
+                assert_eq!(said.kind, Kind::Ok);
+                assert!(!said.text.contains(&second), "строки ключа в журнале быть не может: {}", said.text);
+                assert!(said.text.contains("Ромашка"), "строка называет карточку, у которой ключ сменился: {}", said.text);
+                // **И не обещает отключения** (закон окна, группа «Код»; находка 2 повторного ревью задачи 1): кнопка гасит строку из
+                // поля, а разрешённые клиенты работают дальше — их рвёт только «Отозвать разрешение».
+                assert!(!said.text.contains("отключ"), "перевыпуск никого не отключает, и журналу этого обещать нельзя: {}", said.text);
+                assert!(said.text.contains("работают дальше"), "строка обязана сказать и то, чего нажатие НЕ делает: {}", said.text);
+
+                // **А это — устройством, и без него тест выше ничего не ловит** (живой замер владельца 10.12). Поведение здесь зелено и
+                // когда удача кладётся в снимок, и когда её идут перечитывать с диска: в прогоне замок свободен, перечитывание удаётся.
+                // На живой машине оно падало — замки там правда спорят, — и тогда журнал говорил «выдан новый ключ», а поле оставалось
+                // пустым, причём НАВСЕГДА: такт не трогает карточку, ответ про которую у него формально есть.
+                let body = fn_body("fn new_agent_key");
+                assert!(body.contains("ui.agent_key = Some((id, Some(shown)))"), "удача обязана класть строку в снимок сама: {body}");
+                assert!(body.contains("None => gui::reread_agent_key(ui,"), "а перечитывание остаётся только для отказа: {body}");
+            },
         );
-        assert_eq!(
-            keys.knocking(&second, now).expect("замок свободен"),
-            crate::agentkey::Knock::Invited(card.id()),
-            "а новый узнаётся приглашением этой карточки"
-        );
-
-        // Журнал говорит, что ключ новый и где он, и НЕ говорит самого ключа: журнал видно через плечо и он уезжает в отчёты
-        // поддержки (спека, часть 5).
-        let said = &ui.log.last().expect("молча кнопка не кончается").line;
-        assert_eq!(said.kind, Kind::Ok);
-        assert!(!said.text.contains(&second), "строки ключа в журнале быть не может: {}", said.text);
-        assert!(said.text.contains("Ромашка"), "строка называет карточку, у которой ключ сменился: {}", said.text);
-        // **И не обещает отключения** (закон окна, группа «Код»; находка 2 повторного ревью задачи 1): кнопка гасит строку из
-        // поля, а разрешённые клиенты работают дальше — их рвёт только «Отозвать разрешение».
-        assert!(!said.text.contains("отключ"), "перевыпуск никого не отключает, и журналу этого обещать нельзя: {}", said.text);
-        assert!(said.text.contains("работают дальше"), "строка обязана сказать и то, чего нажатие НЕ делает: {}", said.text);
-
-        // **А это — устройством, и без него тест выше ничего не ловит** (живой замер владельца 10.12). Поведение здесь зелено и
-        // когда удача кладётся в снимок, и когда её идут перечитывать с диска: в прогоне замок свободен, перечитывание удаётся.
-        // На живой машине оно падало — замки там правда спорят, — и тогда журнал говорил «выдан новый ключ», а поле оставалось
-        // пустым, причём НАВСЕГДА: такт не трогает карточку, ответ про которую у него формально есть.
-        let body = fn_body("fn new_agent_key");
-        assert!(body.contains("ui.agent_key = Some((id, Some(shown)))"), "удача обязана класть строку в снимок сама: {body}");
-        assert!(body.contains("None => gui::reread_agent_key(ui,"), "а перечитывание остаётся только для отказа: {body}");
     }
 
     /// **Значок копирования не рапортует об удаче, которой не было** (находка
@@ -8483,7 +8511,7 @@ mod tests {
         // Дверь к выдаче одна, и страж у неё эту карточку ПРОПУСКАЕТ. Дальше
         // выдача упирается в ключ узла, которого у тестового комплекта нет, —
         // это уже не отказ стража, а отсутствие машины.
-        let past = issue_code(&mut ui, &name, true);
+        let past = crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true));
         for note in [DIALLING_NO_CODE_NOTE, LOCAL_NO_CODE_NOTE, ROLE_UNKNOWN_NOTE] {
             assert_ne!(past.as_ref().err().map(String::as_str), Some(note), "страж эту карточку не держит: {past:?}");
         }
@@ -8535,7 +8563,7 @@ mod tests {
             ui.cfg.current_mut().base_here = base_here;
             let name = ui.cfg.current().name.clone();
             assert_eq!(
-                issue_code(&mut ui, &name, true),
+                crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true)),
                 Err(note.to_string()),
                 "«{role}»/«{mode}»: код выдан карточке, которой окно его не предлагает"
             );
@@ -8548,7 +8576,7 @@ mod tests {
         let mut ui = ui_for("accept", "tunnel", false);
         ui.cfg.current_mut().base_here = true;
         let name = ui.cfg.current().name.clone();
-        let past = issue_code(&mut ui, &name, true);
+        let past = crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true));
         for note in [DIALLING_NO_CODE_NOTE, LOCAL_NO_CODE_NOTE, ROLE_UNKNOWN_NOTE] {
             assert_ne!(past.as_ref().err().map(String::as_str), Some(note), "принимающую карточку с базой здесь страж пропускает");
         }
@@ -8685,10 +8713,13 @@ mod tests {
         assert_eq!((crate::gui::ALLOW, crate::gui::DENY), ("Разрешить", "Отклонить"), "два ответа, и слова у них те же");
 
         // И ответ уходит ТОЙ ЖЕ дорогой, что ответ партнёру — второй не заводим.
-        let mut ui = Ui::for_test();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        ui.waiting.take(crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
-        crate::gui::answer_request(&mut ui, None, &crate::enroll::Who::Peer(key), Decision::Allow);
+        crate::gui::in_app(|cx| {
+            cx.global_mut::<Ui>()
+                .waiting
+                .take(crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx));
+            crate::gui::answer_request(cx, None, &crate::enroll::Who::Peer(key), Decision::Allow);
+        });
         assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение человека обязано доехать до разговора гостя");
     }
 
@@ -8704,18 +8735,21 @@ mod tests {
     fn the_window_says_in_whose_words_the_answer_did_not_apply() {
         use crate::enroll::{About, Decision, Request};
         let key = a_key(4);
-        let mut ui = Ui::for_test();
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        // Заявка в списке есть, но срок её вышел: беда настоящая и своя.
-        ui.waiting.take(
-            crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx).aged(crate::enroll::DECISION),
-        );
-        crate::gui::answer_request(&mut ui, None, &crate::enroll::Who::Peer(key), Decision::Allow);
+        crate::gui::in_app(|cx| {
+            // Заявка в списке есть, но срок её вышел: беда настоящая и своя.
+            cx.global_mut::<Ui>().waiting.take(
+                crate::gui::Pending::new(Request { who: crate::enroll::Who::Peer(key), about: About::Guest }, tx)
+                    .aged(crate::enroll::DECISION),
+            );
+            crate::gui::answer_request(cx, None, &crate::enroll::Who::Peer(key), Decision::Allow);
 
-        let said = &ui.log.last().expect("человек нажал кнопку и обязан прочесть ответ").line;
-        assert_eq!(said.kind, Kind::Warn, "не сделано — значит беда: «{}»", said.text);
-        assert!(said.text.contains("Срок ответа"), "слова те, какими беду назвали: «{}»", said.text);
-        assert!(!said.text.contains("больше нет"), "и общей фразы на их месте нет: «{}»", said.text);
+            let lines = crate::gui::journal_lines(cx);
+            let said = &lines.last().expect("человек нажал кнопку и обязан прочесть ответ").line;
+            assert_eq!(said.kind, Kind::Warn, "не сделано — значит беда: «{}»", said.text);
+            assert!(said.text.contains("Срок ответа"), "слова те, какими беду назвали: «{}»", said.text);
+            assert!(!said.text.contains("больше нет"), "и общей фразы на их месте нет: «{}»", said.text);
+        });
     }
 
     /// **Круг правок 2 задачи 5: ждущего агента видно БЕЗ раскрытия карточки, и ответить есть чем в подвале.**
@@ -9104,7 +9138,7 @@ mod tests {
     /// обещала снятие мёртвой заявки, кода за обещанием не было.
     #[test]
     fn a_request_nobody_can_answer_stops_waiting_on_screen() {
-        let mut ui = ui_for("accept", "tunnel", false);
+        let ui = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         ui.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
@@ -9118,9 +9152,15 @@ mod tests {
 
         // Тик роняет её со словами: исчезнувшую первую строку человек иначе
         // не объяснит.
-        crate::gui::prune_enrollment(&mut ui, std::time::SystemTime::now());
-        assert!(ui.waiting.lock().is_empty());
-        assert!(ui.log.last().unwrap().line.text.contains("отменилась"), "{:?}", ui.log.last());
+        crate::gui::in_app_with(
+            |fresh| *fresh = ui,
+            |cx| {
+                crate::gui::prune_enrollment(cx, std::time::SystemTime::now());
+                assert!(cx.global::<Ui>().waiting.lock().is_empty());
+                let lines = crate::gui::journal_lines(cx);
+                assert!(lines.last().unwrap().line.text.contains("отменилась"), "{:?}", lines.last());
+            },
+        );
     }
 
     /// Задача 3 плана «Починка ветки `channel`», пункт 5: «Разрешить» брало
@@ -9164,7 +9204,7 @@ mod tests {
     /// сказать не умеет, и `enroll_facts` считал код выданным навсегда.
     #[test]
     fn a_code_that_died_stops_being_shown_and_stops_meaning_waiting() {
-        let mut ui = ui_for("accept", "tunnel", false);
+        let ui = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         let ticket = crate::ticket::Ticket::issue(a_key(5), None, Vec::new()).unwrap();
         let until = ticket.until;
@@ -9176,14 +9216,22 @@ mod tests {
         // Сутки прошли.
         let late = until + std::time::Duration::from_secs(1);
         assert!(live_code(&ui, &card, late).is_none(), "мёртвую строку ни показать, ни скопировать");
-        crate::gui::prune_enrollment(&mut ui, late);
-        assert!(ui.codes.lock().is_empty());
-        assert!(!enroll_facts(&ui, &card).code_issued, "«ждёт разрешения» за истёкший код — та же беда прошлой ветки");
-        assert!(ui.log.last().unwrap().line.text.contains("истёк"), "{:?}", ui.log.last());
+        crate::gui::in_app_with(
+            |fresh| *fresh = ui,
+            |cx| {
+                crate::gui::prune_enrollment(cx, late);
+                let ui = cx.global::<Ui>();
+                assert!(ui.codes.lock().is_empty());
+                assert!(!enroll_facts(ui, &card).code_issued, "«ждёт разрешения» за истёкший код — та же беда прошлой ветки");
+                let lines = crate::gui::journal_lines(cx);
+                assert!(lines.last().unwrap().line.text.contains("истёк"), "{:?}", lines.last());
 
-        // И карточка больше не велит передавать то, чего нет.
-        let b = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &Agents::default()).expect("блок есть");
-        assert!(b.code.is_none());
-        assert_eq!(b.code_note, None, "«кода пока нет» человек видит по пустому полю и по кнопке, которая так и называется");
+                // И карточка больше не велит передавать то, чего нет.
+                let ui = cx.global::<Ui>();
+                let b = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &Agents::default()).expect("блок есть");
+                assert!(b.code.is_none());
+                assert_eq!(b.code_note, None, "«кода пока нет» человек видит по пустому полю и по кнопке, которая так и называется");
+            },
+        );
     }
 }

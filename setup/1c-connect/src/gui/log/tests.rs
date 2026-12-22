@@ -3,7 +3,7 @@ use super::*;
 // `#[gpui::test]`), и глоб перекрывает встроенный. Явный импорт возвращает
 // обычный `#[test]`: одиночный импорт сильнее глоба.
 use crate::cfg::cfg_with;
-use crate::journal::{self, day_stamp, Stamp, LOG_CAP, LOG_FILE};
+use crate::journal::{self, day_stamp, Stamp, LOG_FILE};
 use common::{Event, Phase, Progress};
 use core::prelude::v1::test;
 use std::time::{Duration, Instant};
@@ -40,17 +40,19 @@ fn the_window_explains_an_expired_licence_and_stays_quiet_while_it_runs() {
 
 #[test]
 fn journal_write_writes_the_file_and_not_the_window() {
-    let mut ui = Ui::for_test();
-    journal::write(&ui.kit, Kind::Say, "рабочая область и угол флайаута: 2560x1397+0+0 → 2168,965");
-    let text = std::fs::read_to_string(ui.kit.state_path(LOG_FILE)).unwrap();
-    assert!(text.contains("рабочая область и угол флайаута"), "{text:?}");
-    // Главное: служебная строка не попала ни в список окна, ни в счётчик
-    // непрочитанных — человеку её читать незачем.
-    assert!(ui.log.is_empty(), "{:?}", ui.log);
-    assert_eq!(ui.unread, 0);
-    // `note_line` рядом — по-прежнему и в файл, и в окно.
-    note_line(&mut ui, Line { kind: Kind::Ok, text: "готово".into() });
-    assert_eq!(ui.log.len(), 1);
+    in_app(|cx| {
+        let kit = cx.global::<Ui>().kit.clone();
+        journal::write(&kit, Kind::Say, "рабочая область и угол флайаута: 2560x1397+0+0 → 2168,965");
+        let text = std::fs::read_to_string(kit.state_path(LOG_FILE)).unwrap();
+        assert!(text.contains("рабочая область и угол флайаута"), "{text:?}");
+        // Главное: служебная строка не попала ни в список окна, ни в счётчик
+        // непрочитанных — человеку её читать незачем.
+        assert!(journal_lines(cx).is_empty(), "{:?}", journal_lines(cx));
+        assert_eq!(journal_unread(cx), 0);
+        // `note_line` рядом — по-прежнему и в файл, и в окно.
+        note_line(cx, Line { kind: Kind::Ok, text: "готово".into() });
+        assert_eq!(journal_lines(cx).len(), 1);
+    });
 }
 
 /// Задача 6 плана «После живого прогона»: замок запуска повторяет то, что
@@ -61,12 +63,13 @@ fn journal_write_writes_the_file_and_not_the_window() {
 /// ещё до того, как человек хоть что-то сделал).
 #[test]
 fn a_fresh_kit_has_nothing_unread_before_the_person_does_anything() {
-    let mut ui = Ui::for_test();
-    let why = ui.gate.clone().expect("в каталоге теста замок обязан быть заперт");
-    note_line_seen(&mut ui, gate_line(&why, false));
-    assert_eq!(ui.unread, 0, "{:?}", ui.log);
-    // Строка всё равно лежит в журнале — почитать её можно, просто не как находку.
-    assert_eq!(ui.log.len(), 1);
+    in_app(|cx| {
+        let why = cx.global::<Ui>().gate.clone().expect("в каталоге теста замок обязан быть заперт");
+        note_line_seen(cx, gate_line(&why, false));
+        assert_eq!(journal_unread(cx), 0, "{:?}", journal_lines(cx));
+        // Строка всё равно лежит в журнале — почитать её можно, просто не как находку.
+        assert_eq!(journal_lines(cx).len(), 1);
+    });
 }
 
 /// Important 5 ревью всей ветки: бейдж и лента считали по-разному. Счётчик
@@ -79,20 +82,22 @@ fn a_fresh_kit_has_nothing_unread_before_the_person_does_anything() {
 /// насчитают больше, чем лента покажет записей.
 #[test]
 fn the_unread_badge_counts_feed_entries_not_lines() {
-    let mut ui = Ui::for_test();
-    let click = || Line { kind: Kind::Warn, text: "включить нельзя: платформы 1С нет".into() };
-    for _ in 0..5 {
-        note_line(&mut ui, click());
-    }
-    // Чужая строка разрывает склейку — дальше считается заново.
-    note_line(&mut ui, Line { kind: Kind::Ok, text: "сохранено".into() });
-    for _ in 0..3 {
-        note_line(&mut ui, click());
-    }
-    assert_eq!(ui.log.len(), 9, "строк в журнале столько, сколько положили");
-    let shown = entries(&ui.log, day_stamp()).iter().filter(|e| matches!(e, LogEntry::Row(..))).count();
-    assert_eq!(shown, 3, "лента показывает три записи: ×5, «сохранено», ×3");
-    assert_eq!(ui.unread, shown, "бейдж обещает ровно столько, сколько человек увидит записей");
+    in_app(|cx| {
+        let click = || Line { kind: Kind::Warn, text: "включить нельзя: платформы 1С нет".into() };
+        for _ in 0..5 {
+            note_line(cx, click());
+        }
+        // Чужая строка разрывает склейку — дальше считается заново.
+        note_line(cx, Line { kind: Kind::Ok, text: "сохранено".into() });
+        for _ in 0..3 {
+            note_line(cx, click());
+        }
+        let lines = journal_lines(cx);
+        assert_eq!(lines.len(), 9, "строк в журнале столько, сколько положили");
+        let shown = entries(&lines, day_stamp()).iter().filter(|e| matches!(e, LogEntry::Row(..))).count();
+        assert_eq!(shown, 3, "лента показывает три записи: ×5, «сохранено», ×3");
+        assert_eq!(journal_unread(cx), shown, "бейдж обещает ровно столько, сколько человек увидит записей");
+    });
 }
 
 /// Minor 2 ревью всей ветки: ветвь заголовка операции `count` игнорировала —
@@ -117,10 +122,11 @@ fn two_identical_heads_in_a_row_show_their_count() {
 
 #[test]
 fn note_line_appends_marks_and_head_lines_to_the_log_file() {
-    let mut ui = Ui::for_test();
-    note_line(&mut ui, Line { kind: Kind::Head, text: "— устанавливаю — · 12:34".into() });
-    note_line(&mut ui, Line { kind: Kind::Ok, text: "готово".into() });
-    let text = std::fs::read_to_string(ui.kit.state_path(LOG_FILE)).unwrap();
+    let text = in_app(|cx| {
+        note_line(cx, Line { kind: Kind::Head, text: "— устанавливаю — · 12:34".into() });
+        note_line(cx, Line { kind: Kind::Ok, text: "готово".into() });
+        std::fs::read_to_string(cx.global::<Ui>().kit.state_path(LOG_FILE)).unwrap()
+    });
     // Отметка времени снимается: её метит сама запись (`journal::write`,
     // правка 8.12), и сторожит её свой тест (`journal::tests`) — а здесь речь
     // про значки и пустую строку перед заголовком. Снимается длиной, а не
@@ -163,9 +169,10 @@ fn shown_text_starts_with_a_capital_unless_the_first_word_is_a_technical_name() 
 /// текст.
 #[test]
 fn a_line_arriving_in_the_log_comes_out_with_a_capital() {
-    let mut ui = Ui::for_test();
-    note_line(&mut ui, Line { kind: Kind::Warn, text: "признак разрешения не записан".into() });
-    assert_eq!(ui.log[0].text, "Признак разрешения не записан");
+    in_app(|cx| {
+        note_line(cx, Line { kind: Kind::Warn, text: "признак разрешения не записан".into() });
+        assert_eq!(journal_lines(cx)[0].text, "Признак разрешения не записан");
+    });
 }
 
 #[test]
@@ -175,20 +182,12 @@ fn command_and_output_never_reach_the_window() {
     assert_eq!(line_of(&Event::Warn("w".into())), Some(Line { kind: Kind::Warn, text: "w".into() }));
 }
 
-#[test]
-fn the_log_keeps_the_last_two_thousand_lines_and_counts_unread() {
-    let mut ui = Ui::for_test();
-    for i in 0..LOG_CAP + 5 {
-        note_line(&mut ui, Line { kind: Kind::Say, text: i.to_string() });
-    }
-    assert_eq!(ui.log.len(), LOG_CAP);
-    assert_eq!(ui.log[0].text, "5");
-    assert_eq!(ui.unread, LOG_CAP + 5);
-    ui.tab = Tab::Log;
-    ui.unread = 0; // окна нет — строки всё равно непрочитанные
-    note_line(&mut ui, Line { kind: Kind::Say, text: "x".into() });
-    assert_eq!(ui.unread, 1);
-}
+// Потолок `LOG_CAP` и счёт непрочитанного уехали отсюда в пробы самой
+// сущности (`state::journal::tests`, `the_ceiling_drops_the_oldest_lines` и
+// соседи): это арифметика ЖУРНАЛА, и она не просит ни окна, ни `Ui`, ни
+// живого приложения GPUI — ровно то разделение, ради которого журнал и стал
+// сущностью. Держать здесь вторую меру того же правила значило бы завести
+// ту самую пару мер, которой этот дом болеет.
 
 #[test]
 fn progress_text_shows_title_and_elapsed() {
@@ -270,40 +269,49 @@ fn a_line_during_an_operation_reaches_the_journal_and_moves_seen() {
     // into `r.note` only — `note_line` (the sole caller of
     // `journal::write`) was never reached, so the journal (window and
     // `1c-connect.log`) stayed empty for the whole operation.
-    let mut ui = Ui::for_test();
     let now = Instant::now() + Duration::from_secs(3600);
-    ui.progress = Some(Running {
-        which: Which::Export,
-        started: now,
-        phase: Phase::Decompile,
-        seen: now - Duration::from_secs(10),
-        stale_noted: false,
-    });
     let line = Line { kind: Kind::Say, text: "выгружаю конфигурацию из 1С (cf_decompile → src)".into() };
-    on_line(&mut ui, line, now);
-    // Та же строка, и с заглавной: дорога в журнал одна — `note_line`.
-    assert_eq!(
-        ui.log.last().map(|s| &s.line),
-        Some(&Line { kind: Kind::Say, text: "Выгружаю конфигурацию из 1С (cf_decompile → src)".into() })
+    in_app_with(
+        |fresh| {
+            fresh.progress = Some(Running {
+                which: Which::Export,
+                started: now,
+                phase: Phase::Decompile,
+                seen: now - Duration::from_secs(10),
+                stale_noted: false,
+            })
+        },
+        |cx| {
+            on_line(cx, line, now);
+            // Та же строка, и с заглавной: дорога в журнал одна — `note_line`.
+            assert_eq!(
+                journal_lines(cx).last().map(|s| s.line.clone()),
+                Some(Line { kind: Kind::Say, text: "Выгружаю конфигурацию из 1С (cf_decompile → src)".into() })
+            );
+            let ui = cx.global::<Ui>();
+            let r = ui.progress.as_ref().unwrap();
+            assert_eq!(r.seen, now);
+            assert!(ui.dirty);
+        },
     );
-    let r = ui.progress.as_ref().unwrap();
-    assert_eq!(r.seen, now);
-    assert!(ui.dirty);
 }
 
 #[test]
 fn a_cancelled_done_is_a_warning_not_a_failure() {
-    let mut ui = Ui::for_test();
     let now = Instant::now();
-    ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-    let line = on_done(&mut ui, Some("прервано".into()), true);
-    note_line(&mut ui, line.clone());
-    // Главное здесь — `Warn`, а не `Fail`. Заглавную ставит `note_line`, для
-    // журнала; у самой `line` она не поднимается — и это единственная
-    // дорога строки к человеку: `ui.status`, второго её хранилища, больше
-    // нет вовсе (Important 3 ревью всей ветки).
-    assert_eq!(ui.log.last().map(|s| &s.line), Some(&Line { kind: Kind::Warn, text: "Прервано".into() }));
-    assert_eq!(line, Line { kind: Kind::Warn, text: "прервано".into() });
+    in_app_with(
+        |ui| ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false }),
+        |cx| {
+            let line = on_done(cx.global_mut::<Ui>(), Some("прервано".into()), true);
+            note_line(cx, line.clone());
+            // Главное здесь — `Warn`, а не `Fail`. Заглавную ставит `note_line`, для
+            // журнала; у самой `line` она не поднимается — и это единственная
+            // дорога строки к человеку: `ui.status`, второго её хранилища, больше
+            // нет вовсе (Important 3 ревью всей ветки).
+            assert_eq!(journal_lines(cx).last().map(|s| s.line.clone()), Some(Line { kind: Kind::Warn, text: "Прервано".into() }));
+            assert_eq!(line, Line { kind: Kind::Warn, text: "прервано".into() });
+        },
+    );
 }
 
 #[test]

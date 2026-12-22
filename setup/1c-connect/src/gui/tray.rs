@@ -723,8 +723,8 @@ enum ModeWrite {
 /// строку вырезать: находка владельца тихо вернулась бы. Новый тест ниже
 /// (`applying_local_mode_writes_base_here_in_cfg_and_on_disk`) гоняет
 /// `write_mode` целиком, то есть ровно ту строку.
-fn write_mode(ui: &mut Ui, mode: &str) -> ModeWrite {
-    let host = host_for_mode_change(ui.cfg.current(), mode);
+fn write_mode(cx: &mut App, mode: &str) -> ModeWrite {
+    let host = host_for_mode_change(cx.global::<Ui>().cfg.current(), mode);
     // Критическая находка круга починки 1 задачи 16, другой конец: открытая
     // карточка держит СВОЙ снимок режима (`Panel::original`), и после
     // записи ниже его надо перевязать — тем же `sync_card_topology`, что
@@ -733,9 +733,11 @@ fn write_mode(ui: &mut Ui, mode: &str) -> ModeWrite {
     // попытки записи и независимо от её исхода (см. `ModeWrite::Failed`):
     // тем же приёмом, каким до этой задачи жил один `mode` (докстрока
     // `apply_mode` ниже).
+    let ui = cx.global_mut::<Ui>();
     ui.cfg.current_mut().mode = host.mode.clone();
     ui.cfg.current_mut().base_here = host.base_here;
-    match save_host(ui, host) {
+    let saved = save_host(cx, host);
+    match saved {
         Ok(()) => ModeWrite::Saved,
         Err(why) => {
             // Та же развязка, что у публикации, и по той же причине: выбор
@@ -748,6 +750,7 @@ fn write_mode(ui: &mut Ui, mode: &str) -> ModeWrite {
             // выше, и половинчатая запись здесь оставила бы файл в том же
             // противоречии, которое нашёл владелец, просто на отказе вместо
             // удачи.
+            let ui = cx.global_mut::<Ui>();
             let tray_result = if mode == "local" {
                 save_tray_keys(ui, &[("mode", mode), ("base_here", "true")])
             } else {
@@ -789,7 +792,7 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
     // текущего соединения не меняется, но брать его стоит из одного места,
     // а не по разным путям match.
     let name = cx.global::<Ui>().cfg.current().name.clone();
-    match write_mode(cx.global_mut::<Ui>(), mode) {
+    match write_mode(cx, mode) {
         ModeWrite::Saved => {
             // Тревный значок, готовность/замок, гашение и подъём сеанса —
             // общий хвост с переключением текущего соединения (Critical
@@ -801,11 +804,11 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
                     label = text;
                 }
             }
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Ok, text: format!("режим работы: {}", label.to_lowercase()) });
+            note_line(cx, Line { kind: Kind::Ok, text: format!("режим работы: {}", label.to_lowercase()) });
         }
         ModeWrite::Unsaved(why) => {
             let label = MODE_WORDS.iter().find(|(m, _)| *m == mode).map(|(_, t)| *t).unwrap_or(mode);
-            note_line(cx.global_mut::<Ui>(), unsaved_switch_line("режим работы", label, why));
+            note_line(cx, unsaved_switch_line("режим работы", label, why));
             if let Some(tray) = &cx.global::<Ui>().tray {
                 tray.set_agents();
             }
@@ -813,7 +816,7 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
             window::show_window(cx);
         }
         ModeWrite::Failed(e) => {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            note_line(cx, Line { kind: Kind::Fail, text: e });
             // Minor 4 круга починки 2: раньше здесь стоял `return` — падаем
             // дальше, в общий хвост, как и два соседних исхода (докстрока
             // выше).
@@ -844,7 +847,7 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
 /// выключенное обслуживание обязано остаться выключенным, и перецикл не
 /// обходит переключатель.
 fn recycle_session(cx: &mut App) {
-    run_readiness(cx.global_mut::<Ui>());
+    run_readiness(cx);
     if let Some(tray) = &cx.global::<Ui>().tray {
         // Раздел «Локальные агенты» обновляется тут же (задача «Управление переехало в трей»).
         tray.set_agents();
@@ -857,7 +860,7 @@ fn recycle_session(cx: &mut App) {
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
     if should_raise_session(was_enabled, &ui.cfg.current().mode, ui.gate.as_deref()) {
         if let Err(e) = start_session(cx.global_mut::<Ui>()) {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            note_line(cx, Line { kind: Kind::Fail, text: e });
         }
     }
 }
@@ -1058,16 +1061,16 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     // до решения, второй раз его в записи не читают.
     let name = match apply_switch_current_decision(cx.global::<Ui>(), name) {
         ApplySwitchCurrent::Blocked(why) => {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: why });
+            note_line(cx, Line { kind: Kind::Fail, text: why });
             cx.refresh_windows();
             return;
         }
         ApplySwitchCurrent::Proceed(name) => name,
     };
-    let written = match write_switch_current(cx.global_mut::<Ui>(), &name) {
+    let written = match write_switch_current(cx, &name) {
         Ok(w) => w,
         Err(e) => {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+            note_line(cx, Line { kind: Kind::Fail, text: e });
             cx.refresh_windows();
             return;
         }
@@ -1077,7 +1080,7 @@ fn apply_switch_current(cx: &mut App, name: &str) {
             Ok(true) => cx.global_mut::<Ui>().raised_publication = false,
             Ok(false) => {} // признак и ctx разошлись бы — не трогаем его, разберётся следующая попытка
             Err(e) => {
-                note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: format!("HTTP-сервис прежней базы не остановлен: {e:#}") });
+                note_line(cx, Line { kind: Kind::Warn, text: format!("HTTP-сервис прежней базы не остановлен: {e:#}") });
             }
         }
     }
@@ -1115,12 +1118,14 @@ struct SwitchCurrentWrite {
 /// несёт `Cfg` целиком, и `stop_own_publication` читает `ctx.cfg.current()`
 /// — так что снимок обязан указывать на старую карточку по имени, которое
 /// мы сейчас покидаем, а не только нести её поля отдельно.
-fn write_switch_current(ui: &mut Ui, name: &str) -> Result<SwitchCurrentWrite, String> {
+fn write_switch_current(cx: &mut App, name: &str) -> Result<SwitchCurrentWrite, String> {
+    let ui = cx.global::<Ui>();
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
     let old_cfg = ui.cfg.clone();
     let old_host = old_cfg.current().clone();
     let raised_publication = ui.raised_publication;
-    switch_current(ui, name)?;
+    switch_current(cx, name)?;
+    let ui = cx.global::<Ui>();
     let base_changed = descriptor_changed(ui.cfg.current(), &old_host);
     let what = publication_after_switch(base_changed, was_enabled, raised_publication);
     let old_ctx = super::quiet_ctx_with(ui, old_cfg);
@@ -1315,7 +1320,7 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
     if publication == "webserver" {
         let ctx = super::ctx_for(cx.global::<Ui>());
         if let Err(e) = crate::ops_host::leave_own_publication(&ctx) {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: format!("{e:#}") });
+            note_line(cx, Line { kind: Kind::Fail, text: format!("{e:#}") });
             return;
         }
         let ui = cx.global_mut::<Ui>();
@@ -1332,19 +1337,16 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
     }
     cx.global_mut::<Ui>().cfg.current_mut().publication = publication.into();
     let host = cx.global::<Ui>().cfg.current().clone();
-    match save_host(cx.global_mut::<Ui>(), host) {
+    match save_host(cx, host) {
         Ok(()) => {
             stop_session(cx);
             let ui = cx.global::<Ui>();
             if raise_session_after_mode_change(&ui.cfg.current().mode, ui.gate.as_deref()) {
                 if let Err(e) = start_session(cx.global_mut::<Ui>()) {
-                    note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+                    note_line(cx, Line { kind: Kind::Fail, text: e });
                 }
             }
-            note_line(
-                cx.global_mut::<Ui>(),
-                Line { kind: Kind::Ok, text: format!("публикация: {}", link::publication_label(publication).to_lowercase()) },
-            );
+            note_line(cx, Line { kind: Kind::Ok, text: format!("публикация: {}", link::publication_label(publication).to_lowercase()) });
         }
         Err(why) => {
             // Проверка всего файла не прошла — на свежем комплекте поля ещё
@@ -1360,16 +1362,16 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
             // второй половиной той же пары, а не остаётся только в памяти.
             let keys = unsaved_publication_keys(publication, dropped_address);
             if let Err(e) = save_tray_keys(cx.global_mut::<Ui>(), &keys) {
-                note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
+                note_line(cx, Line { kind: Kind::Fail, text: e });
                 return;
             }
-            note_line(cx.global_mut::<Ui>(), unsaved_switch_line("публикация базы", link::publication_label(publication), why));
+            note_line(cx, unsaved_switch_line("публикация базы", link::publication_label(publication), why));
             // Слова про снятый адрес — отдельной строкой, и только когда он
             // правда снят: человек обязан узнать, что в файле изменилось не
             // одно поле, и почему (адрес писали мы, а не он).
             if dropped_address {
                 note_line(
-                    cx.global_mut::<Ui>(),
+                    cx,
                     Line {
                         kind: Kind::Warn,
                         text: "адрес публикации снят: прежний посчитала сама программа, а не вписали вы — впишите адрес, по которому \
@@ -1471,7 +1473,7 @@ fn apply_access(cx: &mut App, access: &'static str) {
                 }
             }
             note_line(
-                cx.global_mut::<Ui>(),
+                cx,
                 Line {
                     kind: Kind::Ok,
                     text: format!(
@@ -1489,7 +1491,7 @@ fn apply_access(cx: &mut App, access: &'static str) {
             // дошёл бы до сеанса тем же путём, что и любая другая правка
             // toml руками (`adopt_cfg`); не лёг — не дойдёт, и журнал обязан
             // сказать это прямо, не создавая видимость защиты.
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: access_not_applied_line(&e) });
+            note_line(cx, Line { kind: Kind::Fail, text: access_not_applied_line(&e) });
             cx.global_mut::<Ui>().tab = tab_for_unsaved_switch();
             window::show_window(cx);
             // Трей отражает ФАКТИЧЕСКИЙ потолок — то, что реально лежит в
@@ -1575,7 +1577,7 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
         MenuAction::Theme(c) => {
             let kit = cx.global::<Ui>().kit.clone();
             if let Err(e) = c.store(&kit) {
-                note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: format!("{e:#}") });
+                note_line(cx, Line { kind: Kind::Fail, text: format!("{e:#}") });
             }
             theme::apply(c, cx);
             if let Some(tray) = &cx.global::<Ui>().tray {
@@ -1589,7 +1591,7 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
                 if let Some(t) = &cx.global::<Ui>().tray {
                     t.autostart.set_checked(!on);
                 }
-                note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: format!("автозапуск: {e:#}") });
+                note_line(cx, Line { kind: Kind::Fail, text: format!("автозапуск: {e:#}") });
             }
         }
         MenuAction::Autoconnect => {
@@ -1600,7 +1602,7 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
                 if let Some(t) = &cx.global::<Ui>().tray {
                     t.autoconnect.set_checked(!on);
                 }
-                note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: format!("автоподключение: {e:#}") });
+                note_line(cx, Line { kind: Kind::Fail, text: format!("автоподключение: {e:#}") });
             }
         }
         MenuAction::Quit => quit(cx),
@@ -1760,17 +1762,19 @@ mod tests {
     /// в `cfg.rs` этот тест падает.
     #[test]
     fn the_window_refuses_a_folder_with_a_parent_component_and_writes_nothing() {
-        let mut ui = Ui::for_test();
-        let before = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap_or_default();
-        let mut host = ui.cfg.current().clone();
-        host.project = r"C:\work\Buh\..\Buh2".into();
-        let e = save_host(&mut ui, host).unwrap_err();
-        assert!(e.contains(".."), "{e}");
-        assert_eq!(
-            std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap_or_default(),
-            before,
-            "отказ не должен ничего записывать"
-        );
+        crate::gui::in_app(|cx| {
+            let ui = cx.global::<Ui>();
+            let before = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap_or_default();
+            let mut host = ui.cfg.current().clone();
+            host.project = r"C:\work\Buh\..\Buh2".into();
+            let e = save_host(cx, host).unwrap_err();
+            assert!(e.contains(".."), "{e}");
+            assert_eq!(
+                std::fs::read_to_string(cx.global::<Ui>().kit.state_path(crate::cfg::FILE)).unwrap_or_default(),
+                before,
+                "отказ не должен ничего записывать"
+            );
+        });
     }
 
     /// Круг исправления задачи 3 (проверка безопасности на `c22b058`):
@@ -1807,19 +1811,22 @@ mod tests {
 
     #[test]
     fn choosing_a_mode_writes_the_toml_and_restarts_the_session() {
-        // `request_current_mode_change`/`apply_mode` need `cx: &mut App`
-        // (GPUI), which has no headless test harness here — same gap as the
-        // window's own save path. What's testable without it, and what the
-        // name promises: the config write that `stop_session`/`start_session`
-        // key off next (mode lives in the config, not in extra state).
-        let mut ui = Ui::for_test();
-        assert_eq!(ui.cfg.current().mode, "tunnel");
-        ui.cfg.current_mut().mode = "local".into();
-        let host = ui.cfg.current().clone();
-        save_host(&mut ui, host).unwrap();
-        assert_eq!(ui.cfg.current().mode, "local");
-        let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-        assert!(text.contains("mode = \"local\""), "{text}");
+        // Гоняется запись параметров, с которой `stop_session`/`start_session`
+        // потом сверяются (режим живёт в настройках, а не в отдельном
+        // состоянии), — ровно то, что обещает имя. Прежняя оговорка «у GPUI тут
+        // нет оснастки без экрана» снята: живое приложение пробы появилось
+        // вместе с переездом журнала в сущность (`gui::in_app`).
+        crate::gui::in_app(|cx| {
+            let ui = cx.global_mut::<Ui>();
+            assert_eq!(ui.cfg.current().mode, "tunnel");
+            ui.cfg.current_mut().mode = "local".into();
+            let host = ui.cfg.current().clone();
+            save_host(cx, host).unwrap();
+            let ui = cx.global::<Ui>();
+            assert_eq!(ui.cfg.current().mode, "local");
+            let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
+            assert!(text.contains("mode = \"local\""), "{text}");
+        });
     }
 
     #[test]
@@ -2201,19 +2208,22 @@ mod tests {
     /// то, что увидел владелец.
     #[test]
     fn applying_local_mode_writes_base_here_in_cfg_and_on_disk() {
-        let mut ui = Ui::for_test();
-        assert_eq!(ui.cfg.current().mode, "tunnel");
-        ui.cfg.current_mut().base_here = false;
+        crate::gui::in_app(|cx| {
+            let ui = cx.global_mut::<Ui>();
+            assert_eq!(ui.cfg.current().mode, "tunnel");
+            ui.cfg.current_mut().base_here = false;
 
-        let outcome = write_mode(&mut ui, "local");
+            let outcome = write_mode(cx, "local");
 
-        assert!(matches!(outcome, ModeWrite::Saved), "фикстура валидна в локальном режиме — полная запись обязана пройти");
-        assert_eq!(ui.cfg.current().mode, "local");
-        assert!(ui.cfg.current().base_here, "в памяти — обе оси");
-        let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-        assert!(text.contains("mode = \"local\""), "{text}");
-        assert!(text.contains("base_here = true"), "{text}");
-        assert!(!text.contains("base_here = false"), "{text}");
+            assert!(matches!(outcome, ModeWrite::Saved), "фикстура валидна в локальном режиме — полная запись обязана пройти");
+            let ui = cx.global::<Ui>();
+            assert_eq!(ui.cfg.current().mode, "local");
+            assert!(ui.cfg.current().base_here, "в памяти — обе оси");
+            let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
+            assert!(text.contains("mode = \"local\""), "{text}");
+            assert!(text.contains("base_here = true"), "{text}");
+            assert!(!text.contains("base_here = false"), "{text}");
+        });
     }
 
     /// Круг починки 2 задачи 12, Important 1 — та же пара, но на отказе
@@ -2231,24 +2241,27 @@ mod tests {
     /// отказа не зависит, и держит тест ровно его.
     #[test]
     fn applying_local_mode_on_a_failed_save_still_writes_the_pair_through_the_fallback() {
-        let mut ui = Ui::for_test();
-        ui.cfg.current_mut().configuration = "бухгалтерия".into();
-        ui.cfg.current_mut().base_here = false;
+        crate::gui::in_app(|cx| {
+            let ui = cx.global_mut::<Ui>();
+            ui.cfg.current_mut().configuration = "бухгалтерия".into();
+            ui.cfg.current_mut().base_here = false;
 
-        let outcome = write_mode(&mut ui, "local");
+            let outcome = write_mode(cx, "local");
 
-        let why = match outcome {
-            ModeWrite::Unsaved(why) => why,
-            other => panic!("ожидали Unsaved (save_host отказывает на негодном значении) — получили {other:?}"),
-        };
-        // Слова отказа — для ОКНА (их читает журнал): величина названа так, как она подписана на экране, а имя ключа
-        // `configuration` остаётся читателю файла — его снимает `cfg::said_in_window` (задача 6 плана, её докстрока).
-        assert!(why.contains("вид конфигурации базы не распознан"), "отказ называет величину словами человека: {why}");
-        assert!(!why.contains("configuration"), "и не ключом toml: {why}");
-        assert_eq!(ui.cfg.current().mode, "local", "намерение в памяти — даже когда полная запись отказала");
-        assert!(ui.cfg.current().base_here);
-        let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-        assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
+            let why = match outcome {
+                ModeWrite::Unsaved(why) => why,
+                other => panic!("ожидали Unsaved (save_host отказывает на негодном значении) — получили {other:?}"),
+            };
+            // Слова отказа — для ОКНА (их читает журнал): величина названа так, как она подписана на экране, а имя ключа
+            // `configuration` остаётся читателю файла — его снимает `cfg::said_in_window` (задача 6 плана, её докстрока).
+            assert!(why.contains("вид конфигурации базы не распознан"), "отказ называет величину словами человека: {why}");
+            assert!(!why.contains("configuration"), "и не ключом toml: {why}");
+            let ui = cx.global::<Ui>();
+            assert_eq!(ui.cfg.current().mode, "local", "намерение в памяти — даже когда полная запись отказала");
+            assert!(ui.cfg.current().base_here);
+            let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
+            assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
+        });
     }
 
     /// HIGH ревью круга починки 4 задачи 16: после переключения текущего
@@ -2285,25 +2298,29 @@ mod tests {
     /// именно на этой строке.
     #[test]
     fn write_switch_current_builds_the_old_ctx_not_the_new_one() {
-        let mut ui = Ui::for_test();
-        ui.cfg.current_mut().publication = "auto".into();
-        ui.raised_publication = true;
-        ui.cfg.connections.push(Connection {
-            name: "Ромашка".into(),
-            base_path: "C:\\Bases\\Ромашка".into(),
-            project: "C:\\proj\\Ромашка".into(),
-            publication: "webserver".into(),
-            ..ui.cfg.current().clone()
-        });
-        crate::gui::with_params_file(&ui);
+        crate::gui::in_app_with(
+            |ui| {
+                ui.cfg.current_mut().publication = "auto".into();
+                ui.raised_publication = true;
+                ui.cfg.connections.push(Connection {
+                    name: "Ромашка".into(),
+                    base_path: "C:\\Bases\\Ромашка".into(),
+                    project: "C:\\proj\\Ромашка".into(),
+                    publication: "webserver".into(),
+                    ..ui.cfg.current().clone()
+                });
+                crate::gui::with_params_file(ui);
+            },
+            |cx| {
+                let written = write_switch_current(cx, "Ромашка").unwrap();
 
-        let written = write_switch_current(&mut ui, "Ромашка").unwrap();
-
-        assert!(written.what.stop_old, "старая карточка auto держала свой httpd — гасить обязаны");
-        assert_ne!(
-            crate::ops_host::stop_own_publication(&written.old_ctx).ok(),
-            Some(false),
-            "old_ctx обязан нести СТАРУЮ карточку (auto) — Ok(false) означал бы, что он смотрит на новую (webserver)"
+                assert!(written.what.stop_old, "старая карточка auto держала свой httpd — гасить обязаны");
+                assert_ne!(
+                    crate::ops_host::stop_own_publication(&written.old_ctx).ok(),
+                    Some(false),
+                    "old_ctx обязан нести СТАРУЮ карточку (auto) — Ok(false) означал бы, что он смотрит на новую (webserver)"
+                );
+            },
         );
     }
 
@@ -2316,21 +2333,28 @@ mod tests {
     /// никто не подтвердил удачу.
     #[test]
     fn write_switch_current_itself_never_touches_the_flag() {
-        let mut ui = Ui::for_test();
-        ui.cfg.current_mut().publication = "auto".into();
-        ui.raised_publication = true;
-        ui.cfg.connections.push(Connection {
-            name: "Ромашка".into(),
-            base_path: "C:\\Bases\\Ромашка".into(),
-            project: "C:\\proj\\Ромашка".into(),
-            publication: "webserver".into(),
-            ..ui.cfg.current().clone()
-        });
-        crate::gui::with_params_file(&ui);
+        crate::gui::in_app_with(
+            |ui| {
+                ui.cfg.current_mut().publication = "auto".into();
+                ui.raised_publication = true;
+                ui.cfg.connections.push(Connection {
+                    name: "Ромашка".into(),
+                    base_path: "C:\\Bases\\Ромашка".into(),
+                    project: "C:\\proj\\Ромашка".into(),
+                    publication: "webserver".into(),
+                    ..ui.cfg.current().clone()
+                });
+                crate::gui::with_params_file(ui);
+            },
+            |cx| {
+                write_switch_current(cx, "Ромашка").unwrap();
 
-        write_switch_current(&mut ui, "Ромашка").unwrap();
-
-        assert!(ui.raised_publication, "решение, сбрасывать ли признак, принимает вызывающий по результату гашения, не эта функция");
+                assert!(
+                    cx.global::<Ui>().raised_publication,
+                    "решение, сбрасывать ли признак, принимает вызывающий по результату гашения, не эта функция"
+                );
+            },
+        );
     }
 
     /// Круг починки 5 задачи 16, ruling а: отказ «Сделать текущим» называет,

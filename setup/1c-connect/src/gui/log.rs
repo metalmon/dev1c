@@ -3,6 +3,10 @@
 //! `note_line` — единственный путь строки в журнал окна; запись на диск (значки, заголовок раздела, файл
 //! `1c-connect.log`) переехала в `journal` вместе со словарём разрядов (`Kind`) — закон 2 спеки: журнал один, и бек пишет в
 //! него без окна (задача 12 плана «Сопряжение переезжает в бек»).
+//!
+//! Само состояние журнала живёт в сущности GPUI (`state::JournalData` за глобалом `state::Journal`), а здесь осталось то,
+//! что про СЛОВА и про экран: заглавная (`capitalized`), лента с подписями дней (`entries`), перевод события в строку
+//! (`line_of`) и дорога записи, которая спрашивает у `Ui` комплект и вкладку, а у сущности — всё остальное.
 
 use super::*;
 use crate::journal;
@@ -19,7 +23,7 @@ pub struct Line {
 }
 
 /// Строка журнала вместе с отметкой, когда она пришла. Это и есть элемент
-/// `Ui::log`; `Deref` до `Line` оставляет без изменений всё, что уже читает
+/// `state::JournalData::log`; `Deref` до `Line` оставляет без изменений всё, что уже читает
 /// `l.kind`/`l.text` у строк журнала по всему коду и тестам. Держит `Line` —
 /// вещь экрана, — и этим не бек: закон 8 спеки не разрешает работе бека
 /// возвращать `Line`, и `journal::write`/`journal::say` этот тип не знают,
@@ -162,26 +166,31 @@ pub fn licence_line(state: crate::licence::State) -> Option<Line> {
 /// и на каждом тике: окно может простоять открытым через полночь срока, и
 /// тогда оно молча расходилось бы с мостом, который уже отказывает.
 pub fn note_licence_change(cx: &mut App) {
-    note_licence_change_ui(cx.global_mut::<Ui>());
-}
-
-/// То же без `cx`: смена срока — такое же событие, меняющее почву, как
-/// «Сохранить» или конец операции, и кончается тем же пересчётом.
-pub fn note_licence_change_ui(ui: &mut Ui) {
     let state = crate::licence::state_now();
-    if ui.licence == state {
+    // Метка «о чём уже сказано» живёт в сущности журнала, и решает по ней она
+    // сама (`JournalData::note_licence`): смена срока меняет состояние, о
+    // котором говорят, и `notify` тут законен — а несмена не меняет ничего, и
+    // кадра не стоит.
+    let journal = cx.global::<Journal>().0.clone();
+    let changed = journal.update(cx, |data, cx| {
+        let changed = data.note_licence(state);
+        if changed {
+            cx.notify();
+        }
+        changed
+    });
+    if !changed {
         return;
     }
-    ui.licence = state;
     if let Some(line) = licence_line(state) {
-        note_line(ui, line);
+        note_line(cx, line);
     }
     // Строки мало (находка S4): истёкший срок мост уже знает — он спрашивает
     // часы на каждый вызов, — а окно смотрело в запомненное и показывало
     // зелёное «MCP включены», пока агенту отказывали. Пересчёт запирает
     // ворота (`cold_gate` срок знает первым), гасит обслуживание и двигает
     // значок — как любое другое событие.
-    run_readiness(ui);
+    run_readiness(cx);
 }
 
 /// Технические имена, которые пишутся строчными сами по себе: поднять в них
@@ -317,38 +326,68 @@ pub fn line_of(e: &Event) -> Option<Line> {
     Some(Line { kind, text })
 }
 
-/// Общее тело `note_line`/`note_line_seen`: запись на диск, в список окна и
-/// потолок `LOG_CAP` — одно и то же в обоих случаях, расходится только то,
-/// растут ли непрочитанные.
-fn note_line_counting(ui: &mut Ui, mut line: Line, counts_as_unread: bool) {
+/// Общее тело `note_line`/`note_line_seen`: вся работа со строкой — в
+/// `JournalData::push`, здесь остаётся то, чего сущность журнала не знает и
+/// знать не должна, — комплект и то, смотрит ли человек прямо сейчас на
+/// вкладку «Журнал».
+///
+/// Заглавная (`capitalized`) ставится ЗДЕСЬ, до записи на диск, которую делает
+/// `push`: это единственная дорога строки в журнал окна, и так окно с файлом
+/// `1c-connect.log` говорят одним текстом.
+fn note_line_counting(cx: &mut App, mut line: Line, counts_as_unread: bool) {
     line.text = capitalized(&line.text);
-    journal::write(&ui.kit, line.kind, &line.text);
-    // `serve` поднят из командной строки, и всё, что ложится в журнал, человек там обязан прочесть сразу — тем же начертанием, что
-    // в файле (`Kind::mark`, см. `gui::say_aloud`). Для окна `aloud` ложно: консоли у него нет.
-    if ui.aloud {
-        println!("{:<2}{}", line.kind.mark(), line.text);
-    }
-    let stamp = journal::day_stamp();
-    // Склеится ли строка с предыдущей — считаем ДО записи, тем же правилом,
-    // каким ленту собирает `entries`: один вид, один текст и один день
-    // (подпись дня, что встаёт на смене суток, склейку разрывает). Склеенный
-    // повтор непрочитанного не прибавляет — иначе бейдж обещает пять новых
-    // сообщений, а лента показывает одну строку «×5», то есть экран
-    // расходится сам с собой (Important 5 ревью всей ветки, решение
-    // ведущего: счёт по ЗАПИСЯМ, а не по строкам).
-    let glued = ui.log.last().is_some_and(|p| {
-        p.line.kind == line.kind
-            && p.line.text == line.text
-            && (p.stamp.year, p.stamp.month, p.stamp.day) == (stamp.year, stamp.month, stamp.day)
+    let ui = cx.global::<Ui>();
+    let kit = ui.kit.clone();
+    let on_screen = ui.tab == Tab::Log && ui.window.is_some();
+    let journal = cx.global::<Journal>().0.clone();
+    journal.update(cx, |data, cx| {
+        // Строка ложится в список при любом исходе склейки, поэтому `push`
+        // отвечает `true` всегда, и кадр законен всегда: показывать на одну
+        // строку больше — это и есть перемена.
+        if data.push(&kit, line, counts_as_unread, on_screen) {
+            cx.notify();
+        }
     });
-    ui.log.push(Stamped { stamp, line });
-    if ui.log.len() > journal::LOG_CAP {
-        let extra = ui.log.len() - journal::LOG_CAP;
-        ui.log.drain(0..extra);
-    }
-    if counts_as_unread && !glued && (ui.tab != Tab::Log || ui.window.is_none()) {
-        ui.unread += 1;
-    }
+}
+
+/// Строки журнала для показа — снимком. Дескриптор сперва клонируется, потом
+/// читается: `cx.global::<Journal>()` держит `&App`, а `read(cx)` просит его
+/// второй раз.
+///
+/// **Чтение здесь и есть то, ради чего всё затевалось**: `EntityMap::read_inner`
+/// кладёт сущность в `accessed_entities` при ЛЮБОМ чтении, и кадр, прочитавший
+/// журнал, с этой минуты от него зависит — `cx.notify()` в записи выше
+/// перерисует вкладку сам, без `cx.refresh_windows()` на всё окно.
+pub fn journal_lines(cx: &App) -> Vec<Stamped> {
+    let journal = cx.global::<Journal>().0.clone();
+    journal.read(cx).log.clone()
+}
+
+/// Сколько записей журнала человек ещё не видел — для бейджа вкладки.
+pub fn journal_unread(cx: &App) -> usize {
+    let journal = cx.global::<Journal>().0.clone();
+    journal.read(cx).unread
+}
+
+/// Человек смотрит на журнал — непрочитанных больше нет. Кадра на обнуление
+/// нуля не просим: `mark_read` отвечает `false`, когда их и так не было.
+pub fn mark_journal_read(cx: &mut App) {
+    let journal = cx.global::<Journal>().0.clone();
+    journal.update(cx, |data, cx| {
+        if data.mark_read() {
+            cx.notify();
+        }
+    });
+}
+
+/// «Очистить журнал». `false` от `clear` — чистить было нечего, и кадр лишний.
+pub fn clear_journal(cx: &mut App) {
+    let journal = cx.global::<Journal>().0.clone();
+    journal.update(cx, |data, cx| {
+        if data.clear() {
+            cx.notify();
+        }
+    });
 }
 
 /// Строка в журнал, с потолком в `LOG_CAP`. Непрочитанные растут, если
@@ -359,8 +398,8 @@ fn note_line_counting(ui: &mut Ui, mut line: Line, counts_as_unread: bool) {
 /// Заглавная (`capitalized`) ставится ЗДЕСЬ, до записи на диск: это
 /// единственная дорога строки в журнал окна, и так окно с файлом
 /// `1c-connect.log` говорят одним текстом.
-pub fn note_line(ui: &mut Ui, line: Line) {
-    note_line_counting(ui, line, true);
+pub fn note_line(cx: &mut App, line: Line) {
+    note_line_counting(cx, line, true);
 }
 
 /// То же самое, но без прибавки к непрочитанному: для строки, что повторяет
@@ -379,8 +418,8 @@ pub fn note_line(ui: &mut Ui, line: Line) {
 /// (решение ведущего по Important 5 ревью всей ветки). ОТКАЗЫ остаются
 /// громкими (`note_line`): их человек по погасшей кнопке не прочтёт — она
 /// не погасла, — и не заметить их нельзя.
-pub fn note_line_seen(ui: &mut Ui, line: Line) {
-    note_line_counting(ui, line, false);
+pub fn note_line_seen(cx: &mut App, line: Line) {
+    note_line_counting(cx, line, false);
 }
 
 /// Строка про очередь к httpd, когда баз больше одной. Однополосный

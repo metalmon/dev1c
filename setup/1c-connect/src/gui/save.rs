@@ -554,7 +554,8 @@ fn kept_password_line(keep: &[&'static str]) -> Option<Line> {
 /// поверх только что введённого пароля.
 ///
 /// **Один писатель полей на ВСЕ карточки, и проверка годности у него одна — полная.** В программе два писателя настроек: этот, заменяющий карточку целиком, и точечный (`set_keys`), пишущий отдельные ключи по имени карточки. Точечный спрашивает годность только у своей карточки (`breaks_connection`), а поля любой карточки идут полной проверкой всего файла (`Cfg::validate` ниже) — она добирает ПАРНЫЕ запреты списка (одна база — одна карточка, папка принадлежит одному соединению), которых по одной карточке не рассудить, — и шифрованием через единственный путь записи (`cfg::write_checked`). **Полноты ни один из двоих не спрашивает** (решение владельца 23.11, довод — у `Connection::validate`): незаполненное поле не мешает ЗАПИСИ, оно мешает ДЕЛУ, и спрашивается у дела (`need::missing`) — «Сохранить» на карточке, которую человек ещё настраивает, обязано сохранять. Ослабления здесь нет и не появилось: эту же полную проверку текущая карточка проходила и до 10.11, теперь её одинаково проходит любая, и расходиться двум мерам годности полей больше негде (открытый дефект записи 42 `docs/STATUS.md` закрыт этим, а не обойдён).
-pub fn save_host(ui: &mut Ui, mut host: Connection) -> Result<(), String> {
+pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
+    let ui = cx.global_mut::<Ui>();
     // **Адрес правки — имя карточки, а не слово «текущая»** (10.11, повод владельца: «Поля правятся у текущего чего-то? Мы походу никогда тут не уйдем от абсурда»). До этой правки здесь стояло `ui.cfg.current()`, и единственный писатель полей умел править ровно одну карточку из списка — ту, с которой работает агент. Человек видел перед собой «Соединение 2», правил его поля, а запись уехала бы в чужой блок toml, поэтому поля нетекущей карточки были погашены, а человеку объяснялось ограничение нашей реализации. Теперь карточка названа по имени — тем же способом, каким её давно адресуют переключатели (`set_keys` → `cfg::set_named`), — и запрет исчез вместе с фразой.
     //
     // Пустое имя — свежий комплект до первой настройки (`panel::host_of` его не несёт, `Cfg::current()` на пустом списке отдаёт пустышку) либо путь меню значка, где карточка и есть текущая: правится текущая, как и раньше. Непустое имя, которого в списке нет, — отказ СЛОВАМИ (`connection_named`, то же слово, что у точечных писателей), а не тихий откат на текущую: именно такой откат и был бы записью в чужой блок.
@@ -748,12 +749,11 @@ pub fn save_host(ui: &mut Ui, mut host: Connection) -> Result<(), String> {
     // Сеансовое уходит вместе с ним и тем же присваиванием: какие пароли не
     // открылись и какой порт публикации достался этой записи.
     ui.cfg = cfg;
-    for text in moved {
-        note_line(ui, Line { kind: Kind::Warn, text });
+    let said: Vec<Line> = moved.into_iter().map(|text| Line { kind: Kind::Warn, text }).chain(kept_password_line(&keep)).collect();
+    for line in said {
+        note_line(cx, line);
     }
-    if let Some(line) = kept_password_line(&keep) {
-        note_line(ui, line);
-    }
+    let ui = cx.global_mut::<Ui>();
     // Публикация не должна молчать про старую базу: иначе агент отвечает из
     // прежней, пока кто-нибудь не перезапустит HTTP-сервис руками (находка
     // целостного ревью) — до следующего вызова она обязана смотреть на
@@ -776,9 +776,9 @@ pub fn save_host(ui: &mut Ui, mut host: Connection) -> Result<(), String> {
             if let Some(s) = &ui.session {
                 s.update_cfg(ui.cfg.clone());
             }
-            note_line(ui, Line { kind: Kind::Say, text: format!("Доступ к 1С: параметры обновлены, база {base_path}") });
+            note_line(cx, Line { kind: Kind::Say, text: format!("Доступ к 1С: параметры обновлены, база {base_path}") });
         } else {
-            restart_session(ui, base_path);
+            restart_session(cx, base_path);
         }
     }
     // Почва могла сдвинуться (база, логин, пароль, порт публикации) —
@@ -788,7 +788,7 @@ pub fn save_host(ui: &mut Ui, mut host: Connection) -> Result<(), String> {
     // этом в журнал — своей ветки «Сохранить» для этого больше не держит.
     // Спросили об этом раньше, до записи (`save_needs_confirm`): молчать
     // нельзя, агент остаётся без обслуживания.
-    run_readiness(ui);
+    run_readiness(cx);
     Ok(())
 }
 
@@ -1003,7 +1003,8 @@ pub fn rename(ui: &mut Ui, from: &str, to: &str) -> Result<(), String> {
 /// (`common::toml_render::set`, секция `""` — ключ лежит в корне, не внутри
 /// блока соединения). Файл читается один раз, блоки соединений не трогаются
 /// ни на байт.
-pub fn switch_current(ui: &mut Ui, name: &str) -> Result<(), String> {
+pub fn switch_current(cx: &mut App, name: &str) -> Result<(), String> {
+    let ui = cx.global_mut::<Ui>();
     let mut after = ui.cfg.clone();
     after.switch_current(name)?;
     after.validate().map_err(|e| cfg::said_in_window(&format!("{e:#}")))?;
@@ -1014,7 +1015,7 @@ pub fn switch_current(ui: &mut Ui, name: &str) -> Result<(), String> {
     write_text(&path, &text).map_err(|e| format!("{e:#}"))?;
 
     ui.cfg = after;
-    note_line(ui, Line { kind: Kind::Ok, text: format!("Текущее соединение — «{name}»") });
+    note_line(cx, Line { kind: Kind::Ok, text: format!("Текущее соединение — «{name}»") });
     Ok(())
 }
 
@@ -1131,7 +1132,8 @@ pub fn delete_blocked_reason(ui: &Ui, name: &str) -> Option<String> {
 /// (`gui::link::stop_session` просит именно его) — перед удалением
 /// последней карточки сеанс гасит проводка окна (задача 3), тем же путём,
 /// что у смены режима, ДО вызова этой функции.
-pub fn delete_connection(ui: &mut Ui, name: &str) -> Result<(), String> {
+pub fn delete_connection(cx: &mut App, name: &str) -> Result<(), String> {
+    let ui = cx.global_mut::<Ui>();
     if let Some(why) = delete_blocked_reason(ui, name) {
         return Err(why);
     }
@@ -1199,9 +1201,9 @@ pub fn delete_connection(ui: &mut Ui, name: &str) -> Result<(), String> {
     }
     // Снимок книги и партнёров ещё числит зачисления и партнёра за удалённой
     // карточкой — на диске их уже нет, и показывать их человеку незачем.
-    reread_book(ui);
+    reread_book(cx);
     note_line(
-        ui,
+        cx,
         Line {
             kind: Kind::Ok, text: format!("Соединение «{name}» удалено. Папка и база остались на месте")
         },
@@ -1399,7 +1401,8 @@ fn toml_literal(value: &KeyValue) -> String {
 /// `panel::set_card_topology_kind`, уходя из локального режима, писала роль и
 /// режим двумя точечными записями подряд — отложенная мелочь прошлой ветки, и
 /// эта задача сводит её на один вызов `set_keys`.
-pub fn set_keys(ui: &mut Ui, name: &str, keys: &[(&str, &str)]) -> Result<(), String> {
+pub fn set_keys(cx: &mut App, name: &str, keys: &[(&str, &str)]) -> Result<(), String> {
+    let ui = cx.global_mut::<Ui>();
     if keys.is_empty() {
         return Ok(());
     }
@@ -1423,8 +1426,9 @@ pub fn set_keys(ui: &mut Ui, name: &str, keys: &[(&str, &str)]) -> Result<(), St
         return Err(why);
     }
     // Запомненный партнёр не переживает смену роли и режима — довод и порядок у `partner_follows_role_and_mode`.
-    partner_follows_role_and_mode(ui, &before, &after)?;
+    partner_follows_role_and_mode(cx, &before, &after)?;
 
+    let ui = cx.global_mut::<Ui>();
     let path = ui.kit.state_path(cfg::FILE);
     let mut text = std::fs::read_to_string(&path).map_err(|e| format!("{}: файл не прочитан — {e}", path.display()))?;
     for (key, value) in &parsed {
@@ -1457,7 +1461,8 @@ pub fn set_keys(ui: &mut Ui, name: &str, keys: &[(&str, &str)]) -> Result<(), St
 /// **Книга допуска здесь не чистится** (решение исполнителя, названо в отчёте). Зачисления — это разрешения, которые человек ВЫДАЛ сам, и они видны ему списком «Кому разрешено подключаться»: карточка, перещёлкнутая на «Подключаюсь сам», держит их молча, но не врёт — вернуть переключатель назад возвращает и их работу. Партнёр же без чистки не просто лежит, а ДЕЙСТВУЕТ — звонит против спеки, — и разница эта не в аккуратности, а в том, что делает программа без спроса.
 ///
 /// **Чистим раньше записи настроек, и на отказе не пишем ничего** — тот же порядок и тот же довод, что у `access_follows_delete`: повтор переключения застанет чистку уже сделанной (`Partners::forget` идемпотентна) и допишет настройки.
-fn partner_follows_role_and_mode(ui: &mut Ui, before: &Connection, after: &Connection) -> Result<(), String> {
+fn partner_follows_role_and_mode(cx: &mut App, before: &Connection, after: &Connection) -> Result<(), String> {
+    let ui = cx.global_mut::<Ui>();
     // Спрашивается ВЫБОР человека, а не строка файла (Important повторного
     // ревью всей ветки). Роль во всём продукте читается через `role()`, где
     // пустое значит «принимаю» (умолчание владельца 3.11), — и карточка без
@@ -1485,7 +1490,7 @@ fn partner_follows_role_and_mode(ui: &mut Ui, before: &Connection, after: &Conne
     // Снимок для показа числит партнёра за карточкой — на диске его уже нет.
     ui.partners.retain(|(c, _)| c != &key);
     note_line(
-        ui,
+        cx,
         Line {
             kind: Kind::Warn,
             text: format!(
@@ -1517,12 +1522,12 @@ fn partner_follows_role_and_mode(ui: &mut Ui, before: &Connection, after: &Conne
 /// Значение проверяется тем же правилом, что читает его обратно
 /// (`Connection::toolset` — список допустимых один, опечатка отказывает
 /// словами раньше записи).
-pub fn set_profile(ui: &mut Ui, name: &str, profile: &str) -> Result<(), String> {
+pub fn set_profile(cx: &mut App, name: &str, profile: &str) -> Result<(), String> {
     let probe = Connection { profile: profile.to_string(), ..Connection::default() };
     // Хвост с ключом toml снимается: читатель здесь — ЖУРНАЛ ОКНА, тот самый,
     // ради которого хвост и заводился (`cfg::said_in_window`).
     probe.toolset().map_err(|e| cfg::said_in_window(&e))?;
-    set_keys(ui, name, &[("profile", profile)])
+    set_keys(cx, name, &[("profile", profile)])
 }
 
 /// Переключатель «Это соединение» у карточки (задача 16 плана «Интерфейс») —
@@ -1548,11 +1553,11 @@ pub fn set_profile(ui: &mut Ui, name: &str, profile: &str) -> Result<(), String>
 /// «Карточка публикации и удаление»), и оттуда же сюда приходит уборка
 /// запомненного партнёра (`partner_follows_role_and_mode`): карточка, ставшая
 /// принимающей, звонить не вправе, и помнить ей адрес больше незачем.
-pub fn set_role(ui: &mut Ui, name: &str, role: &str) -> Result<(), String> {
+pub fn set_role(cx: &mut App, name: &str, role: &str) -> Result<(), String> {
     let probe = Connection { role: role.to_string(), ..Connection::default() };
     // Тот же снимок хвоста и по тому же доводу, что у `set_profile` выше.
     probe.role().map_err(|e| cfg::said_in_window(&e))?;
-    set_keys(ui, name, &[("role", role)])
+    set_keys(cx, name, &[("role", role)])
 }
 
 /// `mode` именованной карточки — точечная запись для НЕТЕКУЩЕГО
@@ -1573,11 +1578,11 @@ pub fn set_role(ui: &mut Ui, name: &str, role: &str) -> Result<(), String> {
 /// «Карточка публикации и удаление»): ровно тем ядром, которым раньше была
 /// сама эта функция, пока остальные три не свелись на неё же. Запомненного
 /// партнёра смена режима тоже не оставляет (`partner_follows_role_and_mode`).
-pub fn set_mode(ui: &mut Ui, name: &str, mode: &str) -> Result<(), String> {
+pub fn set_mode(cx: &mut App, name: &str, mode: &str) -> Result<(), String> {
     if !matches!(mode, "local" | "tunnel") {
         return Err(format!("режим работы «{mode}» не распознан — выберите в карточке: всё на одной машине или агент в среде"));
     }
-    set_keys(ui, name, &[("mode", mode)])
+    set_keys(cx, name, &[("mode", mode)])
 }
 
 /// Переключатель «Где база» у карточки (задача 16 плана «Интерфейс») — тем
@@ -1591,8 +1596,8 @@ pub fn set_mode(ui: &mut Ui, name: &str, mode: &str) -> Result<(), String> {
 /// «Карточка публикации и удаление»); `bool` здесь переводится в слово,
 /// которое `toml_literal` внутри `set_keys` пишет без кавычек — так его и
 /// разбирает `Connection`.
-pub fn set_base_here(ui: &mut Ui, name: &str, base_here: bool) -> Result<(), String> {
-    set_keys(ui, name, &[("base_here", if base_here { "true" } else { "false" })])
+pub fn set_base_here(cx: &mut App, name: &str, base_here: bool) -> Result<(), String> {
+    set_keys(cx, name, &[("base_here", if base_here { "true" } else { "false" })])
 }
 
 /// Кто публикует базу — точечная запись у ИМЕНОВАННОЙ карточки (задача 5
@@ -1620,17 +1625,17 @@ pub fn set_base_here(ui: &mut Ui, name: &str, base_here: bool) -> Result<(), Str
 /// набор, что читает их обратно (`Connection::validate`). На `breaks_connection`
 /// одного этого не свалить — уже негодной карточке он отказа не даёт вовсе, и
 /// опечатка легла бы в файл молча.
-pub fn set_publication(ui: &mut Ui, name: &str, publication: &str) -> Result<(), String> {
+pub fn set_publication(cx: &mut App, name: &str, publication: &str) -> Result<(), String> {
     if !matches!(publication, "auto" | "webserver") {
         return Err(format!(
             "не распознано, кто публикует базу — «{publication}»; выберите в карточке: публикует сама программа или база уже опубликована на Apache либо IIS"
         ));
     }
     let mut keys: Vec<(&str, &str)> = vec![("publication", publication)];
-    if publication == "webserver" && cfg::is_derived_address(&connection_named(ui, name)?) {
+    if publication == "webserver" && cfg::is_derived_address(&connection_named(cx.global::<Ui>(), name)?) {
         keys.push(("base_url", ""));
     }
-    set_keys(ui, name, &keys)
+    set_keys(cx, name, &keys)
 }
 
 /// Чистое ядро вопроса «погасит ли „Сохранить“ обслуживание»: замок был
@@ -1822,7 +1827,7 @@ pub fn ask_yes_no(
         // левый слот не показывает вовсе, и строка, которая жила только в поле
         // итога, была ответом, которого человек не мог увидеть нигде (самого
         // поля больше нет — Important 3 ревью всей ветки).
-        note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: "Сначала ответьте на уже открытый вопрос".into() });
+        note_line(cx, Line { kind: Kind::Warn, text: "Сначала ответьте на уже открытый вопрос".into() });
         return;
     }
     cx.global_mut::<Ui>().dialog_open = true;
@@ -1897,18 +1902,26 @@ pub const DENY: &str = "Отклонить";
 /// Отказ чтения оставляет прежний снимок, а не роняет книгу в `None`: старый
 /// список зачисленных ближе к правде, чем пустой, и число ноль на экране
 /// означало бы «никого не зачислили» там, где просто не прочитался файл.
-pub fn reread_book(ui: &mut Ui) {
-    match crate::enrolled::Book::open(ui.kit.state()) {
-        Ok(book) => ui.book = Some(book),
-        Err(e) => note_line(ui, Line { kind: Kind::Warn, text: format!("Список разрешений не перечитался: {e}") }),
+pub fn reread_book(cx: &mut App) {
+    let ui = cx.global_mut::<Ui>();
+    let failed = match crate::enrolled::Book::open(ui.kit.state()) {
+        Ok(book) => {
+            ui.book = Some(book);
+            None
+        }
+        Err(e) => Some(e),
+    };
+    if let Some(e) = failed {
+        note_line(cx, Line { kind: Kind::Warn, text: format!("Список разрешений не перечитался: {e}") });
     }
+    let ui = cx.global_mut::<Ui>();
     reread_partners(ui);
     reread_guests(ui);
     // Стенные часы — здесь: событию срок не нужен ни для чего другого, а тому, кто о сроке СПРАШИВАЕТ, он приходит параметром
     // (`reread_agent_key`, находка 4 повторного ревью задачи 1). Своего правила «сколько живёт приглашение» на этой дороге нет и
     // не появляется: часы она только спрашивает.
     reread_agent_key(ui, std::time::SystemTime::now());
-    note_orphans(ui);
+    note_orphans(cx);
 }
 
 /// Приглашение для агента — в снимок окна (`Ui::agent_key`), спросив ДИСК, и
@@ -2103,9 +2116,10 @@ pub fn refresh_book_on_tick(ui: &mut Ui, now: std::time::SystemTime) {
 /// разрешили подключаться», книга держала записи, а отозвать их было нечем —
 /// то есть человек терял выданный им самим доступ и не узнавал об этом.
 ///
-/// Говорится один раз на ключ (`Ui::orphans_noted`): книга перечитывается
+/// Говорится один раз на ключ (`JournalData::note_orphan`): книга перечитывается
 /// после каждого события, которое могло её переменить.
-fn note_orphans(ui: &mut Ui) {
+fn note_orphans(cx: &mut App) {
+    let ui = cx.global::<Ui>();
     let mine: Vec<crate::cfg::CardId> = ui.cfg.connections.iter().map(|c| c.id()).collect();
     let mut lost: Vec<crate::cfg::CardId> = Vec::new();
     if let Some(book) = &ui.book {
@@ -2116,13 +2130,17 @@ fn note_orphans(ui: &mut Ui) {
             lost.push(card.clone());
         }
     }
+    let journal = cx.global::<Journal>().0.clone();
     for key in lost {
-        if ui.orphans_noted.contains(&key) {
+        // «Уже сказано» решает сама сущность журнала: `false` — об этой
+        // карточке человеку говорили, и второй раз не надо. `notify` на саму
+        // метку не зовётся — она кухня, с экрана её не видно; кадр просит
+        // строка ниже.
+        if !journal.update(cx, |data, _| data.note_orphan(key.clone())) {
             continue;
         }
-        ui.orphans_noted.push(key);
         note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Warn,
                 // Совет ведёт туда, где это правится, — в файл: из окна такие
@@ -2188,7 +2206,8 @@ fn card_name(ui: &Ui, key: &crate::cfg::CardId) -> String {
 /// разговора, и чаще всего это наш собственный срок на решение (`enroll::DECISION`) — та сторона в это время жива и ждёт. Разобрать,
 /// который из концов случился, здесь нечем: второй счётчик рядом с чужим сроком разошёлся бы с ним на первой же правке (тот же довод, что
 /// у `Pending::reachable`). Поэтому говорится ровно то, что известно наверняка — ответа слишком долго не было, — и говорится, что делать.
-pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
+pub fn prune_enrollment(cx: &mut App, now: SystemTime) {
+    let ui = cx.global_mut::<Ui>();
     let dead: Vec<crate::cfg::CardId> = {
         let mut held = ui.codes.lock();
         let dead = held.iter().filter(|(_, t)| !t.alive(now)).map(|(card, _)| card.clone()).collect();
@@ -2196,9 +2215,10 @@ pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
         dead
     };
     let dead: Vec<String> = dead.iter().map(|card| card_name(ui, card)).collect();
+    let gone: Vec<Option<String>> = cx.global_mut::<Ui>().waiting.prune(Instant::now());
     for card in dead {
         note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Warn, text: format!("Код подключения для «{card}» истёк — выдайте новый, если он ещё нужен")
             },
@@ -2207,8 +2227,8 @@ pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
     // Сама уборка заявок — у держателя списка (`enroll::Requests::prune`): список общий с управляющей дверью, и чистить его обязан
     // не только тот, у кого есть окно. Окну остаётся то, чего у бека нет, — своя строка журнала; слова у обоих одни
     // (`enroll::request_gone`).
-    for card in ui.waiting.prune(Instant::now()) {
-        note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_gone(card.as_deref()) });
+    for card in gone {
+        note_line(cx, Line { kind: Kind::Say, text: crate::enroll::request_gone(card.as_deref()) });
     }
 }
 
@@ -2223,7 +2243,8 @@ pub fn prune_enrollment(ui: &mut Ui, now: SystemTime) {
 /// Новая заявка перебивает и прошлый ОТКАЗ по этой карточке: слово на строке
 /// теперь про то, что ждёт ответа сейчас, а не про то, что человек решил в
 /// прошлый раз (`link::contract_of`, порядок разбора).
-pub fn take_request(ui: &mut Ui, pending: Pending) {
+pub fn take_request(cx: &mut App, pending: Pending) {
+    let ui = cx.global_mut::<Ui>();
     let name = pending.request.card_name().map(str::to_string);
     // Само правило приёма — в беке (`enroll::Requests::take`): заявки кладут
     // оба пути подъёма, и вытеснение повтора, очередь чужой стороны и довод
@@ -2242,11 +2263,11 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
     // второго процесса). Перечитываем здесь, на событии (Important 3 ревью):
     // список зачисленных в карточке обязан показывать то, что в книге
     // сейчас, а не то, что в ней было на запуске окна.
-    reread_book(ui);
+    reread_book(cx);
     // Слова — в `enroll::request_came` и только там: с ревью всей работы их
     // говорит и бек без окна, и второго текста на тот же случай нет (тот же
     // приём и тот же довод, что у `request_gone` выше).
-    note_line(ui, Line { kind: Kind::Say, text: crate::enroll::request_came(name.as_deref(), queued) });
+    note_line(cx, Line { kind: Kind::Say, text: crate::enroll::request_came(name.as_deref(), queued) });
 }
 
 /// Положить решение человека туда, где его ждут, и сказать о нём словами.
@@ -2297,14 +2318,15 @@ pub fn take_request(ui: &mut Ui, pending: Pending) {
 /// ключа — Important 2 ревью и находка автопроверки безопасности). Окно всегда
 /// знает, про кого показало диалог, поэтому `Whose::Any` отсюда не уходит
 /// никогда.
-pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who, d: crate::enroll::Decision) {
+pub fn answer_request(cx: &mut App, name: Option<&str>, who: &crate::enroll::Who, d: crate::enroll::Decision) {
+    let ui = cx.global_mut::<Ui>();
     use crate::enroll::Decision;
     if d == Decision::NoAnswer {
         // Молчать нельзя — человек закрыл диалог и обязан узнать, что
         // заявка никуда не пропала и ждёт его там же. Слова — общие с
         // командной строкой (`enroll::answered`), своих у окна больше нет.
         let (kind, text) = crate::enroll::answered(name, d, crate::enroll::Landed::No);
-        note_line(ui, Line { kind, text });
+        note_line(cx, Line { kind, text });
         return;
     }
     // Поиск и ПРАВО ответить — под одним замком (так устроен
@@ -2357,7 +2379,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who,
                         .to_string()
                 }
             };
-            note_line(ui, Line { kind: Kind::Say, text });
+            note_line(cx, Line { kind: Kind::Say, text });
             return;
         }
         // Прочие беды говорятся ТЕМИ СЛОВАМИ, какими их сказали, — Important 2
@@ -2368,7 +2390,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who,
         // человек читал правду. Выдумывать их тут нечем и незачем: кто беду
         // нашёл, тот её и назвал.
         Err(why) => {
-            note_line(ui, Line { kind: Kind::Warn, text: why });
+            note_line(cx, Line { kind: Kind::Warn, text: why });
             return;
         }
     };
@@ -2453,7 +2475,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who,
         ui.agent_key = None;
     }
     if sent && matches!(d, Decision::Allow) {
-        reread_book(ui);
+        reread_book(cx);
     }
     // Слова об ответе — общие с набранными `allow`/`decline`
     // (`enroll::answered`), и там же разобраны все три случая: ответить
@@ -2464,7 +2486,7 @@ pub fn answer_request(ui: &mut Ui, name: Option<&str>, who: &crate::enroll::Who,
     // (`cfg::CardId`, «Чем он не является»), а эти строки когда-то печатали в
     // журнал тридцать два знака hex — найдено текстовым проходом 10.11.
     let (kind, text) = crate::enroll::answered(name, d, landed);
-    note_line(ui, Line { kind, text });
+    note_line(cx, Line { kind, text });
 }
 
 /// Поднять/проверить HTTP-сервис на уже записанных `ui.cfg`: после смены

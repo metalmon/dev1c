@@ -38,20 +38,73 @@ fn a_new_question_starts_its_own_quiet_second() {
     let later = t0 + crate::gui::ask::ARM + std::time::Duration::from_secs(1);
     let mut e = EnrollmentData::default();
 
-    assert!(e.note_question(Some(&first), t0), "вопрос встал на экран — отметка новая");
+    // Окно открыто — часы идут с мига прихода: `Some(t0)`.
+    assert!(e.note_question(Some(&first), Some(t0)), "вопрос встал на экран — отметка новая");
     assert!(!e.answers_armed(&first, t0), "вопрос только что встал — ответов ещё нет");
-    assert!(!e.note_question(Some(&first), later), "тот же вопрос — отметку трогать нельзя: иначе секунда считалась бы без конца");
+    assert!(!e.note_question(Some(&first), Some(later)), "тот же вопрос с идущими часами — трогать нельзя: иначе секунда без конца");
     assert!(e.answers_armed(&first, later), "а через `ARM` ответы есть");
 
     // Сменился вопрос — секунда считается заново, сколько бы ни ждала сама заявка.
-    assert!(e.note_question(Some(&second), later), "сменился вопрос — отметка новая");
+    assert!(e.note_question(Some(&second), Some(later)), "сменился вопрос — отметка новая");
     assert!(!e.answers_armed(&second, later), "у нового вопроса своя тихая секунда");
     assert!(!e.answers_armed(&first, later), "и прежнему вопросу чужая отметка ответов не даёт");
 
     // Спрашивать стало нечего — отметка гаснет, иначе следующий вопрос
     // унаследовал бы чужую секунду и встал бы с кнопками сразу.
-    assert!(e.note_question(None, later), "вопрос ушёл с экрана — отметку гасим");
+    assert!(e.note_question(None, Some(later)), "вопрос ушёл с экрана — отметку гасим");
     assert!(!e.answers_armed(&second, later + std::time::Duration::from_secs(10)), "погашенная отметка ответов не даёт никому");
+}
+
+/// **Тихая секунда отсчитывается от мига, когда вопрос СТАЛ ВИДЕН, а не от
+/// прихода заявки** — находка автоматического разбора безопасности на первый
+/// круг правок задачи 5.
+///
+/// Окно — треевый флайаут, и обычное его состояние СПРЯТАННОЕ: заявка приходит,
+/// когда окна нет. Отсчитывай секунду от прихода — человек, открывший окно через
+/// минуту, получил бы экран вопроса под курсором уже со взведёнными кнопками,
+/// то есть защита снялась бы ровно в том случае, ради которого построена: окно
+/// встаёт ПОД УКАЗАТЕЛЕМ, и щелчок, начатый по значку в трее, достался бы кнопке
+/// «Разрешить».
+///
+/// Прежнее кривое устройство (отметку ставила отрисовка) держало это случайно:
+/// первый кадр и есть видимость. Убрав запись из отрисовки, привязку к видимости
+/// надо было назвать словами — вот она.
+///
+/// Проверяется здесь ПРАВИЛО, на голой сущности и без приложения; что правило
+/// это и правда соединено с окном, стережёт проба ниже
+/// (`answers_arm_exactly_one_second_after_the_question_appears`, вторая её
+/// половина — по устройству `show_window`).
+#[test]
+fn the_quiet_second_counts_from_the_moment_the_question_became_visible() {
+    let ui = Ui::for_test();
+    let r = a_waiting_request(ui.cfg.current());
+    let came = std::time::Instant::now();
+    let minute_later = came + std::time::Duration::from_secs(60);
+    let mut e = EnrollmentData::default();
+
+    // Заявка пришла при СПРЯТАННОМ окне: отметка есть, часов нет.
+    assert!(e.note_question(Some(&r), None), "отметку ставит приход — и ставит её даже без окна");
+    assert!(!e.answers_armed(&r, came), "часам не от чего идти: человек вопроса не видел");
+    assert!(
+        !e.answers_armed(&r, minute_later),
+        "и через минуту ответов нет — иначе экран встал бы под курсором уже со взведёнными кнопками"
+    );
+
+    // Окно открылось — вот теперь вопрос ВИДЕН, и секунда пошла отсюда.
+    assert!(e.question_became_visible(minute_later), "окно открылось — часы пущены");
+    assert!(!e.answers_armed(&r, minute_later), "вопрос стал виден только что — ответов ещё нет");
+    assert!(e.answers_armed(&r, minute_later + crate::gui::ask::ARM), "а ровно через `ARM` после ПОЯВЛЕНИЯ — есть");
+
+    // Спрятали и открыли снова — та же опасность, и часы заново: каждое
+    // появление флайаута встаёт под курсором.
+    let again = minute_later + std::time::Duration::from_secs(300);
+    assert!(e.question_became_visible(again), "каждое появление окна пускает часы заново");
+    assert!(!e.answers_armed(&r, again), "открыли снова — секунда считается снова");
+    assert!(e.answers_armed(&r, again + crate::gui::ask::ARM));
+
+    // А пускать часы нечему, когда вопроса нет вовсе.
+    let mut empty = EnrollmentData::default();
+    assert!(!empty.question_became_visible(again), "вопроса нет — пускать нечего");
 }
 
 /// **Ответы появляются ровно через `ask::ARM` после ПОЯВЛЕНИЯ вопроса, а не
@@ -66,20 +119,22 @@ fn a_new_question_starts_its_own_quiet_second() {
 ///
 /// Проба держит обе половины обещания:
 ///
-/// * отметку ставит ПРИХОД вопроса (`save::take_request`, он же `Ev::Enroll`),
-///   и потому через `ARM` после прихода ответы уже есть — хотя отрисовки не
-///   было ни одной и такт не звали ни разу;
-/// * к сроку сущность будит себя САМА (`note_question` заводит таймер), и
-///   проверяется это настоящими часами тестового исполнителя
+/// * часы пускает ПОЯВЛЕНИЕ вопроса, и потому ровно через `ARM` после него
+///   ответы уже есть — хотя отрисовки не было ни одной и такт не звали ни разу.
+///   Заявка при этом приходит при СПРЯТАННОМ окне (в пробе `Ui::window` пусто,
+///   как и в трее), и до появления окна ответов нет вовсе;
+/// * к сроку сущность будит себя САМА (`question_became_visible` заводит
+///   будильник), и проверяется это настоящими часами тестового исполнителя
 ///   (`advance_clock`), а не мерой кадра.
 ///
-/// Сам запрет при этом проверяется первым утверждением и остаётся: экран
-/// вопроса встаёт под курсором, и щелчок, начатый по прежней кнопке подвала,
-/// не должен достаться чужому ключу (довод целиком — у `ask::ARM`).
+/// Сам запрет при этом проверяется первыми утверждениями и остаётся: экран
+/// вопроса встаёт под курсором, и щелчок, начатый по прежней кнопке подвала или
+/// по значку в трее, не должен достаться чужому ключу (довод целиком — у
+/// `ask::ARM`).
 #[gpui::test]
 async fn answers_arm_exactly_one_second_after_the_question_appears(cx: &mut gpui::TestAppContext) {
     let woken = std::rc::Rc::new(std::cell::Cell::new(false));
-    let (request, at_once, after_arm) = cx.update(|cx| {
+    let (request, hidden, at_once, after_arm) = cx.update(|cx| {
         crate::gui::state::Journal::install(cx, false);
         let ui = Ui::for_test();
         let request = a_waiting_request(ui.cfg.current());
@@ -91,24 +146,48 @@ async fn answers_arm_exactly_one_second_after_the_question_appears(cx: &mut gpui
         let flag = woken.clone();
         cx.observe(&entity, move |_, _| flag.set(true)).detach();
 
-        // Вопрос ПРИШЁЛ — ровно той дорогой, какой его приносит `Ev::Enroll`.
-        // Приёмник держим живым: отвеченной и брошенной заявки вопрос не
-        // показывает вовсе (`Pending::reachable`).
+        // Вопрос ПРИШЁЛ — ровно той дорогой, какой его приносит `Ev::Enroll`, и
+        // пришёл при спрятанном окне. Приёмник держим живым: отвеченной и
+        // брошенной заявки вопрос не показывает вовсе (`Pending::reachable`).
         let (tx, keep) = tokio::sync::oneshot::channel();
         crate::gui::take_request(cx, crate::gui::Pending::new(request.clone(), tx));
-        let now = std::time::Instant::now();
-        let at_once = enrollment(cx).answers_armed(&request, now);
-        let after_arm = enrollment(cx).answers_armed(&request, now + crate::gui::ask::ARM);
+        let came = std::time::Instant::now();
+        // Минута в трее: часам идти не от чего — человек вопроса не видел.
+        let hidden = enrollment(cx).answers_armed(&request, came + std::time::Duration::from_secs(60));
+
+        // Окно открылось — тем же зовом, каким его открывает `show_window`.
+        let seen = std::time::Instant::now();
+        crate::gui::state::enroll::question_became_visible(cx, seen);
+        let at_once = enrollment(cx).answers_armed(&request, seen);
+        let after_arm = enrollment(cx).answers_armed(&request, seen + crate::gui::ask::ARM);
         drop(keep);
-        (request, at_once, after_arm)
+        (request, hidden, at_once, after_arm)
     });
 
-    assert!(!at_once, "вопрос только что встал — ответов ещё нет: {request:?}");
-    assert!(after_arm, "ответы обязаны быть через `ARM` после ПРИХОДА вопроса, а не через такт опроса после первого кадра: {request:?}");
+    assert!(!hidden, "заявка ждала в трее минуту — часам идти не от чего, ответов нет: {request:?}");
+    assert!(!at_once, "вопрос стал виден только что — ответов ещё нет: {request:?}");
+    assert!(after_arm, "ответы обязаны быть через `ARM` после ПОЯВЛЕНИЯ вопроса, а не через такт опроса после первого кадра: {request:?}");
 
     // Часы исполнителя двигаются на `ARM` — и сущность будит себя сама.
     woken.set(false);
     cx.executor().advance_clock(crate::gui::ask::ARM);
     cx.executor().run_until_parked();
     assert!(woken.get(), "к сроку сущность обязана позвать кадр сама — такта, который бы её разбудил, больше нет");
+
+    // **А что часы пускает именно ПОЯВЛЕНИЕ ОКНА — устройством**: настоящего
+    // окна в прогоне нет (`show_window` открывает флайаут рабочего стола), и
+    // проверить это живьём нечем. Тем же приёмом стоят сторожа проводки в
+    // `panel.rs` и сторож состава рядом.
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // Дерева исходников рядом с бинарником прогона может не быть вовсе —
+    // сторожить тогда нечего (тот же довод, что у сторожа состава).
+    if src.is_dir() {
+        let text = std::fs::read_to_string(src.join("gui/window.rs")).expect("исходник `gui/window.rs` читается");
+        let body = text.split_once("pub fn show_window").expect("объявление `show_window` на месте").1;
+        let body = body.split_once("\n}\n").map_or(body, |(inside, _)| inside);
+        assert!(
+            body.contains("question_became_visible(cx,"),
+            "часы тихой секунды пускает появление окна — выброси этот зов, и вопрос из трея встанет под курсором с кнопками: {body}"
+        );
+    }
 }

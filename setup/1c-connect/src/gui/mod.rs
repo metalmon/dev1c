@@ -1154,8 +1154,13 @@ pub fn run_op(cx: &mut App, which: Which) {
     // Подсказка фазы сразу, а не через TOOLTIP_EVERY: иначе первые 60 с
     // новой операции висела бы подсказка от прежней (или «подключён»).
     ui.tooltip_at = Some(now);
-    mark_journal_read(cx);
+    // Заголовок — ПЕРЕД обнулением непрочитанного, как было до переезда:
+    // человек сам открыл работу и вкладку, и свой же заголовок находкой ему не
+    // объявляют. Поменяй порядок — при щелчке из трея (окно спрятано) на
+    // вкладке загорелось бы «Журнал 1» за строку, которую он только что
+    // заказал.
     note_line(cx, head_line(which.title()));
+    mark_journal_read(cx);
     // «Установить» — та же настройка, что `1c-connect install`: выводимые
     // значения считаются здесь один раз и уезжают в toml, а дальше читаются
     // только оттуда (спека, «программа не выдумывает адресов»).
@@ -1839,8 +1844,10 @@ pub fn run_check(cx: &mut App) {
     let ui = cx.global_mut::<Ui>();
     ui.busy = Some(Busy::Check);
     ui.tab = Tab::Log;
-    mark_journal_read(cx);
+    // Порядок тот же, что у `run_op` выше, и по тому же доводу: свой заголовок
+    // человеку находкой не объявляют.
     note_line(cx, head_line("Проверка"));
+    mark_journal_read(cx);
     cx.refresh_windows();
     let ui = cx.global_mut::<Ui>();
     if let Some(gen) = request_check(ui, Instant::now()) {

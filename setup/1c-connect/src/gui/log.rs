@@ -168,18 +168,13 @@ pub fn licence_line(state: crate::licence::State) -> Option<Line> {
 pub fn note_licence_change(cx: &mut App) {
     let state = crate::licence::state_now();
     // Метка «о чём уже сказано» живёт в сущности журнала, и решает по ней она
-    // сама (`JournalData::note_licence`): смена срока меняет состояние, о
-    // котором говорят, и `notify` тут законен — а несмена не меняет ничего, и
-    // кадра не стоит.
+    // сама (`JournalData::note_licence`). `notify` на саму метку НЕ зовётся,
+    // как и на прочие метки «уже сказано»: с экрана её не видно, решений по
+    // ней не принимают (докстрока поля), а видно СТРОКУ — и кадр просит она
+    // сама, ниже. Кадр на невидимое — это ровно те лишние перерисовки, от
+    // которых уходим.
     let journal = cx.global::<Journal>().0.clone();
-    let changed = journal.update(cx, |data, cx| {
-        let changed = data.note_licence(state);
-        if changed {
-            cx.notify();
-        }
-        changed
-    });
-    if !changed {
+    if !journal.update(cx, |data, _| data.note_licence(state)) {
         return;
     }
     if let Some(line) = licence_line(state) {

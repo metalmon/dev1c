@@ -5,8 +5,17 @@
 //! 9.11: четыре вещи в 380 точек не лезли, и итог ушёл в журнал.
 //!
 //! Окно пересобирается на каждый показ, поэтому `Panel` держит только
-//! сущности полей, фокус и прокрутку журнала; всё остальное читается из
-//! глобала `Ui` в `render`. Изменили `Ui` — `cx.refresh_windows()`.
+//! сущности полей, фокус и прокрутку журнала; всё остальное читается в
+//! `render` у СУЩНОСТЕЙ состояния (`state::journal`, `link`, `facts`,
+//! `enroll`, `view`) и у глобала `Ui` — там остались только ручки (комплект,
+//! настройки, трей, узел, канал) и ни одного поля, которое рисуется само.
+//!
+//! **Кадр просит тот, кто переменил, и просит его у своей сущности**
+//! (`cx.notify()`), а не перерисовкой всего окна: `cx.refresh_windows()` в
+//! продукте `gui` больше нет ни одного, и за этим смотрит проба
+//! (`state::tests::the_window_is_never_refreshed_wholesale`). Правка полей
+//! самой `Panel` (выбор строки, свёрнутость, правка имени) — тоже перемена на
+//! экране, и `cx.notify()` на неё зовётся там же, где правка (`Panel::select`).
 
 use crate::cfg;
 use crate::cfg::Connection;
@@ -2848,7 +2857,6 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 focus.focus(window, cx);
                 cx.notify();
             });
-            cx.refresh_windows();
         }
         // Удалить — вопрос первым, отказ предусловий раньше вопроса: нет
         // смысла спрашивать «удалить?» про то, что и так откажет
@@ -2877,8 +2885,9 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 // достижим только изнутри `Proceed`.
                 let stop_session_first = match delete_on_confirm(cx.global::<Ui>(), conn(cx), &name) {
                     DeleteOnConfirm::Blocked(why) => {
+                        // Кадра не просим: на экране от отказа меняется ровно
+                        // одна строка журнала, и кадр за неё зовёт она сама.
                         gui::note_line(cx, Line { kind: Kind::Fail, text: why });
-                        cx.refresh_windows();
                         return;
                     }
                     DeleteOnConfirm::Proceed { stop_session_first } => stop_session_first,
@@ -2947,7 +2956,11 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                         }
                     }
                 }
-                cx.refresh_windows();
+                // Кадра не просим: список карточек перерисовывает перевязка
+                // выбора (`Panel::select` зовёт `cx.notify()` сама — у удачи она
+                // стоит прямо здесь), вердикт готовности — `run_readiness`,
+                // сеанс — `start_session`, а каждый отказ приезжает своей
+                // строкой журнала.
             });
         }
         // Код берётся из ПОЛЯ открытой карточки — другого места у него нет: он разовый ввод, в настройки не попадает (`Fields::code`).
@@ -2964,12 +2977,15 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
             if typed.is_empty() {
                 let focus = code.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
-                cx.refresh_windows();
+                // Кадра не просим: перевод фокуса окно перерисовывает сам
+                // (`Window::focus` зовёт `refresh` внутри), и больше тут не
+                // меняется ничего.
                 return;
             }
             dial_card(cx, subject, &typed);
+            // Кадра не просим: про звонок говорит строка журнала (`dial_card`),
+            // а опустевшее поле — своя сущность ввода (`set_value`).
             code.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-            cx.refresh_windows();
         }
         LinkAct::ShowCode | LinkAct::NewCode => {
             let fresh = act == LinkAct::NewCode;
@@ -3006,15 +3022,18 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 }
                 Err(e) => Line { kind: Kind::Fail, text: e },
             };
+            // Кадра не просим: за код его зовёт запись просьбы выше
+            // (`enrollment_change`), за строку — сама строка.
             gui::note_line(cx, line);
-            cx.refresh_windows();
         }
         // **Выдать новый ключ для агента**: сама выдача и слова — в `new_agent_key` (она же проверяется прогоном), здесь только
         // проводка. Поле ключа наполнит отрисовка (`sync_for_agent`), тем же путём, каким это делает поле кода: править поля из
         // обработчика кнопки в карточке нельзя — панель в этот миг занята.
         LinkAct::NewAgentKey => {
+            // Кадра не просим: новый ключ кладёт в снимок сама выдача
+            // (`new_agent_key` → `enrollment_change`), а слова о нём — строка
+            // журнала оттуда же.
             new_agent_key(cx, subject);
-            cx.refresh_windows();
         }
         // **Пустить агента**: приём открывает поток узла (`Peer::let_agent_in`), а окно говорит словами и переводит поле кода на
         // вид «код агента». Самого кода здесь не ждём: он появится в карточке той отрисовкой, на которой дверь встанет
@@ -3043,8 +3062,10 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
                 }
                 None => Line { kind: Kind::Warn, text: crate::peer::NOT_READY.to_string() },
             };
+            // Кадра не просим: за вид поля его зовёт запись признака выше
+            // (`enrollment_change`), за слова — сама строка. Код агентской двери
+            // приедет той отрисовкой, на которой дверь встанет (`agents_now`).
             gui::note_line(cx, line);
-            cx.refresh_windows();
         }
         // Запись карточки держит сама панель (`Panel::save_card`): ей нужны
         // поля, вопрос про смену базы и `original`.
@@ -3071,7 +3092,9 @@ fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
         }
         Err(e) => gui::note_line(cx, Line { kind: Kind::Fail, text: e }),
     }
-    cx.refresh_windows();
+    // Кадра не просим: выросший список и открытую на нём карточку показывает
+    // сама перевязка выбора (`Panel::select` → `cx.notify()`), а отказ приезжает
+    // своей строкой журнала.
 }
 
 /// Группа карточки — то, что человек видит одним куском.
@@ -3216,9 +3239,9 @@ pub fn axis_plan(q: Question, answer: &'static str, is_current: bool, was_local:
 /// переключить»): подписи папки и профиля читают `self.original`, а не `cx.global::<Ui>().cfg`, — без неё запись в файл уходила
 /// верно, а открытая карточка правки не видела вовсе, хотя окно честно перерисовывалось тем же, прежним видом.
 ///
-/// Отказ трея называет, что именно идёт (`tray::busy_refusal`), и перерисовывает окно сам: на этой ветви больше никто не
-/// перерисовывает, и человек щёлкнул бы впустую. На УДАЧНОМ пути трея перевязка и перерисовка — его собственные, и звать их
-/// второй раз нечего, поэтому шаг трея всегда последний.
+/// Отказ трея называет, что именно идёт (`tray::busy_refusal`), и кадр за него просит сама строка журнала: на этой ветви больше
+/// ничего на экране не меняется, а молчание человек прочитал бы как щелчок впустую. На УДАЧНОМ пути трея перевязка и кадр — его
+/// собственные, и звать их второй раз нечего, поэтому шаг трея всегда последний.
 fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
     for step in plan {
         let wrote = match &step {
@@ -3242,13 +3265,15 @@ fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
             }
         };
         if let Err(e) = wrote {
+            // Кадр просит сама строка — записи не случилось, и на экране больше
+            // не переменилось ничего.
             gui::note_line(cx, Line { kind: Kind::Fail, text: e });
-            cx.refresh_windows();
             return;
         }
         sync_card_topology(cx, name);
     }
-    cx.refresh_windows();
+    // Кадра не просим: перевязка снимка зовёт его сама (`sync_card_topology` →
+    // `cx.notify()` панели), и зовёт на каждом шаге плана.
 }
 
 /// Ответ на вопрос карточки: решение считается (`axis_plan`), потом исполняется (`perform_axis`). Одна дверь на все пять.
@@ -3990,6 +4015,14 @@ impl Panel {
         self.renaming = false;
         let host = resolve_selected(cfg, &self.selected).clone();
         self.adopt_fields(&host, window, cx);
+        // **Кадр просит сама перевязка, а не четверо зовущих** (задача 6).
+        // Правятся тут три поля ПАНЕЛИ — выбранная строка, свёрнутость и правка
+        // имени, — и все три на экране: панель о себе известить обязана она, та
+        // же, что их пишет. Прежде этого не делал никто: трое из четырёх
+        // зовущих стояли под `cx.refresh_windows()`, и сними его у одного, этот
+        // переход молча не перерисовался бы. Выход по «та же строка» выше —
+        // раньше этой строки нарочно: там не переменилось ничего.
+        cx.notify();
     }
 
     /// Разошлись ли поля открытой карточки с сохранённым — и чем именно
@@ -4265,8 +4298,13 @@ impl Panel {
             let Some(panel) = cx.global::<Ui>().panel.clone() else { return };
             panel.update(cx, |this, cx| {
                 this.write(to_write, cx);
+                // Кадр — тем же зовом и в том же месте, что у ветви без
+                // вопроса выше: запись сдвинула точку отсчёта (`self.original`),
+                // а по ней считается и подпись главной кнопки, и запертость
+                // «Сохранить». Прежде за обе ветви это делал
+                // `cx.refresh_windows()` снаружи.
+                cx.notify();
             });
-            cx.refresh_windows();
         });
     }
 
@@ -4680,9 +4718,13 @@ impl Panel {
                                 // Что ей дано — словами: без этой строки сторона с правом записи выглядела в точности как та,
                                 // которой разрешено только читать (спека 6 ревью задач 6 и 7). Теперь слова идут во всю ширину.
                                 .child(div().min_w_0().text_size(px(12.)).text_color(caption).child(p.access))
+                                // Кадра не просим: отозванная сторона пропадает
+                                // из списка кадром самого отзыва
+                                // (`revoke_party` → `enrollment_update` с
+                                // `cx.notify()` по удаче), а отказ приезжает
+                                // своей строкой журнала.
                                 .child(parts::button_wide(("revoke", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
                                     revoke_party(cx, &card, key);
-                                    cx.refresh_windows();
                                 }))),
                         );
                     }
@@ -4703,9 +4745,11 @@ impl Panel {
                         // клиент лежат в разных хранилищах, а кнопка у них одна (спека, 2.5).
                         let who = row.who();
                         let revoke = row.has_button().then(|| {
+                            // Кадра не просим — тот же довод, что у отзыва
+                            // стороны выше: пропавшую строку показывает кадр
+                            // самого отзыва (`revoke_allowed`).
                             parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
                                 revoke_allowed(cx, &who);
-                                cx.refresh_windows();
                             }))
                         });
                         if n > 0 || parties_above > 0 {
@@ -4904,8 +4948,7 @@ impl Render for Panel {
         self.sync_for_agent(window, cx);
 
         let d = conn(cx);
-        let ui = cx.global::<Ui>();
-        let (tab, busy, link) = (ui.tab, d.busy, d.link.clone());
+        let (tab, busy, link) = (gui::view(cx).tab, d.busy, d.link.clone());
         let ready = gui::readiness(cx).verdict.clone();
         // Бейдж считает ЖИВОЙ набор, а не снимок последней проверки (решение
         // 6 спеки): снимок и был тем расхождением, ради которого всё
@@ -4959,8 +5002,9 @@ impl Render for Panel {
         // не теряет.
         // **Вопрос, который сейчас стоит на экране** — один (`asking_now`, там правило и его довод). Считается ДО сборки окна:
         // от него зависит, собирать ли вкладки и подвал вовсе.
-        let asking = asking_now(ui, gui::enrollment(cx)).map(|(r, others, left)| {
-            (crate::gui::ask::ask_of(&r, &ui.cfg, others, left), r.card_name().map(str::to_string), r.who.clone(), r)
+        let asking = asking_now(cx.global::<Ui>(), gui::enrollment(cx)).map(|(r, others, left)| {
+            let cfg = cx.global::<Ui>().cfg.clone();
+            (crate::gui::ask::ask_of(&r, &cfg, others, left), r.card_name().map(str::to_string), r.who.clone(), r)
         });
         // Отметку показа отрисовка больше НЕ ставит (задача 5): часы тихой секунды заводит приход вопроса
         // (`note_question_on_screen`), а здесь остаётся один вопрос — пора ли показывать ответы. Отрисовка ничего не пишет: так
@@ -5098,7 +5142,9 @@ impl Render for Panel {
             .children([KitTab::new().label("Связь"), tools_tab, log_tab])
             .on_click(cx.listener(|_, i: &usize, _, cx| {
                 let Some(t) = gui::Tab::ALL.get(*i).copied() else { return };
-                cx.global_mut::<Ui>().tab = t;
+                // Кадр — по ответу: щелчок по уже открытой вкладке экрана не
+                // меняет ни на знак (`ViewData::set_tab`).
+                gui::view_change(cx, |v| v.set_tab(t));
                 if t == gui::Tab::Log {
                     gui::mark_journal_read(cx);
                 }
@@ -5106,7 +5152,6 @@ impl Render for Panel {
                 if t == gui::Tab::Tools {
                     gui::refresh_project(cx);
                 }
-                cx.refresh_windows();
             }));
 
         let body: AnyElement = match tab {
@@ -5180,8 +5225,10 @@ impl Render for Panel {
                                                 (ui.cfg.clone(), ui.panel.clone())
                                             };
                                             let Some(panel) = panel else { return };
+                                            // Кадра не просим: переход на другую
+                                            // строку показывает сама перевязка
+                                            // (`Panel::select` → `cx.notify()`).
                                             panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
-                                            cx.refresh_windows();
                                         },
                                     );
                                 }
@@ -5336,7 +5383,10 @@ impl Render for Panel {
                 // Карточки git («репозиторий», «неотправленных коммитов», «последняя отправка») — рассказ о выгрузке исходников,
                 // которой у бизнес-пользователя нет: та же ось, что у фактов набора (`verify::for_the_developer`) и у состава
                 // кнопок. Его папка видна там, где он её и задаёт, — полем «Папка документов» в карточке.
-                let mut rows = if developer { project_rows(ui.project.as_ref()) } else { Vec::new() };
+                // Каталог проекта — у сущности вида, и читается он тут же,
+                // прямо в отрисовке: кадр от неё теперь зависит, и `notify`
+                // из `Ev::Project` перерисует вкладку сам.
+                let mut rows = if developer { project_rows(gui::view(cx).project.as_ref()) } else { Vec::new() };
                 // Пустая вкладка — всегда наша вина, а не состояние человека
                 // (заказчик 31.10: «почему пока не включили эта вкладка
                 // пуста? зачем включать, если нет инструментов?»). Оба списка
@@ -5747,15 +5797,18 @@ impl Render for Panel {
                         .when(armed, |d| {
                             d.child({
                                 let (name, who) = (name.clone(), who.clone());
+                                // Кадра не просим: ответ человека снимает вопрос
+                                // с экрана кадром самой сущности зачисления
+                                // (`answer_request` → `note_question`), а слова
+                                // об исходе — строкой журнала оттуда же.
                                 KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
                                     gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Deny);
-                                    cx.refresh_windows();
                                 })
                             })
                             .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
+                                // Кадра не просим — тот же довод, что у «Отклонить» выше.
                                 move |_, _, cx| {
                                     gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Allow);
-                                    cx.refresh_windows();
                                 },
                             ))
                         }),
@@ -5920,7 +5973,7 @@ mod tests {
             assert_eq!(axis_plan(Question::Profile, "developer", current, false), vec![keys(&[("profile", "developer")])]);
         }
 
-        // Шаг трея — всегда последний: на удачном пути он сам перевязывает снимок и перерисовывает окно.
+        // Шаг трея — всегда последний: на удачном пути он сам перевязывает снимок, а перевязка и зовёт кадр.
         for plan in [
             axis_plan(Question::Topology, "dial", true, true),
             axis_plan(Question::Mode, "tunnel", true, false),

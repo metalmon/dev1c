@@ -550,21 +550,12 @@ fn the_tray_tooltip_and_the_card_agree_while_the_switch_is_off() {
     }
 }
 
-#[test]
-fn tick_redraws_when_the_window_is_open_or_something_changed() {
-    // Окно открыто и в покое — минуты в карточке связи всё равно не
-    // должны стоять, та считает их сама от `since.elapsed()`.
-    assert!(tick_redraw(true, false, false, REDRAW_IDLE));
-    // Но не чаще прежнего шага такта (Important 4, п. 4): сам такт стал
-    // секундным, а перерисовка от этого учащаться не должна.
-    assert!(!tick_redraw(true, false, false, Duration::from_secs(1)));
-    // Окно спрятано и тихо — перерисовывать нечего.
-    assert!(!tick_redraw(false, false, false, Duration::MAX));
-    // Спрятано, но пришли новые данные или идёт операция — всё равно да,
-    // и срок тут ни при чём.
-    assert!(tick_redraw(false, true, false, Duration::ZERO));
-    assert!(tick_redraw(false, false, true, Duration::ZERO));
-}
+// Проба снятого `tick_redraw` уехала в `state::link::tests`
+// (`the_clock_runs_only_while_the_progress_card_is_alive`), и одно её
+// утверждение уехало исправленным: кадра открытому окну в покое оно требовало
+// ради счётчика минут, которого на экране нет (довод — там же, у пробы).
+// Второе — «не чаще прежнего шага» — ушло вместе с порогом: порога больше нет,
+// потому что нет и самой перерисовки по сроку.
 
 #[test]
 fn a_panicking_worker_still_reports_the_end_of_the_work() {

@@ -139,6 +139,9 @@ fn the_global_holds_the_entity_and_a_write_reaches_a_read(cx: &mut gpui::TestApp
     cx.update(|cx| {
         Journal::install(cx, false);
         cx.set_global(Ui::for_test());
+        // Вид — рядом: `note_line` спрашивает у него открытую вкладку, чтобы
+        // решить, растёт ли непрочитанное (задача 6).
+        crate::gui::state::View::install(cx);
         crate::gui::note_line(cx, Line { kind: Kind::Ok, text: "готово".into() });
         let lines = crate::gui::journal_lines(cx);
         assert_eq!(lines.len(), 1, "строка доехала до чтения через сущность");
@@ -160,9 +163,11 @@ fn the_global_holds_the_entity_and_a_write_reaches_a_read(cx: &mut gpui::TestApp
 fn a_selected_log_tab_alone_does_not_hold_the_badge(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         Journal::install(cx, false);
-        let mut ui = Ui::for_test();
-        ui.tab = Tab::Log;
-        cx.set_global(ui);
+        cx.set_global(Ui::for_test());
+        // Вкладка уехала в сущность вида (задача 6), и ставится она той же
+        // дорогой, какой это делает окно.
+        crate::gui::state::View::install(cx);
+        crate::gui::view_update(cx, |v, _| v.tab = Tab::Log);
         // Окна нет — вкладка «на виду» сама по себе не считается: бейдж
         // растёт, пока окно спрятано, даже если вкладка выбрана та.
         crate::gui::note_line(cx, Line { kind: Kind::Ok, text: "при спрятанном окне".into() });

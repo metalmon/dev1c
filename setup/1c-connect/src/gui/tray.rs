@@ -7,7 +7,7 @@ use super::{
     badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, conn, conn_update, descriptor_changed,
     ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
     save_tray_ceiling, save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme,
-    toggle_agent, toggle_link, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
+    toggle_agent, toggle_link, view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
 use crate::editors;
@@ -812,7 +812,7 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
             if let Some(tray) = &cx.global::<Ui>().tray {
                 tray.set_agents();
             }
-            cx.global_mut::<Ui>().tab = tab_for_unsaved_switch();
+            view_change(cx, |v| v.set_tab(tab_for_unsaved_switch()));
             window::show_window(cx);
         }
         ModeWrite::Failed(e) => {
@@ -822,8 +822,10 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
             // выше).
         }
     }
+    // Кадра не просим: перевязка снимка зовёт его сама (`sync_card_topology` →
+    // `cx.notify()` панели), вкладка — своим ответом выше, а каждый исход
+    // приезжает своей строкой журнала.
     super::panel::sync_card_topology(cx, &name);
-    cx.refresh_windows();
 }
 
 /// Перецикл сеанса на уже переписанных параметрах — общий хвост смены
@@ -1063,8 +1065,9 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     // до решения, второй раз его в записи не читают.
     let name = match apply_switch_current_decision(conn(cx), name) {
         ApplySwitchCurrent::Blocked(why) => {
+            // Кадр просит сама строка — записи не случилось, и на экране больше
+            // не переменилось ничего.
             note_line(cx, Line { kind: Kind::Fail, text: why });
-            cx.refresh_windows();
             return;
         }
         ApplySwitchCurrent::Proceed(name) => name,
@@ -1072,8 +1075,8 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     let written = match write_switch_current(cx, &name) {
         Ok(w) => w,
         Err(e) => {
+            // То же, что у отказа выше: кадр просит строка.
             note_line(cx, Line { kind: Kind::Fail, text: e });
-            cx.refresh_windows();
             return;
         }
     };
@@ -1099,7 +1102,11 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     // оставались от A: уверяющая подпись сверху делает старые факты не
     // просто устаревшими, а убедительными.
     crate::gui::refresh_project(cx);
-    cx.refresh_windows();
+    // Кадра не просим: перецикл сеанса зовёт его сам (`stop_session`/
+    // `start_session` пишут сеанс через `conn_update` с `cx.notify()`, а
+    // `run_readiness` — вердикт), и ещё один приходит от счётчика живых проб
+    // проекта (`refresh_project`). Кто в списке «текущий», отрисовка читает у
+    // настроек заново на том же кадре.
 }
 
 /// Результат `write_switch_current`: `Ctx`, с которым обязан быть позван
@@ -1393,16 +1400,16 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
             // В режиме «публикует платформа 1С» там же появляется поле
             // «Адрес публикации», которое этот режим и требует, — иначе до
             // него было не добраться вовсе.
-            cx.global_mut::<Ui>().tab = tab_for_unsaved_switch();
+            view_change(cx, |v| v.set_tab(tab_for_unsaved_switch()));
             window::show_window(cx);
         }
     }
     // Обе ветви — и удачная запись, и `save_tray_key` — оставляют в `ui.cfg`
     // новую публикацию, значит и снимок открытой карточки обязан её увидеть
     // (см. докстроку). Тот же порядок, что у `apply_mode`: перевязка
-    // последней, перед перерисовкой.
+    // последней — она же и зовёт кадр (`cx.notify()` панели), своего здесь
+    // больше нет.
     super::panel::sync_card_topology(cx, &name);
-    cx.refresh_windows();
 }
 
 /// Записать потолок записи и сообщить об этом уже работающему ребёнку — без
@@ -1501,7 +1508,7 @@ fn apply_access(cx: &mut App, access: &'static str) {
             // toml руками (`adopt_cfg`); не лёг — не дойдёт, и журнал обязан
             // сказать это прямо, не создавая видимость защиты.
             note_line(cx, Line { kind: Kind::Fail, text: access_not_applied_line(&e) });
-            cx.global_mut::<Ui>().tab = tab_for_unsaved_switch();
+            view_change(cx, |v| v.set_tab(tab_for_unsaved_switch()));
             window::show_window(cx);
             // Трей отражает ФАКТИЧЕСКИЙ потолок — то, что реально лежит в
             // `ui.cfg` после перечитывания файла показом окна выше
@@ -1513,7 +1520,10 @@ fn apply_access(cx: &mut App, access: &'static str) {
             }
         }
     }
-    cx.refresh_windows();
+    // Кадра не просим: про удачу и про отказ говорят строки журнала, вкладку
+    // открывает её собственный ответ, а галочка потолка стоит в ТРЕЕ. Поле
+    // потолка в окне читает `ui.cfg`, перечитанный показом окна (`adopt_cfg`),
+    // и показ этот идёт тем же нажатием.
 }
 
 /// Левый щелчок (отжатие кнопки) по значку — показать окно (открыть или
@@ -1533,14 +1543,15 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
         MenuAction::Toggle => toggle_link(cx),
         MenuAction::Check => {
             window::show_window(cx);
-            cx.global_mut::<Ui>().tab = Tab::Log;
+            // Кадр за вкладку просит она сама (`set_tab` по ответу), и ветви
+            // «идёт проверка» больше нечего добавить: прежде она звала
+            // `refresh_windows` ровно ради этой строки.
+            view_change(cx, |v| v.set_tab(Tab::Log));
             // Пока проверка (или установка) идёт, пункт меню только
             // показывает вкладку: второй прогон поверх первого путал бы
             // `busy` и писал бы отчёт дважды.
             if conn(cx).busy.is_none() {
                 run_check(cx);
-            } else {
-                cx.refresh_windows();
             }
         }
         MenuAction::Access(access) => {

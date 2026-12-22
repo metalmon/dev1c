@@ -380,7 +380,7 @@ pub fn show_window(cx: &mut App) {
             let ui = cx.global_mut::<Ui>();
             ui.window = Some(handle);
             ui.panel = Some(panel);
-            let on_log = ui.tab == Tab::Log;
+            let on_log = super::view(cx).tab == Tab::Log;
             // Окно открылось сразу на «Журнале» — строки, набежавшие пока оно
             // было спрятано, теперь на виду, бейджу их считать нечего.
             if on_log {

@@ -260,22 +260,27 @@ fn a_progress_event_moves_phase_and_seen() {
     let r = d.progress.as_ref().unwrap();
     assert_eq!(r.phase, Phase::Push);
     assert_eq!(r.seen, now);
-    // `dirty` остался в `Ui` (задача 6) и ставится вызывающим — `handle`;
-    // стережёт эту половину проба ниже, через настоящее событие.
+    // Вторую половину — «а чем доедет кадр» — стережёт проба ниже, через
+    // настоящее событие.
 }
 
-/// **Шов `Ev::Progress` → `ui.dirty`, и он обязан быть под пробой** (находка
-/// Important ревью задачи 3). Карточка хода про себя `cx.notify()` НЕ зовёт
-/// — и это законно ровно потому, что кадр приходит другим путём: `handle`
-/// взводит `dirty`, а показывает фазу такт (спека, «Троттлинг»). Довод
-/// держится на этой одной строке в `handle`, и без пробы её удаление не
-/// уронило бы ничего: `on_progress` выше правит только карточку, а
-/// уцелевший `assert!(dirty)` у соседки проверяет `on_line` — другой путь.
+/// **Шов `Ev::Progress` → кадр, и он обязан быть под пробой** (находка
+/// Important ревью задачи 3). Карточка хода про себя `cx.notify()` НЕ зовёт —
+/// и это законно ровно потому, что кадр приходит другим путём: пока операция
+/// идёт, его просит такт (спека, «Троттлинг»).
+///
+/// **Путь этот задачей 6 стал короче, и проба переписана под него, а не
+/// снята.** Прежде `handle` взводил `ui.dirty`, а такт читал отметку и
+/// перерисовывал ВСЁ окно; отметки больше нет — такт зовёт кадр у сущности
+/// связи по её собственному ответу (`LinkData::clock_runs`). Утверждение
+/// осталось тем же: после события такту ЕСТЬ чем позвать кадр, и держится оно
+/// по-прежнему на одной строке проводки — только теперь это `conn_update` в
+/// `handle`, кладущий фазу в живую карточку хода, а не присваивание в глобал.
 ///
 /// Поэтому проба идёт СКВОЗЬ событие (`handle`), а не мимо: предмет здесь —
-/// проводка, а не арифметика.
+/// проводка, а не арифметика (её проверяет соседка выше, по `on_progress`).
 #[test]
-fn a_progress_event_arms_the_redraw_the_card_does_not_ask_for() {
+fn a_progress_event_leaves_the_tick_something_to_draw() {
     let now = Instant::now() + Duration::from_secs(3600);
     in_app_with(
         |_| {},
@@ -283,11 +288,9 @@ fn a_progress_event_arms_the_redraw_the_card_does_not_ask_for() {
             conn_of(cx, |d| {
                 d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Decompile, seen: now, stale_noted: false })
             });
-            // Вводная: взводить нечего, пока событие не пришло.
-            cx.global_mut::<Ui>().dirty = false;
             super::super::handle(Ev::Progress(Progress { phase: Phase::Push, done: None, total: None, note: "x".into() }), cx);
             assert_eq!(conn(cx).progress.as_ref().unwrap().phase, Phase::Push, "фаза не доехала до карточки хода");
-            assert!(cx.global::<Ui>().dirty, "кадр не взведён: карточка хода `notify` не зовёт, и показать её будет нечем");
+            assert!(conn(cx).clock_runs(), "такту нечем позвать кадр: карточка хода `notify` не зовёт, и показать фазу будет нечем");
         },
     );
 }
@@ -320,7 +323,10 @@ fn a_line_during_an_operation_reaches_the_journal_and_moves_seen() {
             );
             let r = conn(cx).progress.as_ref().map(|r| r.seen);
             assert_eq!(r, Some(now));
-            assert!(cx.global::<Ui>().dirty);
+            // И кадру на эту строку есть кому прийти: пока карточка хода жива,
+            // его просит такт (задача 6; прежде здесь стояла отметка
+            // `ui.dirty`, которую взводил сам `on_line`).
+            assert!(conn(cx).clock_runs());
         },
     );
 }

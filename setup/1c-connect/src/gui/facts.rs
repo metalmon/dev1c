@@ -423,9 +423,10 @@ pub fn tick_facts(cx: &mut App, now: Instant, window_open: bool) {
     //
     // **Перерисовки здесь нет и не было.** Граница с задачей 6 проходит по
     // вопросу, а не по слову «такт»: эта половина решает «пора ли ПОСЧИТАТЬ»
-    // (`cheap_at`, `cheap_pending`), а «пора ли ПЕРЕРИСОВАТЬ» решает
-    // `tick_redraw` своими `redraw_at`/`dirty`, в `tick` выше по файлу
-    // `mod.rs`. Общего состояния у этих двух половин нет ни одного поля.
+    // (`cheap_at`, `cheap_pending`), и больше ничего. Вопроса «пора ли
+    // ПЕРЕРИСОВАТЬ» в программе больше нет вовсе: кадр просит та сущность, чьё
+    // состояние переменилось, а у такта от прежнего решения остался один опрос
+    // часов карточки хода (`LinkData::clock_runs`).
     let slow = if window_open { SLOW_OPEN } else { SLOW_HIDDEN };
     let Some(whole) = readiness_update(cx, |f, _| f.begin_cheap(now, slow)) else { return };
     spawn_cheap(cx.global::<Ui>(), conn(cx), whole);

@@ -331,9 +331,10 @@ pub fn line_of(e: &Event) -> Option<Line> {
 /// `1c-connect.log` говорят одним текстом.
 fn note_line_counting(cx: &mut App, mut line: Line, counts_as_unread: bool) {
     line.text = capitalized(&line.text);
-    let ui = cx.global::<Ui>();
-    let kit = ui.kit.clone();
-    let on_screen = ui.tab == Tab::Log && ui.window.is_some();
+    let kit = cx.global::<Ui>().kit.clone();
+    // Открытая вкладка живёт в сущности вида (задача 6), а ручка окна —
+    // по-прежнему в `Ui`: оба чтения неизменяемые, и держать их разом можно.
+    let on_screen = super::view(cx).tab == Tab::Log && cx.global::<Ui>().window.is_some();
     let journal = cx.global::<Journal>().0.clone();
     journal.update(cx, |data, cx| {
         // Строка ложится в список при любом исходе склейки, поэтому `push`

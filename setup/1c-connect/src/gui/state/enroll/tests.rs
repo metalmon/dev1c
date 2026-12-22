@@ -140,6 +140,9 @@ async fn answers_arm_exactly_one_second_after_the_question_appears(cx: &mut gpui
         let request = a_waiting_request(ui.cfg.current());
         cx.set_global(ui);
         Enrollment::install(cx, EnrollmentData::default());
+        // Вид — рядом: строка журнала об исходе спрашивает у него открытую
+        // вкладку (задача 6).
+        crate::gui::state::View::install(cx);
 
         // Будильник сущности: кадр, который приходит САМ, без такта.
         let entity = cx.global::<Enrollment>().0.clone();

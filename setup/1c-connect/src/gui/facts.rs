@@ -403,11 +403,15 @@ pub fn apply_facts(cx: &mut App, gen: u64, facts: Vec<Check>) -> bool {
         // Сама занятость уехала в сущность связи, и гасит её запись ниже:
         // решение прежнее до буквы, переменился один носитель.
     }
-    let quiet = cx.global::<Ui>().check_requested;
+    // Имя по СМЫСЛУ, а не по исходу (мелочь 2 первого круга ревью): отметка
+    // значит «нажатие ждёт громкого показа», и тогда `!check_requested`
+    // читается прямо — отчёта никто не ждёт, гасить «Проверяю…» можно.
+    // Прежнее `quiet` говорило обратное тому, что держало.
+    let check_requested = cx.global::<Ui>().check_requested;
     // Кадр — по ответу записи: «Проверяю…» гаснет на экране, и это перемена;
     // ответ, который гасить нечего, экрана не меняет.
     conn_change(cx, |d| {
-        let done = d.busy == Some(Busy::Check) && !quiet;
+        let done = d.busy == Some(Busy::Check) && !check_requested;
         if done {
             d.busy = None;
         }

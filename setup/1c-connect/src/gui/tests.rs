@@ -15,40 +15,45 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn a_fresh_ui_has_not_run_the_readiness_check_yet() {
-    let ui = Ui::for_test();
-    assert!(matches!(ui.verdict, Verdict::Checking), "{:?}", ui.verdict);
+    // Вердикт уехал в сущность готовности, и начальное его значение — её
+    // (`FactsData::default`). Утверждение то же до буквы: «проверяю», а не
+    // «всё хорошо», — иначе точка была бы зелёной до первого расчёта.
+    let f = FactsData::default();
+    assert!(matches!(f.verdict, Verdict::Checking), "{:?}", f.verdict);
 }
 
 /// Задача 4: `adopt_cfg` зовётся из `window::reread_and_recheck` на каждый
 /// показ окна, и файл на диске к этому моменту мог не измениться ни на байт —
 /// тот же нерасшифрованный пароль читается заново. Без метки «уже сказано»
-/// (`Ui::undecryptable_noted`) строка сыпалась бы в журнал на каждое открытие
+/// (`JournalData::note_undecryptable`) строка сыпалась бы в журнал на каждое открытие
 /// окна; эта проверка сторожит именно переход, а не сам текст строки (его
 /// сторожат тесты `panel::undecryptable_line`).
 #[test]
 fn an_undecryptable_password_is_noted_once_per_load_not_per_show() {
-    let mut ui = Ui::for_test();
-    let warn_count = |ui: &Ui| ui.log.iter().filter(|l| l.kind == Kind::Warn && l.text.contains("пользователя базы")).count();
+    in_app(|cx| {
+        let warn_count =
+            |cx: &App| journal_lines(cx).iter().filter(|l| l.kind == Kind::Warn && l.text.contains("пользователя базы")).count();
 
-    let mut broken = ui.cfg.clone();
-    broken.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password")];
+        let mut broken = cx.global::<Ui>().cfg.clone();
+        broken.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password")];
 
-    adopt_cfg(&mut ui, broken.clone());
-    assert_eq!(warn_count(&ui), 1, "первая загрузка с незакрытым паролем — одна строка");
+        adopt_cfg(cx, broken.clone());
+        assert_eq!(warn_count(cx), 1, "первая загрузка с незакрытым паролем — одна строка");
 
-    // Второй показ перечитывает тот же файл: тот же список, строка не повторяется.
-    adopt_cfg(&mut ui, broken.clone());
-    assert_eq!(warn_count(&ui), 1, "повторный показ того же состояния не добавляет вторую строку");
+        // Второй показ перечитывает тот же файл: тот же список, строка не повторяется.
+        adopt_cfg(cx, broken.clone());
+        assert_eq!(warn_count(cx), 1, "повторный показ того же состояния не добавляет вторую строку");
 
-    // Пароль ввели заново и сохранили — список опустел: молчим, но метку сбрасываем.
-    let mut fixed = broken.clone();
-    fixed.undecryptable = Vec::new();
-    adopt_cfg(&mut ui, fixed);
-    assert_eq!(warn_count(&ui), 1, "починка не добавляет строку");
+        // Пароль ввели заново и сохранили — список опустел: молчим, но метку сбрасываем.
+        let mut fixed = broken.clone();
+        fixed.undecryptable = Vec::new();
+        adopt_cfg(cx, fixed);
+        assert_eq!(warn_count(cx), 1, "починка не добавляет строку");
 
-    // Испортилось снова (другая машина, другая учётка) — строка возвращается.
-    adopt_cfg(&mut ui, broken);
-    assert_eq!(warn_count(&ui), 2, "новая беда после починки — новая строка");
+        // Испортилось снова (другая машина, другая учётка) — строка возвращается.
+        adopt_cfg(cx, broken);
+        assert_eq!(warn_count(cx), 2, "новая беда после починки — новая строка");
+    });
 }
 
 /// Minor ревью задачи 4: список меняется не только «пусто ↔ не пусто» — ко
@@ -59,20 +64,24 @@ fn an_undecryptable_password_is_noted_once_per_load_not_per_show() {
 /// именно переход «одно поле → два поля».
 #[test]
 fn a_second_field_joining_the_list_is_noted_again() {
-    let mut ui = Ui::for_test();
-    let warn_count = |ui: &Ui| {
-        ui.log.iter().filter(|l| l.kind == Kind::Warn && (l.text.contains("пользователя базы") || l.text.contains("базы"))).count()
-    };
+    in_app(|cx| {
+        let warn_count = |cx: &App| {
+            journal_lines(cx)
+                .iter()
+                .filter(|l| l.kind == Kind::Warn && (l.text.contains("пользователя базы") || l.text.contains("базы")))
+                .count()
+        };
 
-    let mut one = ui.cfg.clone();
-    one.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password")];
-    adopt_cfg(&mut ui, one);
-    assert_eq!(warn_count(&ui), 1, "одно поле — одна строка");
+        let mut one = cx.global::<Ui>().cfg.clone();
+        one.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password")];
+        adopt_cfg(cx, one);
+        assert_eq!(warn_count(cx), 1, "одно поле — одна строка");
 
-    let mut both = ui.cfg.clone();
-    both.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Buh", "db_password")];
-    adopt_cfg(&mut ui, both);
-    assert_eq!(warn_count(&ui), 2, "список стал другим — новая строка, хоть первое поле и было уже сказано");
+        let mut both = cx.global::<Ui>().cfg.clone();
+        both.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Buh", "db_password")];
+        adopt_cfg(cx, both);
+        assert_eq!(warn_count(cx), 2, "список стал другим — новая строка, хоть первое поле и было уже сказано");
+    });
 }
 
 /// Круг исправления 4 задачи 3 (проверка безопасности): `adopt_cfg`
@@ -86,28 +95,101 @@ fn a_second_field_joining_the_list_is_noted_again() {
 /// для «перечитать файл» нет.
 #[test]
 fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    // Потолок — поле МАШИНЫ с 10.11 (докстрока `Cfg::write`): «в файле
-    // read_write» значит корневой ключ, а не ключ карточки.
-    ui.cfg = ui.cfg.clone().with_access("read_write");
-    // Настоящий `Session` — та же ячейка (`Live`), что и в работающей
-    // программе; слушатели ей заводить незачем (`cfg_now`/`update_cfg` не
-    // зависят от того, поднялись ли реальные порты).
-    let session = crate::session::start(ui.cfg.clone(), ui.kit.clone(), Arc::new(|_| {}), |_| {});
-    // Живое ужесточение — то же самое, что `apply_access` делает в ветке
-    // отказа записи: клон живого `Cfg` с одним подменённым полем.
-    session.update_cfg(session.cfg_now().with_access("read_only"));
-    assert_eq!(session.cfg_now().access(), "read_only", "вводная: живое ужесточение применилось");
-    ui.session = Some(session);
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            // Потолок — поле МАШИНЫ с 10.11 (докстрока `Cfg::write`): «в файле
+            // read_write» значит корневой ключ, а не ключ карточки.
+            ui.cfg = ui.cfg.clone().with_access("read_write");
+        },
+        |cx| {
+            // Настоящий `Session` — та же ячейка (`Live`), что и в работающей
+            // программе; слушатели ей заводить незачем (`cfg_now`/`update_cfg` не
+            // зависят от того, поднялись ли реальные порты).
+            //
+            // Заводится ЗДЕСЬ, а не в `prepare`: сеанс живёт в сущности связи, а
+            // сущности до `App` нет вовсе.
+            let (cfg, kit) = {
+                let ui = cx.global::<Ui>();
+                (ui.cfg.clone(), ui.kit.clone())
+            };
+            let session = crate::session::start(cfg, kit, Arc::new(|_| {}), |_| {});
+            // Живое ужесточение — то же самое, что `apply_access` делает в ветке
+            // отказа записи: клон живого `Cfg` с одним подменённым полем.
+            session.update_cfg(session.cfg_now().with_access("read_only"));
+            assert_eq!(session.cfg_now().access(), "read_only", "вводная: живое ужесточение применилось");
+            conn_of(cx, |d| d.session = Some(session));
+            // Показ окна перечитывает файл, где `write` всё ещё "read_write" —
+            // запись на диск не удалась, файл её не увидел.
+            let from_disk = cx.global::<Ui>().cfg.clone();
+            adopt_cfg(cx, from_disk);
+            let s = conn_of(cx, |d| d.session.take()).expect("сеанс потерян");
+            assert_eq!(s.cfg_now().access(), "read_write", "откат на то, что в файле — честный, не баг");
+            let _ = s.stop();
+        },
+    );
+}
 
-    // Показ окна перечитывает файл, где `write` всё ещё "read_write" —
-    // запись на диск не удалась, файл её не увидел.
-    let from_disk = ui.cfg.clone();
-    adopt_cfg(&mut ui, from_disk);
-    let s = ui.session.take().expect("сеанс потерян");
-    assert_eq!(s.cfg_now().access(), "read_write", "откат на то, что в файле — честный, не баг");
-    let _ = s.stop();
+/// **Правка `toml` руками доезжает до ОТКРЫТОГО окна — и только когда она
+/// правда была.**
+///
+/// `window::show_window` зовёт `reread_and_recheck` на каждый показ, включая
+/// ветвь уже открытого окна (там дальше только `activate_window`), а
+/// `adopt_cfg` кладёт прочитанное в `ui.cfg`. Поле это живёт в глобале, и
+/// кадра у него своего нет (`Ui::cfg`): пока его не позвать руками, человек,
+/// поправивший файл при открытом окне и щёлкнувший «Открыть» в значке, видит
+/// прежние поля и прежнее имя карточки. Прежде зазор затыкал снятый
+/// `tick_redraw`.
+///
+/// **Обе стороны ответа под пробой, и вторая не для красоты.** Безусловный
+/// кадр здесь был бы той же кувалдой в миниатюре: окно перерисовывалось бы на
+/// каждый щелчок по значку, ничего не переменив. Закон ветки — кадр ПО ОТВЕТУ
+/// «переменилось ли».
+///
+/// Панель открывается настоящая (`cx.add_window`), и слушаем именно её
+/// сущность: журнал и зачисление `adopt_cfg` извещает своими дорогами, и
+/// кадр от них был бы не тем, что проверяется.
+// Имя `gpui` здесь неоднозначно: `use super::*` тащит его из глоба
+// `gpui_kit::*`. Явный корень возвращает крейт — тот же приём, что у пробы
+// такта в `gui/log/tests.rs`.
+#[::gpui::test]
+async fn a_settings_edit_on_disk_reaches_the_open_window_only_when_it_changed(cx: &mut ::gpui::TestAppContext) {
+    let woken = std::rc::Rc::new(std::cell::Cell::new(false));
+    // Порядок установки — тот же, что в `launch` и в `in_app_with`; сама
+    // `in_app_with` сюда не годится: она держит прогон внутри ОДНОГО
+    // обновления, а кадры разносятся на его конце (довод целиком — у пробы
+    // такта в `gui/log/tests.rs`).
+    cx.update(|cx| {
+        state::Journal::install(cx, false);
+        let ui = Ui::for_test();
+        let link = state::LinkData::new(gate_now(&ui.kit, &ui.cfg));
+        cx.set_global(ui);
+        state::Link::install(cx, link);
+        state::Facts::install(cx);
+        state::Enrollment::install(cx, state::EnrollmentData::default());
+        state::View::install(cx);
+        gpui_kit::init(cx);
+    });
+    let handle = cx.add_window(|window, cx| panel::Panel::new(window, cx));
+    cx.update(|cx| {
+        let entity = handle.root(cx).expect("панель открытого окна");
+        ui_of(cx).panel = Some(entity.clone());
+        let flag = woken.clone();
+        cx.observe(&entity, move |_, _| flag.set(true)).detach();
+    });
+
+    // Щёлкнули по значку, а файл не трогали: перечитанное совпало с тем, что
+    // уже лежит в окне, — на экране не меняется ничего, и кадра быть не должно.
+    let same = cx.update(|cx| cx.global::<Ui>().cfg.clone());
+    cx.update(|cx| adopt_cfg(cx, same));
+    assert!(!woken.get(), "настройки не переменились — кадр был бы перерисовкой ни на что");
+
+    // А теперь файл правда поправили руками при открытом окне.
+    let mut edited = cx.update(|cx| cx.global::<Ui>().cfg.clone());
+    edited.current_mut().base_path = "E:\\bases\\another".into();
+    woken.set(false);
+    cx.update(|cx| adopt_cfg(cx, edited));
+    assert!(woken.get(), "правка с диска обязана доехать до открытого окна кадром: своей сущности у настроек нет");
 }
 
 // Тест «итог прошлой операции не держит подвал вечно»
@@ -130,22 +212,29 @@ fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
 #[test]
 fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
     let fact = || vec![Check::fail("проект", "не разложен", "install")];
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!serving(&ui), "выключено — иначе тест проверяет не то");
-    let gen = ui.facts_gen;
-    apply_facts(&mut ui, gen, fact());
-    assert!(matches!(ui.verdict, Verdict::Off), "{:?}", ui.verdict);
-    assert!(ui.facts.is_empty());
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            ui.enabled.store(false, Ordering::Relaxed);
+        },
+        |cx| {
+            assert!(!serving(cx.global::<Ui>(), conn(cx)), "выключено — иначе тест проверяет не то");
+            let gen = readiness(cx).facts_gen;
+            apply_facts(cx, gen, fact());
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::Off), "{:?}", f.verdict);
+            assert!(f.facts.is_empty());
 
-    // А при поднятом флаге тот же набор доезжает — значит отбросил его
-    // именно выключенный переключатель, а не что-то ещё.
-    ui.enabled.store(true, Ordering::Relaxed);
-    assert!(serving(&ui));
-    apply_facts(&mut ui, gen, fact());
-    assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
-    assert_eq!(ui.facts.len(), 1);
+            // А при поднятом флаге тот же набор доезжает — значит отбросил его
+            // именно выключенный переключатель, а не что-то ещё.
+            cx.global::<Ui>().enabled.store(true, Ordering::Relaxed);
+            assert!(serving(cx.global::<Ui>(), conn(cx)));
+            apply_facts(cx, gen, fact());
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::NotReady(_)), "{:?}", f.verdict);
+            assert_eq!(f.facts.len(), 1);
+        },
+    );
 }
 
 /// Critical 3 ревью задач 5+6: холодный замок на такт не переезжает
@@ -153,30 +242,34 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
 /// обслуживание и рвёт сеанс — на секундном такте уснувшая флешка с
 /// комплектом выключала коннектор под человеком. В каталоге теста замок
 /// заперт (ни инструментов, ни платформы), поэтому `refresh_gate` на этом
-/// пути сразу виден: `ui.gate` стал бы `Some`.
+/// пути сразу виден: `LinkData::gate` стал бы `Some`.
 #[test]
 fn the_tick_path_never_asks_the_cold_gate() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    assert!(gate_now(&ui.kit, &ui.cfg).is_some(), "в каталоге теста замок обязан быть заперт");
-    ui.gate = None;
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+            assert!(gate_now(&ui.kit, &ui.cfg).is_some(), "в каталоге теста замок обязан быть заперт");
+        },
+        |cx| {
+            conn_of(cx, |d| d.gate = None);
+            // Защёлка СВОБОДНА, и расчёт правда заводится (Important 3 ревью
+            // круга 2): прежняя версия входила с занятой защёлкой и выходила на
+            // раннем возврате, так что `refresh_gate`, поставленный после
+            // проверки защёлки, тест прошёл бы. Поток расчёта до `Ui` не
+            // дотягивается — он шлёт `Ev`, — так что смотреть после возврата
+            // можно без гонки.
+            assert!(!readiness(cx).facts_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
+            assert!(start_full_pass(cx), "расчёт по такту не начался — тест проверяет не то");
+            assert!(readiness(cx).facts_pending, "защёлка не взведена");
+            assert!(conn(cx).gate.is_none(), "такт позвал замок — он может погасить обслуживание под человеком");
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "и он его погасил");
 
-    // Защёлка СВОБОДНА, и расчёт правда заводится (Important 3 ревью
-    // круга 2): прежняя версия входила с занятой защёлкой и выходила на
-    // раннем возврате, так что `refresh_gate`, поставленный после
-    // проверки защёлки, тест прошёл бы. Поток расчёта до `Ui` не
-    // дотягивается — он шлёт `Ev`, — так что смотреть после возврата
-    // можно без гонки.
-    assert!(!ui.facts_pending, "защёлка должна быть свободна — иначе тест идёт по раннему возврату");
-    assert!(start_full_pass(&mut ui), "расчёт по такту не начался — тест проверяет не то");
-    assert!(ui.facts_pending, "защёлка не взведена");
-    assert!(ui.gate.is_none(), "такт позвал замок — он может погасить обслуживание под человеком");
-    assert!(ui.enabled.load(Ordering::Relaxed), "и он его погасил");
-
-    // А путь событий (включение, «Сохранить», конец операции) замок
-    // по-прежнему считает — он остался на своих прежних поводах.
-    run_readiness(&mut ui);
-    assert!(ui.gate.is_some(), "замок пропал и с событий тоже");
+            // А путь событий (включение, «Сохранить», конец операции) замок
+            // по-прежнему считает — он остался на своих прежних поводах.
+            run_readiness(cx);
+            assert!(conn(cx).gate.is_some(), "замок пропал и с событий тоже");
+        },
+    );
 }
 
 /// Поколение набора — та же защита, что у состояния связи
@@ -184,26 +277,37 @@ fn the_tick_path_never_asks_the_cold_gate() {
 /// расчёта не должен затереть свежий.
 #[test]
 fn a_stale_generation_answer_is_dropped() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.facts_gen = 2;
-    ui.facts_pending = true;
-    assert!(!apply_facts(&mut ui, 2, vec![Check::fail("Gitea", "не отвечает", "dev1c-setup check")]));
-    assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().mode = "local".into();
+        },
+        |cx| {
+            readiness_of(cx, |f| {
+                f.facts_gen = 2;
+                f.facts_pending = true;
+            });
+            assert!(!apply_facts(cx, 2, vec![Check::fail("Gitea", "не отвечает", "dev1c-setup check")]));
+            assert!(matches!(readiness(cx).verdict, Verdict::NotReady(_)), "{:?}", readiness(cx).verdict);
 
-    // Ответ первого поколения приходит позже — вердикт он не трогает.
-    // И защёлку тоже: её держит другой, идущий прямо сейчас расчёт, а
-    // снять её чужим ответом значило бы пустить вторую пробу инструментов
-    // поверх живой (находка N1 повторного ревью).
-    ui.facts_pending = true;
-    ui.facts_since = Some(Instant::now());
-    assert!(!apply_facts(&mut ui, 1, Vec::new()));
-    assert!(matches!(ui.verdict, Verdict::NotReady(_)), "{:?}", ui.verdict);
-    assert!(ui.facts_pending, "чужой ответ снял защёлку с живого расчёта");
-    assert!(ui.facts_since.is_some(), "и отметку времени — сторожу нечем было бы мерить");
-    // Ответ владельца снимает и то, и другое.
-    assert!(!apply_facts(&mut ui, 2, Vec::new()));
-    assert!(!ui.facts_pending && ui.facts_since.is_none());
+            // Ответ первого поколения приходит позже — вердикт он не трогает.
+            // И защёлку тоже: её держит другой, идущий прямо сейчас расчёт, а
+            // снять её чужим ответом значило бы пустить вторую пробу инструментов
+            // поверх живой (находка N1 повторного ревью).
+            readiness_of(cx, |f| {
+                f.facts_pending = true;
+                f.facts_since = Some(Instant::now());
+            });
+            assert!(!apply_facts(cx, 1, Vec::new()));
+            let f = readiness(cx);
+            assert!(matches!(f.verdict, Verdict::NotReady(_)), "{:?}", f.verdict);
+            assert!(f.facts_pending, "чужой ответ снял защёлку с живого расчёта");
+            assert!(f.facts_since.is_some(), "и отметку времени — сторожу нечем было бы мерить");
+            // Ответ владельца снимает и то, и другое.
+            assert!(!apply_facts(cx, 2, Vec::new()));
+            let f = readiness(cx);
+            assert!(!f.facts_pending && f.facts_since.is_none());
+        },
+    );
 }
 
 /// **Чего этот сторож НЕ обещает — читать первым.** Что в блокирующее сообщение ОС есть одна дорога, держит не он, а правила
@@ -508,21 +612,12 @@ fn the_tray_tooltip_and_the_card_agree_while_the_switch_is_off() {
     }
 }
 
-#[test]
-fn tick_redraws_when_the_window_is_open_or_something_changed() {
-    // Окно открыто и в покое — минуты в карточке связи всё равно не
-    // должны стоять, та считает их сама от `since.elapsed()`.
-    assert!(tick_redraw(true, false, false, REDRAW_IDLE));
-    // Но не чаще прежнего шага такта (Important 4, п. 4): сам такт стал
-    // секундным, а перерисовка от этого учащаться не должна.
-    assert!(!tick_redraw(true, false, false, Duration::from_secs(1)));
-    // Окно спрятано и тихо — перерисовывать нечего.
-    assert!(!tick_redraw(false, false, false, Duration::MAX));
-    // Спрятано, но пришли новые данные или идёт операция — всё равно да,
-    // и срок тут ни при чём.
-    assert!(tick_redraw(false, true, false, Duration::ZERO));
-    assert!(tick_redraw(false, false, true, Duration::ZERO));
-}
+// Проба снятого `tick_redraw` уехала в `state::link::tests`
+// (`the_clock_runs_only_while_the_progress_card_is_alive`), и одно её
+// утверждение уехало исправленным: кадра открытому окну в покое оно требовало
+// ради счётчика минут, которого на экране нет (довод — там же, у пробы).
+// Второе — «не чаще прежнего шага» — ушло вместе с порогом: порога больше нет,
+// потому что нет и самой перерисовки по сроку.
 
 #[test]
 fn a_panicking_worker_still_reports_the_end_of_the_work() {
@@ -554,19 +649,19 @@ fn which_titles_are_the_old_log_lines() {
 #[test]
 fn working_is_true_while_busy_connecting_or_a_background_refresh_is_in_flight() {
     use super::Busy;
-    let mut ui = Ui::for_test();
-    assert!(!ui.working(), "покой");
-    ui.busy = Some(Busy::Check);
-    assert!(ui.working(), "операция/проверка идёт");
-    ui.busy = None;
-    ui.link = State::Connecting;
-    assert!(ui.working(), "подключение туннеля идёт");
-    ui.link = State::Off;
-    assert!(!ui.working());
-    ui.pending = 1;
-    assert!(ui.working(), "фоновое обновление состояния идёт");
-    ui.pending = 0;
-    assert!(!ui.working());
+    let mut d = LinkData::new(None);
+    assert!(!d.working(), "покой");
+    d.busy = Some(Busy::Check);
+    assert!(d.working(), "операция/проверка идёт");
+    d.busy = None;
+    d.link = State::Connecting;
+    assert!(d.working(), "подключение туннеля идёт");
+    d.link = State::Off;
+    assert!(!d.working());
+    d.pending = 1;
+    assert!(d.working(), "фоновое обновление состояния идёт");
+    d.pending = 0;
+    assert!(!d.working());
 }
 
 #[test]
@@ -595,15 +690,15 @@ fn git_and_platform_phases_can_be_cancelled() {
 
 #[test]
 fn done_clears_progress_and_renews_cancel() {
-    let mut ui = Ui::for_test();
+    let mut d = LinkData::new(None);
     let now = Instant::now();
-    ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-    let old_cancel = ui.cancel.clone();
+    d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
+    let old_cancel = d.cancel.clone();
     old_cancel.store(true, Ordering::Relaxed);
-    on_done(&mut ui, None, false);
-    assert!(ui.progress.is_none());
-    assert!(!ui.cancel.load(Ordering::Relaxed));
-    assert!(!Arc::ptr_eq(&old_cancel, &ui.cancel));
+    on_done(&mut d, None, false);
+    assert!(d.progress.is_none());
+    assert!(!d.cancel.load(Ordering::Relaxed));
+    assert!(!Arc::ptr_eq(&old_cancel, &d.cancel));
 }
 
 /// Успех говорит — наблюдение владельца 30.10 («по журналу непонятно, успех
@@ -838,60 +933,64 @@ fn next_agent(rx: &mut futures::channel::mpsc::UnboundedReceiver<Ev>) -> (usize,
 /// проверяется здесь всё остальное, то есть ровно то, что сломалось бы.
 #[test]
 fn an_agent_click_is_latched_and_answers_with_its_own_event() {
-    let mut ui = Ui::for_test();
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    ui.tx = tx;
     // Якорь в будущем: на свежей машине `Instant::now() - 90 с` паникует.
     let now = Instant::now() + Duration::from_secs(3600);
     let said = Line { kind: Kind::Fail, text: "Zed: не удалось настроить".into() };
 
-    let mine = said.clone();
-    assert!(toggle_agent_ui(&mut ui, 0, true, now, move || Some(mine)), "первый щелчок не приняли");
-    // Признак работы на принятом щелчке — строка в журнал: щёлкают из трея,
-    // при закрытом окне, и до 25 с человеку иначе не видно ничего.
-    let started_line = ui.log.last().expect("принятый щелчок не сказал в журнал ни слова").clone();
-    assert_eq!(started_line.kind, Kind::Say, "{started_line:?}");
-    // По смыслу, а не по букве прежних слов: строка называет предмет (`crate::SUBJECT`) и говорит, что работа пошла.
-    assert!(started_line.text.contains(crate::SUBJECT), "{started_line:?}");
+    in_app_with(
+        |ui| ui.tx = tx,
+        |cx| {
+            let mine = said.clone();
+            assert!(toggle_agent_ui(cx, 0, true, now, move || Some(mine)), "первый щелчок не приняли");
+            // Признак работы на принятом щелчке — строка в журнал: щёлкают из трея,
+            // при закрытом окне, и до 25 с человеку иначе не видно ничего.
+            let started_line = journal_lines(cx).last().expect("принятый щелчок не сказал в журнал ни слова").clone();
+            assert_eq!(started_line.kind, Kind::Say, "{started_line:?}");
+            // По смыслу, а не по букве прежних слов: строка называет предмет (`crate::SUBJECT`) и говорит, что работа пошла.
+            assert!(started_line.text.contains(crate::SUBJECT), "{started_line:?}");
 
-    // Второй щелчок по тому же агенту не принят — и это предупреждение, а не
-    // отказ работы: ничего не сломалось, надо дождаться ответа.
-    assert!(!toggle_agent_ui(&mut ui, 0, true, now, || unreachable!("второй поток на одного агента")));
-    assert_eq!(ui.log.last().unwrap().kind, Kind::Warn, "{:?}", ui.log.last());
-    // Сосед при этом не заперт: работы у агентов разные.
-    assert!(toggle_agent_ui(&mut ui, 1, false, now, || None), "щелчок по соседнему агенту заперт чужой работой");
+            // Второй щелчок по тому же агенту не принят — и это предупреждение, а не
+            // отказ работы: ничего не сломалось, надо дождаться ответа.
+            assert!(!toggle_agent_ui(cx, 0, true, now, || unreachable!("второй поток на одного агента")));
+            let lines = journal_lines(cx);
+            assert_eq!(lines.last().unwrap().kind, Kind::Warn, "{:?}", lines.last());
+            // Сосед при этом не заперт: работы у агентов разные.
+            assert!(toggle_agent_ui(cx, 1, false, now, || None), "щелчок по соседнему агенту заперт чужой работой");
 
-    // Оба принятых щелчка отвечают своим событием с тем, что отдало тело;
-    // порядок финиша потоков произволен, поэтому разбираем по индексу.
-    let mut got = [next_agent(&mut rx), next_agent(&mut rx)];
-    got.sort_by_key(|(i, ..)| *i);
-    assert_eq!(got[0], (0, Some(said), now));
-    assert_eq!(got[1], (1, None, now));
+            // Оба принятых щелчка отвечают своим событием с тем, что отдало тело;
+            // порядок финиша потоков произволен, поэтому разбираем по индексу.
+            let mut got = [next_agent(&mut rx), next_agent(&mut rx)];
+            got.sort_by_key(|(i, ..)| *i);
+            assert_eq!(got[0], (0, Some(said), now));
+            assert_eq!(got[1], (1, None, now));
 
-    // Срок отпускает защёлку аварийно: `editors::cli` ждёт `c.output()` без
-    // предела, и без этого галочка зависшего агента была бы мертва до
-    // перезапуска приложения.
-    let later = now + AGENT_CLICK_LOST + Duration::from_secs(1);
-    assert!(!agent_click_busy(ui.agent_clicks[0], later), "срок не вышел");
-    assert!(toggle_agent_ui(&mut ui, 0, true, later, || None), "по истечении срока щелчок всё равно не пускают");
-    assert_eq!(next_agent(&mut rx), (0, None, later), "ответ пришёл с отметкой не своего щелчка");
-    // Запоздавший ответ отпущенного щелчка безвреден: защёлку живого он не
-    // снимает — сверка по отметке (`on_agent`).
-    on_agent(&mut ui, 0, None, now);
-    assert_eq!(ui.agent_clicks[0], Some(later), "запоздавший ответ снял защёлку следующего щелчка");
-    on_agent(&mut ui, 0, None, later);
-    assert_eq!(ui.agent_clicks[0], None, "свой ответ защёлку не снял");
+            // Срок отпускает защёлку аварийно: `editors::cli` ждёт `c.output()` без
+            // предела, и без этого галочка зависшего агента была бы мертва до
+            // перезапуска приложения.
+            let later = now + AGENT_CLICK_LOST + Duration::from_secs(1);
+            assert!(!agent_click_busy(crate::gui::enrollment(cx).agent_clicks[0], later), "срок не вышел");
+            assert!(toggle_agent_ui(cx, 0, true, later, || None), "по истечении срока щелчок всё равно не пускают");
+            assert_eq!(next_agent(&mut rx), (0, None, later), "ответ пришёл с отметкой не своего щелчка");
+            // Запоздавший ответ отпущенного щелчка безвреден: защёлку живого он не
+            // снимает — сверка по отметке (`on_agent`).
+            on_agent(cx, 0, None, now);
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[0], Some(later), "запоздавший ответ снял защёлку следующего щелчка");
+            on_agent(cx, 0, None, later);
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[0], None, "свой ответ защёлку не снял");
 
-    // Паника в потоке — тоже ответ: иначе агент оставался бы неподатливым до
-    // срока без всякой причины.
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    assert!(toggle_agent_ui(&mut ui, 2, true, now, || panic!("CLI упал")));
-    let panicked = next_agent(&mut rx);
-    std::panic::set_hook(prev);
-    assert_eq!(panicked, (2, None, now));
-    on_agent(&mut ui, 2, None, now);
-    assert_eq!(ui.agent_clicks[2], None, "паника оставила галочку агента мёртвой");
+            // Паника в потоке — тоже ответ: иначе агент оставался бы неподатливым до
+            // срока без всякой причины.
+            let prev = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            assert!(toggle_agent_ui(cx, 2, true, now, || panic!("CLI упал")));
+            let panicked = next_agent(&mut rx);
+            std::panic::set_hook(prev);
+            assert_eq!(panicked, (2, None, now));
+            on_agent(cx, 2, None, now);
+            assert_eq!(crate::gui::enrollment(cx).agent_clicks[2], None, "паника оставила галочку агента мёртвой");
+        },
+    );
 }
 
 /// Пункт 7: щелчок и сразу «Выход» могли оборвать процесс между `remove` и

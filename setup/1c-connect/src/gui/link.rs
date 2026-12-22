@@ -341,8 +341,13 @@ pub fn link_line(l: &State) -> Option<Line> {
 /// `Ev::Link(gen, ..)` стоит применять только если `gen` — поколение сеанса,
 /// текущее прямо сейчас; иначе это хвост уже остановленного или уже
 /// замещённого сеанса.
-pub fn link_is_current(ui: &Ui, gen: u64) -> bool {
-    gen == ui.session_gen
+///
+/// Сравнение живёт РЯДОМ с полем (`state::LinkData::session_gen`) и уезжало
+/// вместе с ним: поле в сущности, а сравнение, читающее прежнее место, —
+/// это переставшие отбрасываться хвосты, то есть связь, показывающая
+/// состояния, которых уже нет.
+pub fn link_is_current(d: &LinkData, gen: u64) -> bool {
+    gen == d.session_gen
 }
 
 /// Холодный замок на текущих параметрах — общая функция, не своя
@@ -355,12 +360,17 @@ pub use crate::gate::gate_now;
 /// Пересчитать замок и донести причину до моста: пока замок заперт, отказ
 /// агенту несёт её текстом (`bridge::disabled_text`), иначе ни агент, ни
 /// человек не узнают, что править.
-pub fn refresh_gate(ui: &mut Ui) {
+pub fn refresh_gate(cx: &mut App) {
+    let ui = cx.global::<Ui>();
+    let fresh = gate_now(&ui.kit, &ui.cfg);
+    let enabled = ui.enabled.load(Ordering::Relaxed);
     // Замок именно **защёлкивается**: был открыт — стал заперт. Замок,
     // запертый и до пересчёта, обслуживание уже погасил этим же местом, и
     // гасить второй раз (и говорить второй раз) незачем.
-    let was_open = ui.gate.is_none();
-    ui.gate = gate_now(&ui.kit, &ui.cfg);
+    let was_open = conn(cx).gate.is_none();
+    // Кадр — по ответу записи: та же причина второй раз экрана не меняет ни
+    // подсказкой переключателя, ни его запертостью.
+    conn_change(cx, |d| d.set_gate(fresh.clone()));
     // Защёлкнувшийся замок гасит обслуживание — здесь, в единственном месте,
     // где он защёлкивается, а не у каждого вызывающего по-своему. Иначе
     // замок правил бы одни слова в отказе: человек правит toml руками,
@@ -369,27 +379,33 @@ pub fn refresh_gate(ui: &mut Ui) {
     // обслуживать, потому что флаг никто не снял (находка ревью задачи 24).
     //
     // Обратное ворота не делают: условие вернулось — переключатель
-    // отпирается сам (`panel::switch_locked` смотрит на `ui.gate`), но
+    // отпирается сам (`panel::switch_locked` смотрит на замок), но
     // обслуживание включает человек, а не пересчёт за его спиной.
-    if was_open {
-        if let Some(why) = ui.gate.clone() {
-            if ui.enabled.load(Ordering::Relaxed) {
-                douse_serving(ui);
-                note_line(ui, Line { kind: Kind::Warn, text: format!("{SUBJECT} выключен: {why}") });
-            }
+    match fresh.filter(|_| was_open && enabled) {
+        // **Почему здесь нет своей `sync_tray`, и это теперь довод по факту, а
+        // не по привычке** (находка ревью задачи 3). Значок обязан узнать о
+        // погашенном обслуживании — и узнаёт: `douse_serving` сама кончается
+        // `sync_tray`, уже ПОСЛЕ того, как обслуживание снято. Прежде
+        // `sync_tray` стояла в этой функции выше развилки, то есть толкала в
+        // трей вид с ещё живым обслуживанием, и верный вид приезжал только
+        // следом, из `douse_serving`: итог сходился, но толчка было два, и
+        // первый был ложью. Теперь на каждом пути ровно один толчок, и он
+        // верный.
+        Some(why) => {
+            douse_serving(cx);
+            note_line(cx, Line { kind: Kind::Warn, text: format!("{SUBJECT} выключен: {why}") });
         }
+        // Замок доезжает до трея и когда ничего не погасил (находка S2): пункт
+        // «Включить MCP» обязан запираться и отпираться ровно тогда же, когда
+        // переключатель в окне. Иначе открывшийся замок (вписали пользователя
+        // базы) оставлял пункт серым до следующей операции, а защёлкнувшийся
+        // при выключенных MCP — нажимаемым.
+        None => sync_tray(cx, Instant::now()),
     }
-    // Замок доезжает до трея всегда, а не только когда что-то погасил
-    // (находка S2): пункт «Включить MCP» обязан запираться и отпираться
-    // ровно тогда же, когда переключатель в окне. Раньше `sync_tray` стояла
-    // только внутри `douse_serving`, и открывшийся замок (вписали
-    // пользователя базы) оставлял пункт серым до следующей операции, а
-    // защёлкнувшийся при выключенных MCP — нажимаемым.
-    sync_tray(ui, Instant::now());
 }
 
 /// Погасить обслуживание вызовов, не спрашивая никого: правка убрала холодное
-/// условие. Снять один флаг мало — карточка и переключатель читают `ui.link`, и
+/// условие. Снять один флаг мало — карточка и переключатель читают `conn(cx).link`, и
 /// без этой строки человек видел бы зелёное «MCP включены» и переключатель,
 /// который нарисован включённым, но на щелчок не отвечает (находка ревью).
 ///
@@ -398,20 +414,32 @@ pub fn refresh_gate(ui: &mut Ui) {
 /// выключение переключателя. В туннельном обслуживание и есть сеанс, поэтому
 /// он опускается целиком, тем же приёмом, что `stop_session` (ей нужен `cx`,
 /// а здесь его нет).
-pub fn douse_serving(ui: &mut Ui) {
-    set_serving(ui, false);
-    if ui.cfg.current().mode == "local" {
-        ui.link = local_display("local", false, ui.link.clone());
-    } else {
-        ui.session_gen += 1;
-        if let Some(s) = ui.session.take() {
-            std::thread::spawn(move || {
-                let _ = s.stop();
-            });
+pub fn douse_serving(cx: &mut App) {
+    set_serving(cx, false);
+    let local = cx.global::<Ui>().cfg.current().mode == "local";
+    // Поколение растёт ВМЕСТЕ с опусканием сеанса, одной записью: хвостовой
+    // `Ev::Link` останавливаемого сеанса (тот всё ещё может договаривать в
+    // своём потоке) обязан отброситься, а разнеси это на две записи — между
+    // ними успело бы прийти событие, которое ещё считается текущим.
+    conn_update(cx, |d, cx| {
+        if local {
+            d.show(local_display("local", false, d.link.clone()));
+        } else {
+            d.next_gen();
+            if let Some(s) = d.session.take() {
+                std::thread::spawn(move || {
+                    let _ = s.stop();
+                });
+            }
+            d.show(State::Off);
         }
-        ui.link = State::Off;
-    }
-    sync_tray(ui, Instant::now());
+        // Кадр безусловен и в туннельной ветке тоже: показанное могло и не
+        // перемениться (`link` уже был `Off`), но сеанса под ним больше нет, а
+        // сеанс читает карточка — `panel::local_access` спрашивает у него порт
+        // агента.
+        cx.notify();
+    });
+    sync_tray(cx, Instant::now());
 }
 
 /// Включать ли обслуживание при запуске: галочка «подключаться при запуске»
@@ -496,8 +524,8 @@ pub fn gate_line(why: &str, autoconnect_on: bool) -> Line {
 /// самозеленением: оно вернёт ровно тот дефект, против которого писан
 /// раздел спеки «Зелёный значит „работает“» — экран, обещающий работу,
 /// которую никто не подтверждал.
-pub fn publication_failure(ui: &mut Ui, why: &str) -> State {
-    set_serving(ui, false);
+pub fn publication_failure(cx: &mut App, why: &str) -> State {
+    set_serving(cx, false);
     State::Failed(format!("публикация: {why}"))
 }
 
@@ -508,19 +536,21 @@ pub fn publication_failure(ui: &mut Ui, why: &str) -> State {
 /// Снимок двери несёт теперь и состояние карточек (`door_view`, задача 9): прежде здесь стояло `cards: None` — «о связи пока не сообщаю», — потому что класть было нечего.
 ///
 /// **Чего этот установщик НЕ делает — и почему.** Выход из программы (`gui::quit`) пишет на диск «обслуживания нет» своим вызовом и сюда не сведён: он не трогает `ui.enabled` вовсе (процесс кончается), окна к тому мигу уже нет, и о непрошедшей записи он говорит в ФАЙЛ журнала своими словами («при выходе не удалось записать…»), а не строкой на экран. Свести его сюда значило бы отнять у человека именно ту подробность, ради которой строка и писана.
-pub fn set_serving(ui: &mut Ui, on: bool) {
+pub fn set_serving(cx: &mut App, on: bool) {
+    let ui = cx.global::<Ui>();
     ui.enabled.store(on, Ordering::Relaxed);
     // Непрошедшая запись — не тишина: она оставляет на диске «on» при уже выключенном обслуживании, то есть разрешение, которого человек не давал (минорная находка ревью задачи 2).
-    if let Err(e) = crate::allow::write(&ui.kit, on) {
+    let failed = crate::allow::write(&ui.kit, on).err();
+    tell_the_door(ui, conn(cx), enrollment(cx));
+    if let Some(e) = failed {
         note_line(
-            ui,
+            cx,
             Line {
                 kind: Kind::Warn,
                 text: format!("не удалось записать, включено ли обслуживание: {e:#} — агент может считать иначе, чем показывает окно"),
             },
         );
     }
-    tell_the_door(ui);
 }
 
 /// Состояние ТРАНСПОРТА принадлежит текущей карточке и только ей: связь в продукте одна на машину (один сеанс SSH), а правда о связи
@@ -539,7 +569,7 @@ pub fn transport_of(current: &str, l: &State, name: &str) -> Option<State> {
 ///
 /// `serving` берётся у того же флага, который мост читает на каждый вызов, а не передаётся отдельно: `set_serving` кладёт его туда
 /// первым же делом и только потом зовёт сюда, а два выражения одного значения были бы двумя мерами на один вопрос.
-pub fn door_view(ui: &Ui) -> crate::door::StatusView {
+pub fn door_view(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> crate::door::StatusView {
     let current = ui.cfg.current().name.clone();
     let cards = ui
         .cfg
@@ -552,8 +582,8 @@ pub fn door_view(ui: &Ui) -> crate::door::StatusView {
             if c.mode == "local" {
                 return None;
             }
-            let l = transport_of(&current, &ui.link, &c.name);
-            let word = contract_of(l.as_ref(), &crate::gui::panel::enroll_facts(ui, &c.name)).and_then(contract_word)?;
+            let l = transport_of(&current, &d.link, &c.name);
+            let word = contract_of(l.as_ref(), &crate::gui::panel::enroll_facts(ui, d, e, &c.name)).and_then(contract_word)?;
             Some(crate::door::CardState { name: c.name.clone(), word: word.to_string() })
         })
         .collect();
@@ -566,9 +596,9 @@ pub fn door_view(ui: &Ui) -> crate::door::StatusView {
 /// `status` из другого сеанса обязан прочесть новое, а не ждать тика. Тик (`gui::tick`) — перемены, которых никто не «делал»: поток
 /// карточки поднялся, код погас, заявка истекла. Без второго снимок про связь устаревал бы с первой же переменой и становился ложью
 /// от ЖИВОГО, которой верят больше, чем лежалому с диска.
-pub fn tell_the_door(ui: &Ui) {
-    if let Some(d) = &ui.door {
-        d.show(door_view(ui));
+pub fn tell_the_door(ui: &Ui, d: &LinkData, e: &EnrollmentData) {
+    if let Some(door) = &ui.door {
+        door.show(door_view(ui, d, e));
     }
 }
 
@@ -581,8 +611,8 @@ pub fn tell_the_door(ui: &Ui) {
 /// безусловно — карточка показывала зелёное «Подключён», мост отказывал
 /// каждому вызову, и первый щелчок по переключателю не включал обслуживание,
 /// а останавливал туннель (находка S5 итогового ревью).
-pub fn serving(ui: &Ui) -> bool {
-    ui.enabled.load(Ordering::Relaxed) && (ui.cfg.current().mode == "local" || ui.link.is_on())
+pub fn serving(ui: &Ui, d: &LinkData) -> bool {
+    ui.enabled.load(Ordering::Relaxed) && (ui.cfg.current().mode == "local" || d.link.is_on())
 }
 
 /// Чем увести местное соединение агента в канал, когда база на другом компьютере. Замыкание, а не ручка потока узла: слушатель
@@ -606,26 +636,39 @@ fn to_channel_of(ui: &Ui) -> session::ToChannel {
 /// тем же флагом `enabled`, он живёт дольше сеанса. Переход в
 /// «подключаюсь»/«подключён» придёт позже обычным `Ev::Link`, здесь —
 /// только одна строка в журнал про сам факт перезапуска.
-pub fn restart_session(ui: &mut Ui, base_path: String) {
-    ui.session_gen += 1;
-    let gen = ui.session_gen;
-    if let Some(s) = ui.session.take() {
-        std::thread::spawn(move || {
-            let _ = s.stop();
-        });
-    }
+pub fn restart_session(cx: &mut App, base_path: String) {
+    // Поколение и опускание прежнего сеанса — одной записью: приращение без
+    // снятого сеанса (или наоборот) оставило бы щель, в которую хвост
+    // прежнего потока прошёл бы как текущий.
+    let gen = conn_update(cx, |d, cx| {
+        let gen = d.next_gen();
+        if let Some(s) = d.session.take() {
+            std::thread::spawn(move || {
+                let _ = s.stop();
+            });
+        }
+        // Сеанс читает карточка (`panel::local_access` спрашивает у него порт
+        // агента) — значит кадр законен и просится безусловно: снятый сеанс и
+        // есть перемена.
+        cx.notify();
+        gen
+    });
+    let ui = cx.global::<Ui>();
     let ctx = ctx_for(ui);
     let (cfg, kit, tx, enabled) = (ui.cfg.clone(), ui.kit.clone(), ui.tx.clone(), ui.enabled.clone());
     // Обслуживающая половина объявляется сеансом и читается потоком узла: вызовы по каналу обслуживает тот же мост, что и местные.
     let serving = ui.serving.clone();
     // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
     // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: enrollment(cx).waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });
-    ui.session = Some(session);
-    note_line(ui, Line { kind: Kind::Say, text: format!("{SUBJECT} перезапущен: база {base_path}") });
+    conn_update(cx, |d, cx| {
+        d.session = Some(session);
+        cx.notify();
+    });
+    note_line(cx, Line { kind: Kind::Say, text: format!("{SUBJECT} перезапущен: база {base_path}") });
 }
 
 /// Почему обслуживание не идёт — одной строкой для отказа агенту. Порядок
@@ -634,26 +677,29 @@ pub fn restart_session(ui: &mut Ui, base_path: String) {
 /// Обслуживание идёт — причины нет; выключил человек — причины тоже нет, и
 /// отказ советует прежнее «включите переключатель», что в этом случае и
 /// правда (`bridge::disabled_text`).
-pub fn off_reason(ui: &Ui) -> Option<String> {
-    if serving(ui) {
+pub fn off_reason(ui: &Ui, d: &LinkData) -> Option<String> {
+    if serving(ui, d) {
         return None;
     }
-    ui.gate.clone().or_else(|| match &ui.link {
+    d.gate.clone().or_else(|| match &d.link {
         State::Failed(why) => Some(why.clone()),
         _ => None,
     })
 }
 
-/// Переход сеанса: в состояние, в журнал, в трей, перерисовать окно.
+/// Переход сеанса: в состояние, в журнал, в трей.
+///
+/// `refresh_windows` здесь больше нет: карточка состояния, подвал и точки
+/// читают связь из сущности, и о переходе им говорит её `cx.notify()` —
+/// зван он по ответу записи, то есть только когда показанное правда
+/// переменилось. Строка журнала о своём кадре просит сама.
 pub fn set_link(cx: &mut App, l: State) {
     let line = link_line(&l);
-    let ui = cx.global_mut::<Ui>();
-    ui.link = l.clone();
+    conn_change(cx, |d| d.show(l));
+    sync_tray(cx, Instant::now());
     if let Some(line) = line {
-        note_line(ui, line);
+        note_line(cx, line);
     }
-    sync_tray(ui, Instant::now());
-    cx.refresh_windows();
 }
 
 /// Нужен ли новый сеанс. Живой второго поверх себя не хочет — в том числе в
@@ -666,71 +712,88 @@ pub fn set_link(cx: &mut App, l: State) {
 /// Показанный отказ считается концом наравне с `done`: поток успевает
 /// сказать `Failed` раньше, чем уронит рантайм и отдаст `done`
 /// (см. `session::start_with_enabled`), и щелчок, попавший в это окно, не
-/// должен проваливаться молча. Сохранённый текст (`Ui::bind_failed`) тут не
+/// должен проваливаться молча. Сохранённый текст (`LinkData::bind_failed`) тут не
 /// при чём вовсе — отказ следствие, а не причина.
-pub fn needs_session(ui: &mut Ui) -> bool {
-    if matches!(ui.link, State::Failed(_)) {
+pub fn needs_session(d: &mut LinkData) -> bool {
+    if matches!(d.link, State::Failed(_)) {
         return true;
     }
-    match ui.session.as_mut() {
+    match d.session.as_mut() {
         Some(s) => s.finished(),
         None => true,
     }
 }
 
 /// Тексты ошибок — дословно из сегодняшнего `gui.rs::start_session`.
-pub fn start_session(ui: &mut Ui) -> Result<(), String> {
-    let params = ui.kit.state_path(cfg::FILE);
+pub fn start_session(cx: &mut App) -> Result<(), String> {
+    let params = cx.global::<Ui>().kit.state_path(cfg::FILE);
     if !params.exists() {
         return Err(format!("нет файла параметров {} — заполните поля и нажмите «Сохранить»", params.display()));
     }
-    if !needs_session(ui) {
+    // Нужен ли сеанс, отказ bind и новое поколение — одной записью: решение
+    // «заводим» и поколение, под которым он заведён, не вправе разъехаться,
+    // иначе первое же событие нового сеанса будет отброшено как чужое.
+    let Some(gen) = conn_update(cx, |d, _| {
+        if !needs_session(d) {
+            return None;
+        }
+        // Прежний отказ bind больше не наш: сеанс, которому он принадлежал,
+        // кончился, и новый ещё ничего о портах не сказал. Скажет сам —
+        // `Ev::Link` заведёт новый текст (держатель мог смениться) или снимет
+        // его совсем, поднявшись.
+        d.bind_failed = None;
+        // Новый сеанс — новое поколение: хвост от прежнего (если он всё ещё
+        // договаривает) будет отбрасываться в `handle` по несовпадению.
+        Some(d.next_gen())
+        // `notify` здесь не зван нарочно: обе записи — кухня. Отказ bind
+        // читает один `facts::ports_use` (набор считается в своём потоке, не
+        // в отрисовке), поколение — одна `link_is_current`. Сеанс, который
+        // карточка правда читает, ложится ниже, и кадр просит он.
+    }) else {
         return Ok(());
-    }
-    // Прежний отказ bind больше не наш: сеанс, которому он принадлежал,
-    // кончился, и новый ещё ничего о портах не сказал. Скажет сам —
-    // `Ev::Link` заведёт новый текст (держатель мог смениться) или снимет
-    // его совсем, поднявшись.
-    ui.bind_failed = None;
-    // Новый сеанс — новое поколение: хвост от прежнего (если он всё ещё
-    // договаривает) будет отбрасываться в `handle` по несовпадению.
-    ui.session_gen += 1;
-    let gen = ui.session_gen;
+    };
+    let ui = cx.global::<Ui>();
     let ctx = ctx_for(ui);
     let (cfg, kit, tx, enabled) = (ui.cfg.clone(), ui.kit.clone(), ui.tx.clone(), ui.enabled.clone());
     // Обслуживающая половина объявляется сеансом и читается потоком узла: вызовы по каналу обслуживает тот же мост, что и местные.
     let serving = ui.serving.clone();
     // Список заявок — тот же, что читает окно: стук местного агентского клиента встаёт в него рядом с заявками канала (спека
     // локального доступа, 2.5; довод целиком — у `session::Wiring::waiting`).
-    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: ui.waiting.clone() };
+    let wiring = session::Wiring { serving, to_channel: to_channel_of(ui), ports: None, waiting: enrollment(cx).waiting.clone() };
     let session = session::start_with_enabled(cfg, kit, ctx.sink, enabled, wiring, move |l| {
         let _ = tx.unbounded_send(Ev::Link(gen, l));
     });
-    ui.session = Some(session);
+    conn_update(cx, |d, cx| {
+        d.session = Some(session);
+        cx.notify();
+    });
     Ok(())
 }
 
 /// Остановить сеанс (блокирующе — в своём потоке) и сразу показать «отключено».
 pub fn stop_session(cx: &mut App) {
-    let ui = cx.global_mut::<Ui>();
-    // Хвостовой `Ev::Link` от останавливаемого сеанса (тот всё ещё может
-    // договаривать в своём потоке) должен отбрасываться — он уже не про
-    // текущее поколение.
-    ui.session_gen += 1;
-    if let Some(s) = ui.session.take() {
-        std::thread::spawn(move || {
-            let _ = s.stop();
-        });
-    }
+    conn_update(cx, |d, cx| {
+        // Хвостовой `Ev::Link` от останавливаемого сеанса (тот всё ещё может
+        // договаривать в своём потоке) должен отбрасываться — он уже не про
+        // текущее поколение. Приращение и снятие сеанса — одной записью, по
+        // тому же доводу, что в `douse_serving`.
+        d.next_gen();
+        if let Some(s) = d.session.take() {
+            std::thread::spawn(move || {
+                let _ = s.stop();
+            });
+        }
+        cx.notify();
+    });
     set_link(cx, State::Off);
 }
 
 /// Переключатель в локальном режиме не трогает сеанс — слушатели уже подняты
 /// и остаются поднятыми (см. `launch`), меняется только то, отвечают ли
 /// вызовы агента. Возвращает новое состояние флага.
-pub fn flip_enabled_only(ui: &mut Ui) -> bool {
-    let on = !ui.enabled.load(Ordering::Relaxed);
-    set_serving(ui, on);
+pub fn flip_enabled_only(cx: &mut App) -> bool {
+    let on = !cx.global::<Ui>().enabled.load(Ordering::Relaxed);
+    set_serving(cx, on);
     on
 }
 
@@ -739,19 +802,19 @@ pub fn toggle_link(cx: &mut App) {
     // переключатель, и пункт меню приходят сюда. Запирается только включение —
     // выключить обслуживание можно всегда (замок мог защёлкнуться под живым
     // сеансом, например правкой toml руками).
-    if !serving(cx.global::<Ui>()) {
-        if let Some(why) = cx.global::<Ui>().gate.clone() {
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: crate::gui::panel::gate_text(&why) });
-            cx.refresh_windows();
+    if !serving(cx.global::<Ui>(), conn(cx)) {
+        if let Some(why) = conn(cx).gate.clone() {
+            // `refresh_windows` снят: на экране от этого щелчка меняется
+            // ровно одна строка журнала, и кадр за неё просит сама строка.
+            note_line(cx, Line { kind: Kind::Warn, text: crate::gui::panel::gate_text(&why) });
             return;
         }
     }
     if cx.global::<Ui>().cfg.current().mode == "local" {
-        let ui = cx.global_mut::<Ui>();
-        let on = flip_enabled_only(ui);
+        let on = flip_enabled_only(cx);
         // Набор прошлого состояния переключателя старый на экране не держим
         // синхронно (задача 5: «Пошёл новый расчёт — старый не возвращаем»):
-        // «Выключено» и так не читает `ui.verdict` вовсе (`card` сворачивает
+        // «Выключено» и так не читает вердикт вовсе (`card` сворачивает
         // по `link`/`enabled` раньше), а «Включаю…» — свой исход карточки,
         // не читающий вердикт, пока `link` не станет `Up`. К этому моменту
         // `run_readiness` (ниже/в `Ev::Publish`) уже в полёте и заменит его
@@ -785,17 +848,22 @@ pub fn toggle_link(cx: &mut App) {
             // Удача молчит: «отключено» рядом уже сказано, а вторая строка
             // про внутренности человеку ничего не добавляет. Отказ — говорим:
             // порт остался занятым, и он это увидит.
-            let ui = cx.global_mut::<Ui>();
-            if ui.raised_publication {
-                ui.raised_publication = false;
-                let ctx = quiet_ctx(ui);
+            //
+            // `notify` ни на одну из двух записей ниже не зван, и это
+            // доказуемо, а не на глаз: «подняли ли мы публикацию» спрашивают
+            // выход, «Сохранить» и смена публикации, отказ bind — один
+            // `facts::ports_use`; ни одного читателя в отрисовке у них нет.
+            // «Отключено» на экран привёз `stop_session` строкой выше.
+            let ours = conn_update(cx, |d, _| std::mem::take(&mut d.raised_publication));
+            if ours {
+                let ctx = quiet_ctx(cx.global::<Ui>());
                 if let Err(e) = ops_host::stop_own_publication(&ctx) {
-                    note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Warn, text: format!("HTTP-сервис базы не остановлен: {e:#}") });
+                    note_line(cx, Line { kind: Kind::Warn, text: format!("HTTP-сервис базы не остановлен: {e:#}") });
                 }
             }
             // Прежний отказ bind больше не наш: порты мы отпустили, и
             // следующее включение пробует занять их заново.
-            cx.global_mut::<Ui>().bind_failed = None;
+            conn_update(cx, |d, _| d.bind_failed = None);
             return;
         }
         // «Включить» значит «работай»: живой сеанс `start_session` не трогает
@@ -804,10 +872,11 @@ pub fn toggle_link(cx: &mut App) {
         // щёлкая переключателем после «порт занят»: держатель мог уже уйти
         // (находка владельца 26.10 — прежде здесь был тупик до перезапуска
         // процесса).
-        if let Err(e) = start_session(cx.global_mut::<Ui>()) {
+        if let Err(e) = start_session(cx) {
             window::show_window(cx);
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
-            cx.refresh_windows();
+            // `refresh_windows` снят: на экране меняется одна строка журнала,
+            // и кадр за неё просит она сама.
+            note_line(cx, Line { kind: Kind::Fail, text: e });
             return;
         }
         // «Включаю…» объявляет сам поднятый сеанс (`Ev::Link(Connecting)`,
@@ -818,10 +887,10 @@ pub fn toggle_link(cx: &mut App) {
         //
         // Карточка при этом не зеленеет раньше времени: до `Up` она говорит
         // «Включаю…», а публикация идёт своим потоком.
-        ensure_publication_now(cx.global_mut::<Ui>());
+        ensure_publication_now(cx);
         return;
     }
-    let on = cx.global::<Ui>().link.is_on();
+    let on = conn(cx).link.is_on();
     // Флаг обслуживания идёт за сеансом и в туннельном режиме. Раньше он
     // писался только в `launch` (начальным значением), и это было терпимо,
     // пока в «выключено» попадал лишь тот, кто сам снял «подключаться при
@@ -829,17 +898,17 @@ pub fn toggle_link(cx: &mut App) {
     // оттуда было нечем: человек чинил условие, поднимал туннель, карточка
     // говорила «Подключён», а каждый вызов агента получал отказ с причиной,
     // которой уже нет (находка ревью).
-    set_serving(cx.global_mut::<Ui>(), !on);
+    set_serving(cx, !on);
     if on {
         stop_session(cx);
         return;
     }
-    match start_session(cx.global_mut::<Ui>()) {
-        Ok(()) => ensure_publication_now(cx.global_mut::<Ui>()),
+    match start_session(cx) {
+        Ok(()) => ensure_publication_now(cx),
         Err(e) => {
             window::show_window(cx);
-            note_line(cx.global_mut::<Ui>(), Line { kind: Kind::Fail, text: e });
-            cx.refresh_windows();
+            // `refresh_windows` снят, как и в локальной ветке выше.
+            note_line(cx, Line { kind: Kind::Fail, text: e });
         }
     }
 }

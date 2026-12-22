@@ -32,20 +32,21 @@ fn foreign_store_dir(name: &str) -> std::path::PathBuf {
 /// соединение-владельца папки, а не абстрактную «папку».
 #[test]
 fn save_host_refuses_a_project_folder_already_owned_by_another_connection() {
-    let mut ui = Ui::for_test();
-    let mut other = ui.cfg.current().clone();
-    other.name = "Ромашка".into();
-    other.base_path = "C:\\Bases\\Ромашка".into();
-    other.project = "C:\\proj\\Ромашка".into();
-    ui.cfg.connections.push(other);
-    let mut host = ui.cfg.current().clone();
-    host.project = "C:\\proj\\Ромашка\\src".into(); // внутри чужой папки
-    let err = save_host(&mut ui, host).unwrap_err();
-    // Внутри ОДНОЙ фразы человеку — одно слово про одну сущность (находка 4
-    // ревью всей ветки: хвост этой фразы был взят из словаря модели, а на
-    // экране человек видит карточки, и обе половины фразы уже так его и
-    // зовут).
-    assert!(err.contains("Ромашка") && err.contains("Buh") && err.contains("папка принадлежит одной карточке"), "{err}");
+    in_app(|cx| {
+        let mut other = ui_of(cx).cfg.current().clone();
+        other.name = "Ромашка".into();
+        other.base_path = "C:\\Bases\\Ромашка".into();
+        other.project = "C:\\proj\\Ромашка".into();
+        ui_of(cx).cfg.connections.push(other);
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.project = "C:\\proj\\Ромашка\\src".into(); // внутри чужой папки
+        let err = save_host(cx, host).unwrap_err();
+        // Внутри ОДНОЙ фразы человеку — одно слово про одну сущность (находка 4
+        // ревью всей ветки: хвост этой фразы был взят из словаря модели, а на
+        // экране человек видит карточки, и обе половины фразы уже так его и
+        // зовут).
+        assert!(err.contains("Ромашка") && err.contains("Buh") && err.contains("папка принадлежит одной карточке"), "{err}");
+    });
 }
 
 /// Симметрия с `cfg::validate` (урок задачи 5, круг починки 1 — там же её
@@ -54,15 +55,16 @@ fn save_host_refuses_a_project_folder_already_owned_by_another_connection() {
 /// правило в модели.
 #[test]
 fn save_host_with_an_empty_project_does_not_conflict_with_anyone() {
-    let mut ui = Ui::for_test();
-    let mut other = ui.cfg.current().clone();
-    other.name = "Ромашка".into();
-    other.base_path = "C:\\Bases\\Ромашка".into();
-    other.project = String::new();
-    ui.cfg.connections.push(other);
-    let mut host = ui.cfg.current().clone();
-    host.project = String::new();
-    save_host(&mut ui, host).unwrap();
+    in_app(|cx| {
+        let mut other = ui_of(cx).cfg.current().clone();
+        other.name = "Ромашка".into();
+        other.base_path = "C:\\Bases\\Ромашка".into();
+        other.project = String::new();
+        ui_of(cx).cfg.connections.push(other);
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.project = String::new();
+        save_host(cx, host).unwrap();
+    });
 }
 
 /// Круг починки 1/5 задачи 9, находка автоматического ревью безопасности:
@@ -71,12 +73,13 @@ fn save_host_with_an_empty_project_does_not_conflict_with_anyone() {
 /// «Сохранить» не должно обнулять то, что человек вписал руками в toml.
 #[test]
 fn save_host_keeps_the_hand_written_profile() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().profile = "developer".into();
-    let mut host = ui.cfg.current().clone();
-    host.profile = String::new(); // форма такого поля не знает
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.cfg.current().profile, "developer", "профиль не обязан переживать «Сохранить» обнулённым");
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().profile = "developer".into();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.profile = String::new(); // форма такого поля не знает
+        save_host(cx, host).unwrap();
+        assert_eq!(ui_of(cx).cfg.current().profile, "developer", "профиль не обязан переживать «Сохранить» обнулённым");
+    });
 }
 
 #[test]
@@ -129,31 +132,33 @@ fn state_dir_for(name: &str) -> std::path::PathBuf {
 /// файле человека нет.
 #[test]
 fn a_refused_save_does_not_remember_a_new_port() {
-    let dir = state_dir_for("refused-save");
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().http_port = Some(cfg::derived_http_port());
-    let mut host = ui.cfg.current().clone();
-    host.base_path = "C:\\Bases\\..\\Buh".into(); // `validate()` на этом откажет // `validate()` на этом откажет
-    let err = crate::ops_host::with_state_dir_for_test(&dir, || save_host(&mut ui, host)).unwrap_err();
-    assert!(!err.is_empty());
-    assert!(!dir.join("ports.state").exists(), "настройки не записаны — запоминать выбор не за что");
+    in_app(|cx| {
+        let dir = state_dir_for("refused-save");
+        ui_of(cx).cfg.current_mut().http_port = Some(cfg::derived_http_port());
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.base_path = "C:\\Bases\\..\\Buh".into(); // `validate()` на этом откажет // `validate()` на этом откажет
+        let err = crate::ops_host::with_state_dir_for_test(&dir, || save_host(cx, host)).unwrap_err();
+        assert!(!err.is_empty());
+        assert!(!dir.join("ports.state").exists(), "настройки не записаны — запоминать выбор не за что");
+    });
 }
 
 /// Та же ловушка на живом «Сохранить»: записанный выведенный каталог
 /// выгрузки переезжает вместе с каталогом проекта.
 #[test]
 fn saving_a_new_project_moves_a_derived_dump_with_it() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().project = "C:\\proj\\Buh".into();
-    ui.cfg.current_mut().dump = cfg::derived_dump("C:\\proj\\Buh");
-    let mut host = ui.cfg.current().clone();
-    host.project = "C:\\proj\\Torg".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.cfg.current().dump, cfg::derived_dump("C:\\proj\\Torg"));
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains(&format!("dump = {:?}", cfg::derived_dump("C:\\proj\\Torg"))), "{text}");
-    // И переезд назван, а не сделан молча.
-    assert!(ui.log.iter().any(|l| l.text.contains("переехал каталог выгрузки")), "{:?}", ui.log);
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().project = "C:\\proj\\Buh".into();
+        ui_of(cx).cfg.current_mut().dump = cfg::derived_dump("C:\\proj\\Buh");
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.project = "C:\\proj\\Torg".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(ui_of(cx).cfg.current().dump, cfg::derived_dump("C:\\proj\\Torg"));
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains(&format!("dump = {:?}", cfg::derived_dump("C:\\proj\\Torg"))), "{text}");
+        // И переезд назван, а не сделан молча.
+        assert!(journal_lines(cx).iter().any(|l| l.text.contains("переехал каталог выгрузки")), "{:?}", journal_lines(cx));
+    });
 }
 
 /// Правило одно на все переезды: о каждом — строка. За рабочим местом едут
@@ -194,22 +199,24 @@ fn every_move_gets_a_line_including_the_branch_but_not_the_port() {
 /// списка целиком — задача 4.
 #[test]
 fn saving_edits_the_current_connection_and_keeps_the_others() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        let current_name = ui_of(cx).cfg.current().name.clone();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_user = "mcp".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "второе соединение переживает сохранение");
+        assert_eq!(ui_of(cx).cfg.current, current_name, "текущим осталось то же соединение");
+        assert_eq!(ui_of(cx).cfg.current().db_user, "mcp", "правка доехала до текущего");
+        let other = ui_of(cx).cfg.connections.iter().find(|c| c.name == "Ромашка").expect("соседняя карточка на месте");
+        assert_eq!(other.base_path, "C:\\Bases\\Ромашка", "и её поля не тронуты");
     });
-    let current_name = ui.cfg.current().name.clone();
-    let mut host = ui.cfg.current().clone();
-    host.db_user = "mcp".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.cfg.connections.len(), 2, "второе соединение переживает сохранение");
-    assert_eq!(ui.cfg.current, current_name, "текущим осталось то же соединение");
-    assert_eq!(ui.cfg.current().db_user, "mcp", "правка доехала до текущего");
-    let other = ui.cfg.connections.iter().find(|c| c.name == "Ромашка").expect("соседняя карточка на месте");
-    assert_eq!(other.base_path, "C:\\Bases\\Ромашка", "и её поля не тронуты");
 }
 
 /// Задача 5 плана «Модель соединений», решение владельца 8: учебная лицензия
@@ -224,97 +231,106 @@ fn saving_edits_the_current_connection_and_keeps_the_others() {
 /// обязан проходить и на Linux.
 #[test]
 fn saving_to_a_base_another_card_already_holds_is_refused_by_its_name() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        let before = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.base_path = "C:\\Bases\\Ромашка\\".into();
+        let err = save_host(cx, host).unwrap_err();
+        assert!(err.contains("Ромашка"), "отказ называет имя уже занявшей базу карточки: {err}");
+        assert_eq!(std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok(), before, "файл не тронут");
     });
-    let before = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).ok();
-    let mut host = ui.cfg.current().clone();
-    host.base_path = "C:\\Bases\\Ромашка\\".into();
-    let err = save_host(&mut ui, host).unwrap_err();
-    assert!(err.contains("Ромашка"), "отказ называет имя уже занявшей базу карточки: {err}");
-    assert_eq!(std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).ok(), before, "файл не тронут");
 }
 
 #[test]
 fn saving_a_new_base_restarts_the_session_and_writes_one_journal_line() {
-    let mut ui = Ui::for_test();
-    // "webserver": ensure_publication_now (зовётся теперь и отсюда) не
-    // должна трогать настоящий httpd/1cv8 этой машины — тест про
-    // перезапуск сеанса, не про публикацию.
-    ui.cfg.current_mut().publication = "webserver".into();
-    ui.session = Some(doomed_session(&ui));
-    let gen_before = ui.session_gen;
-    let log_before = ui.log.len();
-    let mut host = ui.cfg.current().clone();
-    host.base_path = "C:\\Bases\\Other".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.session_gen, gen_before + 1, "сеанс перезапущен один раз");
-    let new_lines = &ui.log[log_before..];
-    assert_eq!(new_lines.len(), 1, "{new_lines:?}");
-    assert_eq!(new_lines[0].text, "Доступ к 1С перезапущен: база C:\\Bases\\Other");
-    assert!(ui.session.is_some());
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        // "webserver": ensure_publication_now (зовётся теперь и отсюда) не
+        // должна трогать настоящий httpd/1cv8 этой машины — тест про
+        // перезапуск сеанса, не про публикацию.
+        ui_of(cx).cfg.current_mut().publication = "webserver".into();
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
+        let log_before = journal_lines(cx).len();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.base_path = "C:\\Bases\\Other".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(conn(cx).session_gen, gen_before + 1, "сеанс перезапущен один раз");
+        let new_lines = &journal_lines(cx)[log_before..];
+        assert_eq!(new_lines.len(), 1, "{new_lines:?}");
+        assert_eq!(new_lines[0].text, "Доступ к 1С перезапущен: база C:\\Bases\\Other");
+        assert!(conn(cx).session.is_some());
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 #[test]
 fn saving_a_new_base_in_local_mode_keeps_the_session_and_does_not_restart() {
-    // Блокирующая находка целостного ревью: раньше «Сохранить» рвало
-    // слушатели и принятые соединения в локальном режиме, и человеку
-    // приходилось переподключать два сервера в Zed руками. Спека прямо
-    // требует, чтобы это было незаметно: слушатели не трогаются, сеанс
-    // не перезапускается, следующий вызов уходит в новую базу через
-    // `Session::update_cfg`.
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.cfg.current_mut().publication = "webserver".into();
-    ui.session = Some(doomed_session(&ui));
-    let gen_before = ui.session_gen;
-    let log_before = ui.log.len();
-    let mut host = ui.cfg.current().clone();
-    host.base_path = "C:\\Bases\\Other".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.session_gen, gen_before, "сеанс не перезапущен");
-    let new_lines = &ui.log[log_before..];
-    assert_eq!(new_lines.len(), 1, "{new_lines:?}");
-    assert_eq!(new_lines[0].text, "Доступ к 1С: параметры обновлены, база C:\\Bases\\Other");
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        // Блокирующая находка целостного ревью: раньше «Сохранить» рвало
+        // слушатели и принятые соединения в локальном режиме, и человеку
+        // приходилось переподключать два сервера в Zed руками. Спека прямо
+        // требует, чтобы это было незаметно: слушатели не трогаются, сеанс
+        // не перезапускается, следующий вызов уходит в новую базу через
+        // `Session::update_cfg`.
+        ui_of(cx).cfg.current_mut().mode = "local".into();
+        ui_of(cx).cfg.current_mut().publication = "webserver".into();
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
+        let log_before = journal_lines(cx).len();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.base_path = "C:\\Bases\\Other".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(conn(cx).session_gen, gen_before, "сеанс не перезапущен");
+        let new_lines = &journal_lines(cx)[log_before..];
+        assert_eq!(new_lines.len(), 1, "{new_lines:?}");
+        assert_eq!(new_lines[0].text, "Доступ к 1С: параметры обновлены, база C:\\Bases\\Other");
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 #[test]
 fn saving_unchanged_fields_does_not_restart_a_live_session() {
-    // Смена режима в трее меняет `cfg.current().mode` и зовёт `save_host`
-    // напрямую (не через панель), не трогая поля, которые показывает
-    // окно — `tray::on_menu` перезапускает сеанс сама следом, отдельным
-    // путём; лишнего перезапуска (и лишней строки «MCP перезапущены») на
-    // стороне `save_host` здесь быть не должно.
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    let gen_before = ui.session_gen;
-    let log_before = ui.log.len();
-    let mut host = ui.cfg.current().clone();
-    host.mode = "local".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.session_gen, gen_before);
-    assert_eq!(ui.log.len(), log_before);
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        // Смена режима в трее меняет `cfg.current().mode` и зовёт `save_host`
+        // напрямую (не через панель), не трогая поля, которые показывает
+        // окно — `tray::on_menu` перезапускает сеанс сама следом, отдельным
+        // путём; лишнего перезапуска (и лишней строки «MCP перезапущены») на
+        // стороне `save_host` здесь быть не должно.
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
+        let log_before = journal_lines(cx).len();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.mode = "local".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(conn(cx).session_gen, gen_before);
+        assert_eq!(journal_lines(cx).len(), log_before);
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 #[test]
 fn save_host_without_a_live_session_writes_no_restart_line() {
-    // Поднятого сеанса нет — перезаписать toml, и всё; журнал не трогаем.
-    // "webserver": ensure_publication_now не должна трогать настоящий
-    // httpd/1cv8 этой машины.
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().publication = "webserver".into();
-    let log_before = ui.log.len();
-    let mut host = ui.cfg.current().clone();
-    host.base_path = "C:\\Bases\\Other".into();
-    save_host(&mut ui, host).unwrap();
-    assert_eq!(ui.log.len(), log_before);
+    in_app(|cx| {
+        // Поднятого сеанса нет — перезаписать toml, и всё; журнал не трогаем.
+        // "webserver": ensure_publication_now не должна трогать настоящий
+        // httpd/1cv8 этой машины.
+        ui_of(cx).cfg.current_mut().publication = "webserver".into();
+        let log_before = journal_lines(cx).len();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.base_path = "C:\\Bases\\Other".into();
+        save_host(cx, host).unwrap();
+        assert_eq!(journal_lines(cx).len(), log_before);
+    });
 }
 
 /// «Сохранить», убирающее холодное условие на живом обслуживании,
@@ -336,39 +352,44 @@ fn saving_does_not_raise_the_publication_while_nobody_serves() {
 
 #[test]
 fn saving_away_a_cold_condition_asks_first() {
-    use crate::gui::gate::cold_gate;
-    let v8 = std::path::Path::new("1cv8.exe");
-    let tools = OpState::Done("vrunner 3.0.2".into());
-    let before = crate::cfg::filled_for_test();
-    let mut after = crate::cfg::filled_for_test();
-    after.current_mut().db_user = String::new();
-    let gate_before = cold_gate(&before, true, true, &tools, Ok(v8), true, &crate::licence::State::Valid);
-    let gate_after = cold_gate(&after, true, true, &tools, Ok(v8), true, &crate::licence::State::Valid);
-    assert_eq!(gate_before, None, "до правки включать было можно");
-    let why = locks_gate(gate_before.as_deref(), gate_after.clone(), true).expect("вопрос обязателен");
-    assert!(why.contains("пользователь базы"), "{why}");
-    // Обслуживания нет — гасить нечего, вопрос не задаём.
-    assert_eq!(locks_gate(gate_before.as_deref(), gate_after.clone(), false), None);
-    // Заперто и до правки — тоже молчим: обслуживание уже погашено.
-    assert_eq!(locks_gate(Some("в комплекте нет mcp-1c"), gate_after.clone(), true), None);
-    // Правка ничего не убрала — обычное «Сохранить» без вопроса.
-    assert_eq!(locks_gate(gate_before.as_deref(), None, true), None);
-    // Диалог называет последствие, а не одно «Сохранить?».
-    let (message, detail) = confirm_gate_text(&why);
-    assert!(message.contains("доступ к 1С выключится"), "{message}");
-    assert!(detail.contains("пользователь базы"), "{detail}");
+    in_app(|cx| {
+        use crate::gui::gate::cold_gate;
+        let v8 = std::path::Path::new("1cv8.exe");
+        let tools = OpState::Done("vrunner 3.0.2".into());
+        let before = crate::cfg::filled_for_test();
+        let mut after = crate::cfg::filled_for_test();
+        after.current_mut().db_user = String::new();
+        let gate_before = cold_gate(&before, true, true, &tools, Ok(v8), true, &crate::licence::State::Valid);
+        let gate_after = cold_gate(&after, true, true, &tools, Ok(v8), true, &crate::licence::State::Valid);
+        assert_eq!(gate_before, None, "до правки включать было можно");
+        let why = locks_gate(gate_before.as_deref(), gate_after.clone(), true).expect("вопрос обязателен");
+        assert!(why.contains("пользователь базы"), "{why}");
+        // Обслуживания нет — гасить нечего, вопрос не задаём.
+        assert_eq!(locks_gate(gate_before.as_deref(), gate_after.clone(), false), None);
+        // Заперто и до правки — тоже молчим: обслуживание уже погашено.
+        assert_eq!(locks_gate(Some("в комплекте нет mcp-1c"), gate_after.clone(), true), None);
+        // Правка ничего не убрала — обычное «Сохранить» без вопроса.
+        assert_eq!(locks_gate(gate_before.as_deref(), None, true), None);
+        // Диалог называет последствие, а не одно «Сохранить?».
+        let (message, detail) = confirm_gate_text(&why);
+        assert!(message.contains("доступ к 1С выключится"), "{message}");
+        assert!(detail.contains("пользователь базы"), "{detail}");
 
-    // И то же через настоящий вход окна. Поле берём такое, которого нет в
-    // списке «сменилась ли база» (`database_changed`), иначе вопрос
-    // пришёл бы по старому поводу и ничего бы не доказал.
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    ui.gate = None;
-    let host = ui.cfg.current().clone();
-    assert!(save_needs_confirm(&ui, &host), "туннель без адреса среды — обслуживание погаснет, вопрос обязателен");
-    ui.gate = Some("в комплекте нет mcp-1c".into());
-    assert!(!save_needs_confirm(&ui, &host), "замок заперт и так — гасить нечего");
-    let _ = ui.session.take().map(|s| s.stop());
+        // И то же через настоящий вход окна. Поле берём такое, которого нет в
+        // списке «сменилась ли база» (`database_changed`), иначе вопрос
+        // пришёл бы по старому поводу и ничего бы не доказал.
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        conn_of(cx, |d| d.gate = None);
+        let host = ui_of(cx).cfg.current().clone();
+        assert!(
+            save_needs_confirm(cx.global::<Ui>(), conn(cx), &host),
+            "туннель без адреса среды — обслуживание погаснет, вопрос обязателен"
+        );
+        conn_of(cx, |d| d.gate = Some("в комплекте нет mcp-1c".into()));
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &host), "замок заперт и так — гасить нечего");
+        let _ = conn_of(cx, |d| d.session.take()).map(|s| s.stop());
+    });
 }
 
 /// Проводка гашения: «Сохранить», убравшее холодное условие, снимает флаг,
@@ -377,43 +398,48 @@ fn saving_away_a_cold_condition_asks_first() {
 /// включённым, но на щелчок не отвечает (находка ревью).
 #[test]
 fn saving_away_a_cold_condition_douses_the_card_too() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
-    ui.cfg.current_mut().publication = "webserver".into();
-    ui.session = Some(doomed_session(&ui));
-    ui.link = State::Up { since: Instant::now() };
-    // До правки замок был открыт — тот самый случай, ради которого
-    // «Сохранить» и спрашивает подтверждение (в каталоге теста он заперт
-    // сам по себе, поэтому состояние задаём явно).
-    ui.gate = None;
-    let log_before = ui.log.len();
-    let mut host = ui.cfg.current().clone();
-    host.db_user = String::new();
-    save_host(&mut ui, host).unwrap();
-    assert!(ui.gate.is_some(), "после правки условие пропало");
-    assert!(!ui.enabled.load(Ordering::Relaxed), "обслуживание погашено");
-    assert_eq!(ui.link, State::Off, "карточка и переключатель обязаны показать «выключено»");
-    // Строка про гашение ровно одна (про обновлённые параметры рядом —
-    // своя и законная: это другое событие).
-    let doused: Vec<&Stamped> = ui.log[log_before..].iter().filter(|l| l.text.starts_with("Доступ к 1С выключен:")).collect();
-    // Какое именно условие назовёт строка, решает порядок `cold_gate`, а в
-    // каталоге теста не выполнено сразу несколько — здесь проверяется сам
-    // факт гашения со строкой, а список условий стережёт `gate::tests`.
-    assert_eq!(doused.len(), 1, "{:?}", &ui.log[log_before..]);
-    let _ = ui.session.take().map(|s| s.stop());
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().mode = "local".into();
+        ui_of(cx).cfg.current_mut().publication = "webserver".into();
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        conn_of(cx, |d| d.link = State::Up { since: Instant::now() });
+        // До правки замок был открыт — тот самый случай, ради которого
+        // «Сохранить» и спрашивает подтверждение (в каталоге теста он заперт
+        // сам по себе, поэтому состояние задаём явно).
+        conn_of(cx, |d| d.gate = None);
+        let log_before = journal_lines(cx).len();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_user = String::new();
+        save_host(cx, host).unwrap();
+        assert!(conn(cx).gate.is_some(), "после правки условие пропало");
+        assert!(!ui_of(cx).enabled.load(Ordering::Relaxed), "обслуживание погашено");
+        assert_eq!(conn(cx).link, State::Off, "карточка и переключатель обязаны показать «выключено»");
+        // Строка про гашение ровно одна (про обновлённые параметры рядом —
+        // своя и законная: это другое событие).
+        let lines = journal_lines(cx);
+        let doused: Vec<&Stamped> = lines[log_before..].iter().filter(|l| l.text.starts_with("Доступ к 1С выключен:")).collect();
+        // Какое именно условие назовёт строка, решает порядок `cold_gate`, а в
+        // каталоге теста не выполнено сразу несколько — здесь проверяется сам
+        // факт гашения со строкой, а список условий стережёт `gate::tests`.
+        assert_eq!(doused.len(), 1, "{:?}", &journal_lines(cx)[log_before..]);
+        let _ = conn_of(cx, |d| d.session.take()).map(|s| s.stop());
+    });
 }
 
 #[test]
 fn save_needs_confirm_only_when_all_three_hold() {
-    // Три условия сразу: база меняется, MCP включены, сеанс жив —
-    // вопрос нужен.
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    assert!(ui.enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
-    let mut new_base = ui.cfg.current().clone();
-    new_base.base_path = "C:\\Bases\\Other".into();
-    assert!(save_needs_confirm(&ui, &new_base));
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        // Три условия сразу: база меняется, MCP включены, сеанс жив —
+        // вопрос нужен.
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        assert!(ui_of(cx).enabled.load(Ordering::Relaxed), "фикстура заводит флаг включённым");
+        let mut new_base = ui_of(cx).cfg.current().clone();
+        new_base.base_path = "C:\\Bases\\Other".into();
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 /// Ядро шага 5 (задача 6): два потребителя одного вопроса «что считать
@@ -456,53 +482,59 @@ fn descriptor_changed_ignores_credentials_but_database_changed_does_not() {
 /// — смена одного пароля обязана спросить то же самое, что и смена пути.
 #[test]
 fn save_needs_confirm_fires_on_a_password_only_change_too() {
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    let mut new_password = ui.cfg.current().clone();
-    new_password.db_password = "другой-пароль".into();
-    assert!(save_needs_confirm(&ui, &new_password));
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let mut new_password = ui_of(cx).cfg.current().clone();
+        new_password.db_password = "другой-пароль".into();
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_password));
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 #[test]
 fn save_needs_confirm_is_false_on_each_near_miss() {
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    let mut new_base = ui.cfg.current().clone();
-    new_base.base_path = "C:\\Bases\\Other".into();
+    in_app(|cx| {
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let mut new_base = ui_of(cx).cfg.current().clone();
+        new_base.base_path = "C:\\Bases\\Other".into();
 
-    // Промах 1: MCP выключены.
-    ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!save_needs_confirm(&ui, &new_base));
-    ui.enabled.store(true, Ordering::Relaxed);
+        // Промах 1: MCP выключены.
+        ui_of(cx).enabled.store(false, Ordering::Relaxed);
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
+        ui_of(cx).enabled.store(true, Ordering::Relaxed);
 
-    // Промах 2: база та же, поменялось другое поле — оно не входит в
-    // список, что решает «изменилась ли база» (`database_changed`).
-    let mut other_field = ui.cfg.current().clone();
-    other_field.project = "D:\\other\\proj".into();
-    assert!(!save_needs_confirm(&ui, &other_field));
+        // Промах 2: база та же, поменялось другое поле — оно не входит в
+        // список, что решает «изменилась ли база» (`database_changed`).
+        let mut other_field = ui_of(cx).cfg.current().clone();
+        other_field.project = "D:\\other\\proj".into();
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &other_field));
 
-    // Промах 3: сеанса нет.
-    let session = ui.session.take().unwrap();
-    assert!(!save_needs_confirm(&ui, &new_base));
-    let _ = session.stop();
+        // Промах 3: сеанса нет.
+        let session = conn_of(cx, |d| d.session.take()).unwrap();
+        assert!(!save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base));
+        let _ = session.stop();
+    });
 }
 
 #[test]
 fn declining_the_confirmation_leaves_the_toml_untouched() {
-    // Пока вопрос не задан и не отвечен «да», «Сохранить» не должен
-    // звать `save_host` вовсе — отказ ничего не пишет, поля окна
-    // остаются как человек их оставил (сюда это проверяется тем, что
-    // toml не тронут без явного вызова `save_host`).
-    let mut ui = Ui::for_test();
-    ui.session = Some(doomed_session(&ui));
-    let before = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).ok();
-    let mut new_base = ui.cfg.current().clone();
-    new_base.base_path = "C:\\Bases\\Other".into();
-    assert!(save_needs_confirm(&ui, &new_base), "сценарий должен требовать вопрос");
-    // Отказ = не позвать save_host; toml как был.
-    assert_eq!(std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).ok(), before);
-    let _ = ui.session.take().unwrap().stop();
+    in_app(|cx| {
+        // Пока вопрос не задан и не отвечен «да», «Сохранить» не должен
+        // звать `save_host` вовсе — отказ ничего не пишет, поля окна
+        // остаются как человек их оставил (сюда это проверяется тем, что
+        // toml не тронут без явного вызова `save_host`).
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let before = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok();
+        let mut new_base = ui_of(cx).cfg.current().clone();
+        new_base.base_path = "C:\\Bases\\Other".into();
+        assert!(save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_base), "сценарий должен требовать вопрос");
+        // Отказ = не позвать save_host; toml как был.
+        assert_eq!(std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).ok(), before);
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 #[test]
@@ -570,45 +602,47 @@ fn in_auto_mode_the_address_still_follows_the_base_folder() {
 
 #[test]
 fn a_tray_key_is_written_even_when_the_rest_is_not_filled_in() {
-    // Свежий комплект: поля пусты, и `save_host` на них отказывает. Но
-    // переключатель в меню значка — намерение человека, а не действие над
-    // базой, и оно обязано пережить открытие окна: окно читает файл при
-    // каждом показе, так что «в памяти» такое намерение не живёт вовсе.
-    let mut ui = Ui::for_test();
-    *ui.cfg.current_mut() = Connection::default();
-    let mut host = ui.cfg.current().clone();
-    host.publication = "webserver".into();
-    assert!(Cfg::of_one(host.clone()).validate().is_err(), "набор нарочно негодный");
-    save_tray_key(&mut ui, "publication", "webserver").unwrap();
-    assert_eq!(ui.cfg.current().publication, "webserver");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("publication = \"webserver\""), "{text}");
-    // Круг починки 1 задачи 4: записанный из образца файл называет блок и
-    // `current` ТЕКУЩИМ соединением окна, а не подстановкой образца, — иначе
-    // следующая запись не нашла бы в нём своего блока и отказала бы.
-    let back: Cfg = toml::from_str(&text).expect("файл из образца разбирается");
-    assert_eq!(back.current, ui.cfg.current, "{text}");
-    assert_eq!(back.current().publication, "webserver", "ключ лёг в блок этого соединения");
-    assert!(back.read_notes.is_empty(), "{:?}", back.read_notes);
+    in_app(|cx| {
+        // Свежий комплект: поля пусты, и `save_host` на них отказывает. Но
+        // переключатель в меню значка — намерение человека, а не действие над
+        // базой, и оно обязано пережить открытие окна: окно читает файл при
+        // каждом показе, так что «в памяти» такое намерение не живёт вовсе.
+        *ui_of(cx).cfg.current_mut() = Connection::default();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.publication = "webserver".into();
+        assert!(Cfg::of_one(host.clone()).validate().is_err(), "набор нарочно негодный");
+        save_tray_key(ui_of(cx), "publication", "webserver").unwrap();
+        assert_eq!(ui_of(cx).cfg.current().publication, "webserver");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("publication = \"webserver\""), "{text}");
+        // Круг починки 1 задачи 4: записанный из образца файл называет блок и
+        // `current` ТЕКУЩИМ соединением окна, а не подстановкой образца, — иначе
+        // следующая запись не нашла бы в нём своего блока и отказала бы.
+        let back: Cfg = toml::from_str(&text).expect("файл из образца разбирается");
+        assert_eq!(back.current, ui_of(cx).cfg.current, "{text}");
+        assert_eq!(back.current().publication, "webserver", "ключ лёг в блок этого соединения");
+        assert!(back.read_notes.is_empty(), "{:?}", back.read_notes);
+    });
 }
 
 /// Critical 2 ревью задачи 7: `read_to_string(..).unwrap_or_else(|_| EXAMPLE)` не отличала «файла нет» от любой другой причины отказа (антивирус держит файл, нет прав, временный сбой диска) — и в обоих случаях следующая строка писала образец ПОВЕРХ существующего файла, стирая оба шифртекста молча. Права 0o200 (писать можно, читать нельзя) — ровно такой разрыв без chmod каталога: `read_to_string` откажет не `NotFound`, а старый код после этого как ни в чём не бывало писал бы образец — право на запись у файла есть. Под root права не действуют — тест бессмыслен, пропускаем, как и соседний тест `secrets::tests::a_read_only_state_dir_is_a_named_refusal`.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
-    let mut ui = Ui::for_test();
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = "[host]\nserver = \"настоящие данные\"\n";
-    std::fs::write(&path, before).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o200)).unwrap();
-    let result = save_tray_key(&mut ui, "mode", "local");
-    // Права вернуть до любых проверок — иначе отказавший `assert!` оставит файл нечитаемым, и следующая же попытка его прочитать (хоть здесь, хоть в чистке temp-каталога) наткнётся на ту же самую причину, что проверяет этот тест.
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    assert!(result.is_err(), "{result:?}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "файл не тронут ни на байт");
+    in_app(|cx| {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = "[host]\nserver = \"настоящие данные\"\n";
+        std::fs::write(&path, before).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o200)).unwrap();
+        let result = save_tray_key(ui_of(cx), "mode", "local");
+        // Права вернуть до любых проверок — иначе отказавший `assert!` оставит файл нечитаемым, и следующая же попытка его прочитать (хоть здесь, хоть в чистке temp-каталога) наткнётся на ту же самую причину, что проверяет этот тест.
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "файл не тронут ни на байт");
+    });
 }
 
 /// Находка безопасности задачи 4 плана «Модель соединений»: переключатель в
@@ -620,20 +654,21 @@ fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
 /// которое перезапуск тихо откатывал.
 #[test]
 fn a_tray_key_lands_in_the_current_connections_block_and_keeps_the_file_readable() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let mut two = cfg::cfg_with(&["Buh", "Ромашка"]);
-    two.current = "Ромашка".into();
-    std::fs::write(ui.kit.state_path(cfg::FILE), two.render(&store).unwrap()).unwrap();
-    ui.cfg = two;
-    let neighbour = ui.cfg.connections[0].base_url.clone();
-    save_tray_key(&mut ui, "base_url", "http://localhost/Buh/hs/mcp-1c").unwrap();
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(!text.contains("[host]"), "обеих половин в файле быть не должно — такой файл чтение отвергает:\n{text}");
-    let back: Cfg = toml::from_str(&text).expect("файл после записи разбирается");
-    assert!(back.read_notes.is_empty(), "и читается без находок: {:?}", back.read_notes);
-    assert_eq!(back.current().base_url, "http://localhost/Buh/hs/mcp-1c", "ключ попал в блок текущего соединения");
-    assert_eq!(back.connections[0].base_url, neighbour, "а соседний блок не тронут");
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let mut two = cfg::cfg_with(&["Buh", "Ромашка"]);
+        two.current = "Ромашка".into();
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), two.render(&store).unwrap()).unwrap();
+        ui_of(cx).cfg = two;
+        let neighbour = ui_of(cx).cfg.connections[0].base_url.clone();
+        save_tray_key(ui_of(cx), "base_url", "http://localhost/Buh/hs/mcp-1c").unwrap();
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(!text.contains("[host]"), "обеих половин в файле быть не должно — такой файл чтение отвергает:\n{text}");
+        let back: Cfg = toml::from_str(&text).expect("файл после записи разбирается");
+        assert!(back.read_notes.is_empty(), "и читается без находок: {:?}", back.read_notes);
+        assert_eq!(back.current().base_url, "http://localhost/Buh/hs/mcp-1c", "ключ попал в блок текущего соединения");
+        assert_eq!(back.connections[0].base_url, neighbour, "а соседний блок не тронут");
+    });
 }
 
 /// Потолок машины ложится в КОРЕНЬ файла и не задевает ни блоки соединений,
@@ -642,24 +677,25 @@ fn a_tray_key_lands_in_the_current_connections_block_and_keeps_the_file_readable
 /// что у ключей карточки, — поэтому и проверены тем же способом.
 #[test]
 fn the_machine_ceiling_lands_in_the_root_and_keeps_the_rest_of_the_file() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let mut host = ui.cfg.current().clone();
-    host.db_password = "секрет с другой машины".into();
-    let rendered = Cfg::of_one(host).render(&store).unwrap();
-    std::fs::write(ui.kit.state_path(cfg::FILE), &rendered).unwrap();
-    let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
-    ui.cfg.current_mut().db_password = String::new();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_password = "секрет с другой машины".into();
+        let rendered = Cfg::of_one(host).render(&store).unwrap();
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &rendered).unwrap();
+        let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
+        ui_of(cx).cfg.current_mut().db_password = String::new();
 
-    save_tray_ceiling(&mut ui, "read_write").unwrap();
+        save_tray_ceiling(ui_of(cx), "read_write").unwrap();
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
-    let root = after.split(cfg::CONNECTION).next().unwrap_or_default();
-    assert!(root.contains("write = \"read_write\""), "потолок — корневой ключ, до первого блока:\n{after}");
-    let back: Cfg = toml::from_str(&after).expect("файл после записи разбирается");
-    assert_eq!(back.access(), "read_write");
-    assert_eq!(back.current().write, "", "право записи карточки щелчком потолка не меняется");
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
+        let root = after.split(cfg::CONNECTION).next().unwrap_or_default();
+        assert!(root.contains("write = \"read_write\""), "потолок — корневой ключ, до первого блока:\n{after}");
+        let back: Cfg = toml::from_str(&after).expect("файл после записи разбирается");
+        assert_eq!(back.access(), "read_write");
+        assert_eq!(back.current().write, "", "право записи карточки щелчком потолка не меняется");
+    });
 }
 
 /// Important 1 ревью задачи 2: переключатель в трее правит ОДИН ключ текстом,
@@ -669,19 +705,20 @@ fn the_machine_ceiling_lands_in_the_root_and_keeps_the_rest_of_the_file() {
 /// ещё можно было открыть, вернувшись на свою машину, было бы потеряно.
 #[test]
 fn a_tray_key_write_does_not_touch_an_unreadable_password() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let mut host = ui.cfg.current().clone();
-    host.db_password = "секрет с другой машины".into();
-    let rendered = Cfg::of_one(host).render(&store).unwrap();
-    std::fs::write(ui.kit.state_path(cfg::FILE), &rendered).unwrap();
-    let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
-    // «Чужая машина»: `ui.cfg` несёт пустое поле, как после `load_unchecked`
-    // на непрочитанном шифртексте — без настоящего похода за DPAPI в тесте.
-    ui.cfg.current_mut().db_password = String::new();
-    save_tray_key(&mut ui, "mode", "local").unwrap();
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_password = "секрет с другой машины".into();
+        let rendered = Cfg::of_one(host).render(&store).unwrap();
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &rendered).unwrap();
+        let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
+        // «Чужая машина»: `ui_of(cx).cfg` несёт пустое поле, как после `load_unchecked`
+        // на непрочитанном шифртексте — без настоящего похода за DPAPI в тесте.
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        save_tray_key(ui_of(cx), "mode", "local").unwrap();
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
+    });
 }
 
 /// Блокер ревью задачи 4: `save_host` способна была записать пустой пароль
@@ -695,30 +732,35 @@ fn a_tray_key_write_does_not_touch_an_unreadable_password() {
 /// текста, против которого писана задача 4 (замысел, «Анти-цели»).
 #[test]
 fn an_unreadable_password_survives_a_save_with_an_empty_field() {
-    let mut ui = Ui::for_test();
-    // Настоящая «чужая машина» — другой каталог, другой ключ (см.
-    // `foreign_store_dir`): та подложка, что возьмёт сам `save_host`
-    // (`ui.kit.state()`), эту строку не откроет, и проверка после записи
-    // внутри `write_checked` увидит то же пустое поле, что и до неё.
-    let store = crate::secrets::Store::file(&foreign_store_dir("survives"));
-    let mut seeded = ui.cfg.current().clone();
-    seeded.db_password = "секрет с другой машины".into();
-    let rendered = Cfg::of_one(seeded).render(&store).unwrap();
-    std::fs::write(ui.kit.state_path(cfg::FILE), &rendered).unwrap();
-    let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
+    in_app(|cx| {
+        // Настоящая «чужая машина» — другой каталог, другой ключ (см.
+        // `foreign_store_dir`): та подложка, что возьмёт сам `save_host`
+        // (`ui_of(cx).kit.state()`), эту строку не откроет, и проверка после записи
+        // внутри `write_checked` увидит то же пустое поле, что и до неё.
+        let store = crate::secrets::Store::file(&foreign_store_dir("survives"));
+        let mut seeded = ui_of(cx).cfg.current().clone();
+        seeded.db_password = "секрет с другой машины".into();
+        let rendered = Cfg::of_one(seeded).render(&store).unwrap();
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &rendered).unwrap();
+        let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
 
-    // «Чужая машина»: поле — пустое, имя — в списке, в точности как после
-    // настоящего `load_unchecked` на непрочитанном шифртексте (без похода за
-    // DPAPI в тесте — та же договорённость, что у соседнего теста трея выше).
-    ui.cfg.current_mut().db_password = String::new();
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new(&ui.cfg.current().name.clone(), "db_password")];
+        // «Чужая машина»: поле — пустое, имя — в списке, в точности как после
+        // настоящего `load_unchecked` на непрочитанном шифртексте (без похода за
+        // DPAPI в тесте — та же договорённость, что у соседнего теста трея выше).
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new(&ui_of(cx).cfg.current().name.clone(), "db_password")];
 
-    let host = ui.cfg.current().clone();
-    save_host(&mut ui, host).unwrap();
+        let host = ui_of(cx).cfg.current().clone();
+        save_host(cx, host).unwrap();
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
-    assert!(ui.log.iter().any(|l| l.text.contains("оставлен прежним")), "журнал должен сказать, что пароль оставлен прежним: {:?}", ui.log);
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
+        assert!(
+            journal_lines(cx).iter().any(|l| l.text.contains("оставлен прежним")),
+            "журнал должен сказать, что пароль оставлен прежним: {:?}",
+            journal_lines(cx)
+        );
+    });
 }
 
 /// Другая половина того же блокера: заполненное поле заменяет шифртекст как
@@ -727,25 +769,30 @@ fn an_unreadable_password_survives_a_save_with_an_empty_field() {
 /// значит человек ввёл новый пароль, и стирать есть что заменить.
 #[test]
 fn a_freshly_typed_password_still_overwrites_an_unreadable_one() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let mut seeded = ui.cfg.current().clone();
-    seeded.db_password = "секрет с другой машины".into();
-    let rendered = Cfg::of_one(seeded).render(&store).unwrap();
-    std::fs::write(ui.kit.state_path(cfg::FILE), &rendered).unwrap();
-    let old_password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let mut seeded = ui_of(cx).cfg.current().clone();
+        seeded.db_password = "секрет с другой машины".into();
+        let rendered = Cfg::of_one(seeded).render(&store).unwrap();
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &rendered).unwrap();
+        let old_password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
 
-    ui.cfg.current_mut().db_password = String::new();
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new(&ui.cfg.current().name.clone(), "db_password")];
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new(&ui_of(cx).cfg.current().name.clone(), "db_password")];
 
-    let mut host = ui.cfg.current().clone();
-    host.db_password = "новый пароль рабочего места".into();
-    save_host(&mut ui, host).unwrap();
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_password = "новый пароль рабочего места".into();
+        save_host(cx, host).unwrap();
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(!after.lines().any(|l| l == old_password_line), "новый пароль введён — старый шифртекст не обязан остаться:\n{after}");
-    assert!(after.contains("db_password = \"enc1:"), "новое значение тоже зашифровано:\n{after}");
-    assert!(!ui.log.iter().any(|l| l.text.contains("оставлен прежним")), "пароль заменили, а не оставили: {:?}", ui.log);
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(!after.lines().any(|l| l == old_password_line), "новый пароль введён — старый шифртекст не обязан остаться:\n{after}");
+        assert!(after.contains("db_password = \"enc1:"), "новое значение тоже зашифровано:\n{after}");
+        assert!(
+            !journal_lines(cx).iter().any(|l| l.text.contains("оставлен прежним")),
+            "пароль заменили, а не оставили: {:?}",
+            journal_lines(cx)
+        );
+    });
 }
 
 /// Пункт 2 ревью, круг 2: строка «пароль оставлен прежним» печаталась по
@@ -757,35 +804,36 @@ fn a_freshly_typed_password_still_overwrites_an_unreadable_one() {
 /// ничего не теряет, вместо тихой подмены на пустоту.
 #[test]
 fn a_missing_previous_ciphertext_refuses_the_save_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let mut seeded = ui.cfg.current().clone();
-    seeded.db_password = "секрет с другой машины".into();
-    let rendered = Cfg::of_one(seeded).render(&store).unwrap();
-    // Ключа `db_password` в файле нет вовсе — как если бы строку стёрли руками.
-    let without_password: String = rendered.lines().filter(|l| !l.starts_with("db_password = ")).collect::<Vec<_>>().join("\n") + "\n";
-    std::fs::write(ui.kit.state_path(cfg::FILE), &without_password).unwrap();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let mut seeded = ui_of(cx).cfg.current().clone();
+        seeded.db_password = "секрет с другой машины".into();
+        let rendered = Cfg::of_one(seeded).render(&store).unwrap();
+        // Ключа `db_password` в файле нет вовсе — как если бы строку стёрли руками.
+        let without_password: String = rendered.lines().filter(|l| !l.starts_with("db_password = ")).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &without_password).unwrap();
 
-    // «Чужая машина» + «ключа больше нет»: поле пустое, имя в списке — как
-    // после настоящего `load_unchecked`, который на этом файле нашёл бы то же
-    // самое (пустое значение по умолчанию, когда ключа нет, и т.к. оно всё
-    // равно расшифровалось бы в пустую строку, не попало бы в `undecryptable`
-    // само — мы доводим это условие руками, тем же приёмом, что у соседних
-    // тестов, ради сценария «список говорит про поле, а в файле его нет»).
-    ui.cfg.current_mut().db_password = String::new();
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new(&ui.cfg.current().name.clone(), "db_password")];
+        // «Чужая машина» + «ключа больше нет»: поле пустое, имя в списке — как
+        // после настоящего `load_unchecked`, который на этом файле нашёл бы то же
+        // самое (пустое значение по умолчанию, когда ключа нет, и т.к. оно всё
+        // равно расшифровалось бы в пустую строку, не попало бы в `undecryptable`
+        // само — мы доводим это условие руками, тем же приёмом, что у соседних
+        // тестов, ради сценария «список говорит про поле, а в файле его нет»).
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new(&ui_of(cx).cfg.current().name.clone(), "db_password")];
 
-    let host = ui.cfg.current().clone();
-    let err = save_host(&mut ui, host).unwrap_err();
-    assert!(err.contains("пользователя базы"), "{err}");
+        let host = ui_of(cx).cfg.current().clone();
+        let err = save_host(cx, host).unwrap_err();
+        assert!(err.contains("пользователя базы"), "{err}");
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert_eq!(after, without_password, "отказ — файл не тронут ни на байт");
-    assert!(
-        !ui.log.iter().any(|l| l.text.contains("оставлен прежним")),
-        "строка не должна звучать, если ничего не подставлено: {:?}",
-        ui.log
-    );
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert_eq!(after, without_password, "отказ — файл не тронут ни на байт");
+        assert!(
+            !journal_lines(cx).iter().any(|l| l.text.contains("оставлен прежним")),
+            "строка не должна звучать, если ничего не подставлено: {:?}",
+            journal_lines(cx)
+        );
+    });
 }
 
 /// Задача 10 плана «Модель соединений»: цель плана — человек может завести
@@ -796,29 +844,30 @@ fn a_missing_previous_ciphertext_refuses_the_save_and_touches_nothing() {
 /// на диске, и доказывать её надо байтами файла.
 #[test]
 fn saving_keeps_every_connection_on_disk_not_just_the_current_one() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    ui.cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::write(&path, ui.cfg.render(&store).unwrap()).unwrap();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
 
-    // Правим ТЕКУЩЕЕ соединение — ровно то, что делает человек в окне.
-    let mut host = ui.cfg.current().clone();
-    host.db_user = "Петров".into();
-    save_host(&mut ui, host).unwrap();
+        // Правим ТЕКУЩЕЕ соединение — ровно то, что делает человек в окне.
+        let mut host = ui_of(cx).cfg.current().clone();
+        host.db_user = "Петров".into();
+        save_host(cx, host).unwrap();
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "на диске обязаны остаться обе карточки:\n{after}");
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(),
-        Some("Ромашка"),
-        "вторая карточка — на своём месте и под своим именем:\n{after}"
-    );
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
-        Some("Петров"),
-        "правка текущей карточки доехала до диска:\n{after}"
-    );
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "на диске обязаны остаться обе карточки:\n{after}");
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(),
+            Some("Ромашка"),
+            "вторая карточка — на своём месте и под своим именем:\n{after}"
+        );
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
+            Some("Петров"),
+            "правка текущей карточки доехала до диска:\n{after}"
+        );
+    });
 }
 
 /// Круг починки 1/5 задачи 10, находка 1: пока «Сохранить» сворачивала
@@ -829,25 +878,26 @@ fn saving_keeps_every_connection_on_disk_not_just_the_current_one() {
 /// ДИСКЕ, вместе со своим незаполненным полем.
 #[test]
 fn a_half_filled_neighbour_neither_refuses_the_save_nor_disappears() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    ui.cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
-    // Так выглядит дописанный руками блок: имя есть, поля ещё не заполнены.
-    ui.cfg.connections[1].base_path = String::new();
-    ui.cfg.connections[1].project = String::new();
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::write(&path, ui.cfg.render(&store).unwrap()).unwrap();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
+        // Так выглядит дописанный руками блок: имя есть, поля ещё не заполнены.
+        ui_of(cx).cfg.connections[1].base_path = String::new();
+        ui_of(cx).cfg.connections[1].project = String::new();
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
 
-    let host = ui.cfg.current().clone();
-    save_host(&mut ui, host).expect("чужая незаполненная карточка не запирает работу с текущей");
+        let host = ui_of(cx).cfg.current().clone();
+        save_host(cx, host).expect("чужая незаполненная карточка не запирает работу с текущей");
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "соседняя карточка цела на диске:\n{after}");
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 1, "base_path").as_deref(),
-        Some(""),
-        "и её незаполненное поле осталось незаполненным, а не выдумано:\n{after}"
-    );
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "соседняя карточка цела на диске:\n{after}");
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "base_path").as_deref(),
+            Some(""),
+            "и её незаполненное поле осталось незаполненным, а не выдумано:\n{after}"
+        );
+    });
 }
 
 /// Та же запись, но у ЧУЖОЙ карточки пароль — шифртекст, который на этой
@@ -858,42 +908,44 @@ fn a_half_filled_neighbour_neither_refuses_the_save_nor_disappears() {
 /// 4 не могла записать весь список сама.
 #[test]
 fn saving_one_card_leaves_an_unreadable_password_of_another_untouched() {
-    let mut ui = Ui::for_test();
-    let local = crate::secrets::Store::file(ui.kit.state());
-    // Настоящая «другая машина» — другой каталог, другой ключ: та подложка,
-    // что возьмёт сам `save_host`, эту строку не откроет (см.
-    // `foreign_store_dir`).
-    let foreign = crate::secrets::Store::file(&foreign_store_dir("another-card"));
-    let sealed_elsewhere = foreign.seal("db_password", "секрет с другой машины").unwrap();
-    let text = cfg::cfg_with(&["Buh", "Ромашка"]).render(&local).unwrap();
-    let text = common::toml_render::set_in(&text, cfg::CONNECTION, 1, "db_password", &format!("{sealed_elsewhere:?}"))
-        .expect("во втором блоке есть пароль");
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::write(&path, &text).unwrap();
+    in_app(|cx| {
+        let local = crate::secrets::Store::file(ui_of(cx).kit.state());
+        // Настоящая «другая машина» — другой каталог, другой ключ: та подложка,
+        // что возьмёт сам `save_host`, эту строку не откроет (см.
+        // `foreign_store_dir`).
+        let foreign = crate::secrets::Store::file(&foreign_store_dir("another-card"));
+        let sealed_elsewhere = foreign.seal("db_password", "секрет с другой машины").unwrap();
+        let text = cfg::cfg_with(&["Buh", "Ромашка"]).render(&local).unwrap();
+        let text = common::toml_render::set_in(&text, cfg::CONNECTION, 1, "db_password", &format!("{sealed_elsewhere:?}"))
+            .expect("во втором блоке есть пароль");
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::write(&path, &text).unwrap();
 
-    // Путь чтения настоящий: окно держит ровно то, что отдала загрузка, —
-    // пустое поле у чужой карточки и её имя в списке непрочитанных.
-    ui.cfg = Cfg::load_unchecked_with(&ui.kit, &local).unwrap();
-    assert_eq!(ui.cfg.connections[1].db_password, "", "фикстура: пароль чужой карточки не открылся");
-    assert!(!ui.cfg.undecryptable.is_empty(), "фикстура: загрузка обязана назвать непрочитанное поле");
+        // Путь чтения настоящий: окно держит ровно то, что отдала загрузка, —
+        // пустое поле у чужой карточки и её имя в списке непрочитанных.
+        let kit = ui_of(cx).kit.clone();
+        ui_of(cx).cfg = Cfg::load_unchecked_with(&kit, &local).unwrap();
+        assert_eq!(ui_of(cx).cfg.connections[1].db_password, "", "фикстура: пароль чужой карточки не открылся");
+        assert!(!ui_of(cx).cfg.undecryptable.is_empty(), "фикстура: загрузка обязана назвать непрочитанное поле");
 
-    let host = ui.cfg.current().clone();
-    save_host(&mut ui, host).unwrap();
+        let host = ui_of(cx).cfg.current().clone();
+        save_host(cx, host).unwrap();
 
-    // Доказательство адресное, а не «шифртекст где-то в файле есть»: такое
-    // утверждение прошло бы и в том случае, если прежний шифртекст уехал в
-    // блок ДРУГОЙ карточки — ровно тот отказ, против которого писана
-    // адресация по имени (`cfg::block_in`, `cfg::previous_literal`). Поэтому
-    // спрашиваем, что он лежит в блоке ЧУЖОЙ карточки, и отдельно — что у
-    // текущей пароль свой, а не чужой (находка 2 круга починки 1/5).
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_password").as_deref(),
-        Some(sealed_elsewhere.as_str()),
-        "байты чужого шифртекста обязаны остаться в блоке своей карточки дословно:\n{after}"
-    );
-    let mine = common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").expect("у текущей карточки пароль напечатан");
-    assert_ne!(mine, sealed_elsewhere, "чужой шифртекст не обязан появиться в блоке текущей карточки:\n{after}");
+        // Доказательство адресное, а не «шифртекст где-то в файле есть»: такое
+        // утверждение прошло бы и в том случае, если прежний шифртекст уехал в
+        // блок ДРУГОЙ карточки — ровно тот отказ, против которого писана
+        // адресация по имени (`cfg::block_in`, `cfg::previous_literal`). Поэтому
+        // спрашиваем, что он лежит в блоке ЧУЖОЙ карточки, и отдельно — что у
+        // текущей пароль свой, а не чужой (находка 2 круга починки 1/5).
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_password").as_deref(),
+            Some(sealed_elsewhere.as_str()),
+            "байты чужого шифртекста обязаны остаться в блоке своей карточки дословно:\n{after}"
+        );
+        let mine = common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").expect("у текущей карточки пароль напечатан");
+        assert_ne!(mine, sealed_elsewhere, "чужой шифртекст не обязан появиться в блоке текущей карточки:\n{after}");
+    });
 }
 
 /// Задача 4 плана «Интерфейс»: имя карточки — слова человека, и пустые или
@@ -901,8 +953,9 @@ fn saving_one_card_leaves_an_unreadable_password_of_another_untouched() {
 /// найдут не туда. Отказ — до какой-либо записи.
 #[test]
 fn an_empty_name_is_refused_with_words() {
-    let mut ui = Ui::for_test();
-    assert!(rename(&mut ui, "Buh", "   ").unwrap_err().contains("имя"));
+    in_app(|cx| {
+        assert!(rename(ui_of(cx), "Buh", "   ").unwrap_err().contains("имя"));
+    });
 }
 
 /// Главная мина задачи (Review Focus плана): если имя уже занято другой
@@ -910,19 +963,21 @@ fn an_empty_name_is_refused_with_words() {
 /// найденную адресацией по имени. Отказ не трогает файл ни на байт.
 #[test]
 fn a_name_already_taken_is_refused_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let e = rename(ui_of(cx), "Buh", "Ромашка").unwrap_err();
+        assert!(e.contains("Ромашка"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
     });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
-    let e = rename(&mut ui, "Buh", "Ромашка").unwrap_err();
-    assert!(e.contains("Ромашка"), "{e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
 }
 
 /// Первую карточку можно НАЗВАТЬ (решение ведущего, третья волна починки по
@@ -939,18 +994,19 @@ fn a_name_already_taken_is_refused_and_touches_nothing() {
 /// которое только что заполнил. Назвать первую карточку было нельзя вовсе.
 #[test]
 fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.clear();
-    ui.cfg.current = String::new();
-    let made = add_connection(&mut ui, "accept").unwrap();
+    in_app(|cx| {
+        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.current = String::new();
+        let made = add_connection(ui_of(cx), "accept").unwrap();
 
-    rename(&mut ui, &made, "Бухгалтерия").unwrap();
+        rename(ui_of(cx), &made, "Бухгалтерия").unwrap();
 
-    assert!(ui.cfg.by_name("Бухгалтерия").is_some(), "новое имя в памяти");
-    assert!(ui.cfg.by_name(&made).is_none(), "прежнего имени в памяти больше нет");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("name = \"Бухгалтерия\""), "и в файле:\n{text}");
-    assert!(!text.contains(&format!("{made:?}")), "прежнего имени в файле не осталось:\n{text}");
+        assert!(ui_of(cx).cfg.by_name("Бухгалтерия").is_some(), "новое имя в памяти");
+        assert!(ui_of(cx).cfg.by_name(&made).is_none(), "прежнего имени в памяти больше нет");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("name = \"Бухгалтерия\""), "и в файле:\n{text}");
+        assert!(!text.contains(&format!("{made:?}")), "прежнего имени в файле не осталось:\n{text}");
+    });
 }
 
 /// Ослаблена ТОЛЬКО полнота полей карточки: правила СПИСКА переименование
@@ -961,28 +1017,32 @@ fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
 #[test]
 fn renaming_still_obeys_the_rules_of_the_list() {
     // Две карточки к ОДНОЙ базе — запрет учебной лицензии.
-    let mut ui = Ui::for_test();
-    ui.cfg
-        .connections
-        .push(Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..ui.cfg.current().clone() });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
-    let e = rename(&mut ui, "Ромашка", "Василёк").unwrap_err();
-    assert!(e.contains("одна база, одно соединение"), "{e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-
-    // Папка одной вложена в папку другой — запрет про потерю файлов.
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Buh\\inner".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let e = rename(ui_of(cx), "Ромашка", "Василёк").unwrap_err();
+        assert!(e.contains("одна база, одно соединение"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
     });
-    with_params_file(&ui);
-    let e = rename(&mut ui, "Ромашка", "Василёк").unwrap_err();
-    assert!(e.contains("папка принадлежит одному соединению"), "{e}");
+
+    // Папка одной вложена в папку другой — запрет про потерю файлов. СВОЁ
+    // приложение, а не то же: в прежнем списке «Ромашка» уже есть, и
+    // переименование отказало бы раньше, за одну базу на двоих.
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Buh\\inner".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let e = rename(ui_of(cx), "Ромашка", "Василёк").unwrap_err();
+        assert!(e.contains("папка принадлежит одному соединению"), "{e}");
+    });
 }
 
 /// Переименование текущей карточки обязано переписать оба места, где живёт
@@ -990,15 +1050,16 @@ fn renaming_still_obeys_the_rules_of_the_list() {
 /// ссылкой на имя, которого в списке больше нет.
 #[test]
 fn renaming_the_current_connection_rewrites_both_the_block_and_the_root_current() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    rename(&mut ui, "Buh", "Ромашка").unwrap();
-    assert_eq!(ui.cfg.current, "Ромашка");
-    assert_eq!(ui.cfg.current().name, "Ромашка");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("current = \"Ромашка\""), "{text}");
-    assert!(text.contains("name = \"Ромашка\""), "{text}");
-    assert!(!text.contains("\"Buh\""), "{text}");
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        rename(ui_of(cx), "Buh", "Ромашка").unwrap();
+        assert_eq!(ui_of(cx).cfg.current, "Ромашка");
+        assert_eq!(ui_of(cx).cfg.current().name, "Ромашка");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("current = \"Ромашка\""), "{text}");
+        assert!(text.contains("name = \"Ромашка\""), "{text}");
+        assert!(!text.contains("\"Buh\""), "{text}");
+    });
 }
 
 /// Переименование карточки на её же нынешнее имя — не правка, а её
@@ -1019,22 +1080,23 @@ fn renaming_the_current_connection_rewrites_both_the_block_and_the_root_current(
 /// с ней — меняется пробел, которого иначе взяться было бы неоткуда).
 #[test]
 fn renaming_a_card_to_its_own_name_touches_no_file() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let canonical = std::fs::read_to_string(&path).unwrap();
-    let before = canonical.replacen("name = \"Buh\"", "name=\"Buh\"", 1);
-    assert_ne!(before, canonical, "фикстура: строка имени и правда нашлась и была переписана");
-    std::fs::write(&path, &before).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let canonical = std::fs::read_to_string(&path).unwrap();
+        let before = canonical.replacen("name = \"Buh\"", "name=\"Buh\"", 1);
+        assert_ne!(before, canonical, "фикстура: строка имени и правда нашлась и была переписана");
+        std::fs::write(&path, &before).unwrap();
 
-    rename(&mut ui, "Buh", "Buh").unwrap();
+        rename(ui_of(cx), "Buh", "Buh").unwrap();
 
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        before,
-        "имя не изменилось — файл не тронут ни байтом (перепись нормализовала бы пробелы вокруг «=»)"
-    );
-    assert_eq!(ui.cfg.current().name, "Buh");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "имя не изменилось — файл не тронут ни байтом (перепись нормализовала бы пробелы вокруг «=»)"
+        );
+        assert_eq!(ui_of(cx).cfg.current().name, "Buh");
+    });
 }
 
 /// Круг починки 1 задачи 7, Minor 3: «нет такой карточки» отвечает на
@@ -1044,15 +1106,16 @@ fn renaming_a_card_to_its_own_name_touches_no_file() {
 /// имена, а не то, что карточка нашлась.
 #[test]
 fn renaming_a_card_that_does_not_exist_is_refused_even_when_the_names_match() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = rename(&mut ui, "Нет", "Нет").unwrap_err();
+        let e = rename(ui_of(cx), "Нет", "Нет").unwrap_err();
 
-    assert!(e.contains("в списке нет карточки «Нет»"), "{e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        assert!(e.contains("в списке нет карточки «Нет»"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+    });
 }
 
 /// Та же запись, но карточка НЕ текущая (список важен для адресации —
@@ -1060,22 +1123,24 @@ fn renaming_a_card_that_does_not_exist_is_refused_even_when_the_names_match() {
 /// карточка переживает запись со своими полями.
 #[test]
 fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        rename(ui_of(cx), "Ромашка", "Василёк").unwrap();
+        assert_eq!(ui_of(cx).cfg.current, "Buh", "текущим осталось прежнее соединение");
+        let renamed = ui_of(cx).cfg.connections.iter().find(|c| c.name == "Василёк").expect("карточка переименована в памяти");
+        assert_eq!(renamed.base_path, "C:\\Bases\\Ромашка", "поля карточки не тронуты, тронуто только имя");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("current = \"Buh\""), "{text}");
+        assert!(text.contains("name = \"Василёк\""), "{text}");
+        assert!(!text.contains("\"Ромашка\""), "{text}");
     });
-    with_params_file(&ui);
-    rename(&mut ui, "Ромашка", "Василёк").unwrap();
-    assert_eq!(ui.cfg.current, "Buh", "текущим осталось прежнее соединение");
-    let renamed = ui.cfg.connections.iter().find(|c| c.name == "Василёк").expect("карточка переименована в памяти");
-    assert_eq!(renamed.base_path, "C:\\Bases\\Ромашка", "поля карточки не тронуты, тронуто только имя");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("current = \"Buh\""), "{text}");
-    assert!(text.contains("name = \"Василёк\""), "{text}");
-    assert!(!text.contains("\"Ромашка\""), "{text}");
 }
 
 // Круг починки 1, находка Important 1 ревью: прежний файл с одной секцией
@@ -1091,20 +1156,22 @@ fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
 /// для предыдущей (текущей на момент добавления).
 #[test]
 fn a_new_card_takes_the_profile_of_the_previous_one() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().profile = "developer".into();
-    let name = add_connection(&mut ui, "accept").unwrap();
-    assert_eq!(ui.cfg.by_name(&name).expect("карточка добавлена").profile, "developer");
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().profile = "developer".into();
+        let name = add_connection(ui_of(cx), "accept").unwrap();
+        assert_eq!(ui_of(cx).cfg.by_name(&name).expect("карточка добавлена").profile, "developer");
+    });
 }
 
 /// Добавление — не переключение: агент, который прямо сейчас отвечает из
 /// своей базы, не обязан молча перескочить на пустую новую карточку.
 #[test]
 fn adding_a_card_does_not_switch_the_current_base() {
-    let mut ui = Ui::for_test();
-    let was = ui.cfg.current().name.clone();
-    add_connection(&mut ui, "accept").unwrap();
-    assert_eq!(ui.cfg.current().name, was, "переключение текущей — отдельное действие человека");
+    in_app(|cx| {
+        let was = ui_of(cx).cfg.current().name.clone();
+        add_connection(ui_of(cx), "accept").unwrap();
+        assert_eq!(ui_of(cx).cfg.current().name, was, "переключение текущей — отдельное действие человека");
+    });
 }
 
 /// Первый экран продукта: список соединений ПУСТ (свежий комплект — файла
@@ -1151,27 +1218,34 @@ fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
 fn creating_a_card_still_obeys_the_rules_of_the_list() {
     // Та же база у двух карточек — запрет учебной лицензии (одна база, одно
     // соединение).
-    let mut ui = Ui::for_test();
-    let twin = Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..ui.cfg.current().clone() };
-    ui.cfg.connections.push(twin);
-    let err = add_connection(&mut ui, "accept").unwrap_err();
-    assert!(err.contains("одна база, одно соединение"), "{err}");
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        let twin = Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current };
+        ui_of(cx).cfg.connections.push(twin);
+        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        assert!(err.contains("одна база, одно соединение"), "{err}");
+    });
 
-    // Та же папка — запрет про потерю файлов в чужой папке.
-    let mut ui = Ui::for_test();
-    let twin = Connection { name: "Ромашка".into(), base_path: "C:\\Bases\\Ромашка".into(), ..ui.cfg.current().clone() };
-    ui.cfg.connections.push(twin);
-    let err = add_connection(&mut ui, "accept").unwrap_err();
-    assert!(err.contains("папка принадлежит одному соединению"), "{err}");
+    // Та же папка — запрет про потерю файлов в чужой папке. СВОЁ приложение, а
+    // не то же: список соседей здесь другой, и вторая «Ромашка» в одном списке
+    // отказала бы раньше, уже за повтор имени.
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        let twin = Connection { name: "Ромашка".into(), base_path: "C:\\Bases\\Ромашка".into(), ..current };
+        ui_of(cx).cfg.connections.push(twin);
+        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        assert!(err.contains("папка принадлежит одному соединению"), "{err}");
+    });
 }
 
 /// Роль приходит параметром — кнопка списка ставит `"accept"`, онбординг
 /// (задача 11) передаст свою.
 #[test]
 fn the_role_parameter_lands_on_the_new_card() {
-    let mut ui = Ui::for_test();
-    let name = add_connection(&mut ui, "dial").unwrap();
-    assert_eq!(ui.cfg.by_name(&name).unwrap().role, "dial");
+    in_app(|cx| {
+        let name = add_connection(ui_of(cx), "dial").unwrap();
+        assert_eq!(ui_of(cx).cfg.by_name(&name).unwrap().role, "dial");
+    });
 }
 
 /// Ответ человека на вопрос «Это соединение» (`link::onboarding_answers`) —
@@ -1209,27 +1283,29 @@ fn an_answer_about_connecting_creates_a_card_that_is_not_local() {
 /// ровно то, что человек нажмёт в меню.
 #[test]
 fn the_single_machine_answer_creates_a_local_card() {
-    let answer = crate::gui::link::topology_answers()[0].1;
-    assert_eq!(answer, "local", "первый ответ словаря — «Всё на одной машине»");
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.clear();
-    ui.cfg.current = String::new();
-    let name = add_connection(&mut ui, answer).unwrap();
-    let card = ui.cfg.by_name(&name).expect("карточка добавлена");
-    assert_eq!(card.mode, "local", "человек ответил «всё на одной машине», а карточка вышла туннельной");
-    assert!(card.role().is_ok(), "роль локальной карточки не решает ничего, но разобраться обязана: {:?}", card.role());
-    assert!(card.base_is_here(), "у карточки одной машины база здесь");
-    let written = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).expect("и на диске");
-    assert!(written.contains("mode = \"local\""), "{written}");
+    in_app(|cx| {
+        let answer = crate::gui::link::topology_answers()[0].1;
+        assert_eq!(answer, "local", "первый ответ словаря — «Всё на одной машине»");
+        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.current = String::new();
+        let name = add_connection(ui_of(cx), answer).unwrap();
+        let card = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена");
+        assert_eq!(card.mode, "local", "человек ответил «всё на одной машине», а карточка вышла туннельной");
+        assert!(card.role().is_ok(), "роль локальной карточки не решает ничего, но разобраться обязана: {:?}", card.role());
+        assert!(card.base_is_here(), "у карточки одной машины база здесь");
+        let written = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).expect("и на диске");
+        assert!(written.contains("mode = \"local\""), "{written}");
+    });
 }
 
 /// Пустой путь базы у новой карточки — имя «Соединение N», тем же правилом,
 /// что у первого соединения свежего комплекта (`cfg::default_name`).
 #[test]
 fn an_empty_base_path_names_the_card_by_number() {
-    let mut ui = Ui::for_test();
-    let name = add_connection(&mut ui, "accept").unwrap();
-    assert_eq!(name, "Соединение 1");
+    in_app(|cx| {
+        let name = add_connection(ui_of(cx), "accept").unwrap();
+        assert_eq!(name, "Соединение 1");
+    });
 }
 
 /// Главная мина (Review Focus плана, тот же приём, что у `rename`): блок с
@@ -1240,21 +1316,22 @@ fn an_empty_base_path_names_the_card_by_number() {
 /// уникальность имён).
 #[test]
 fn a_name_taken_only_on_disk_is_skipped_too() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui); // на диске — только "Buh"
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let hand = Connection { name: "Соединение 1".into(), ..Connection::default() };
-    let path = ui.kit.state_path(cfg::FILE);
-    let mut text = std::fs::read_to_string(&path).unwrap();
-    text.push_str(&cfg::connection_block(&hand, &store).unwrap());
-    std::fs::write(&path, &text).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx)); // на диске — только "Buh"
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let hand = Connection { name: "Соединение 1".into(), ..Connection::default() };
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(&cfg::connection_block(&hand, &store).unwrap());
+        std::fs::write(&path, &text).unwrap();
 
-    let name = add_connection(&mut ui, "accept").unwrap();
-    // `cfg::default_name` отделяет хвостовой номер занятого «Соединение 1» от
-    // базового имени и наращивает ЕГО — «Соединение 2», а не «Соединение 1 2»
-    // (то же правило, что у двух одноимённых баз, применённое к собственному
-    // номеру базового имени).
-    assert_eq!(name, "Соединение 2", "«Соединение 1» занято на диске, в памяти его не было вовсе");
+        let name = add_connection(ui_of(cx), "accept").unwrap();
+        // `cfg::default_name` отделяет хвостовой номер занятого «Соединение 1» от
+        // базового имени и наращивает ЕГО — «Соединение 2», а не «Соединение 1 2»
+        // (то же правило, что у двух одноимённых баз, применённое к собственному
+        // номеру базового имени).
+        assert_eq!(name, "Соединение 2", "«Соединение 1» занято на диске, в памяти его не было вовсе");
+    });
 }
 
 /// Запись — точечная: дописывается РОВНО один новый блок, байты соседних
@@ -1262,18 +1339,19 @@ fn a_name_taken_only_on_disk_is_skipped_too() {
 /// `rename`, не полная перерисовка через `write_checked`).
 #[test]
 fn adding_a_card_appends_one_block_and_leaves_the_rest_byte_for_byte() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let name = add_connection(&mut ui, "accept").unwrap();
+        let name = add_connection(ui_of(cx), "accept").unwrap();
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert!(after.starts_with(&before), "прежний текст файла обязан остаться дословно впереди:\n{after}");
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "{after}");
-    assert_eq!(common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(), Some(name.as_str()), "{after}");
-    assert_eq!(ui.cfg.connections.len(), 2, "новая карточка попала и в память");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(&before), "прежний текст файла обязан остаться дословно впереди:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "{after}");
+        assert_eq!(common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(), Some(name.as_str()), "{after}");
+        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "новая карточка попала и в память");
+    });
 }
 
 /// Свежий комплект — файла параметров ещё нет вовсе. Добавление второй
@@ -1281,14 +1359,15 @@ fn adding_a_card_appends_one_block_and_leaves_the_rest_byte_for_byte() {
 /// целиком из памяти здесь нечем рисковать — на диске и так пока ничего нет.
 #[test]
 fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
-    let mut ui = Ui::for_test();
-    assert!(!ui.kit.state_path(cfg::FILE).exists());
-    let name = add_connection(&mut ui, "accept").unwrap();
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert_eq!(common::toml_render::count(&text, cfg::CONNECTION), 2, "{text}");
-    let back: Cfg = toml::from_str(&text).expect("файл разбирается");
-    assert!(back.connections.iter().any(|c| c.name == name));
-    assert_eq!(back.current, ui.cfg.current, "текущее соединение не сменилось");
+    in_app(|cx| {
+        assert!(!ui_of(cx).kit.state_path(cfg::FILE).exists());
+        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert_eq!(common::toml_render::count(&text, cfg::CONNECTION), 2, "{text}");
+        let back: Cfg = toml::from_str(&text).expect("файл разбирается");
+        assert!(back.connections.iter().any(|c| c.name == name));
+        assert_eq!(back.current, ui_of(cx).cfg.current, "текущее соединение не сменилось");
+    });
 }
 
 /// Круг починки 1, Critical ревью: `add_connection` на файле без блоков
@@ -1319,25 +1398,26 @@ fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
 /// пароля, против которой писан круг починки.
 #[test]
 fn add_connection_refuses_instead_of_wiping_an_unreadable_password_when_disk_has_no_blocks_yet() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let name = ui.cfg.current().name.clone();
-    let ciphertext = store.seal("db_password", "секрет с другой машины").unwrap();
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = format!("# правка руками, блока [[connection]] тут пока нет\ndb_password = {ciphertext:?}\n");
-    std::fs::write(&path, &before).unwrap();
-    assert_eq!(common::toml_render::count(&before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let name = ui_of(cx).cfg.current().name.clone();
+        let ciphertext = store.seal("db_password", "секрет с другой машины").unwrap();
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = format!("# правка руками, блока [[connection]] тут пока нет\ndb_password = {ciphertext:?}\n");
+        std::fs::write(&path, &before).unwrap();
+        assert_eq!(common::toml_render::count(&before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
 
-    // «Чужая машина»: пароль не открылся, поле пустое, имя — в списке
-    // непрочитанного, тем же приёмом, что у соседних тестов `save_host`.
-    ui.cfg.current_mut().db_password = String::new();
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new(&name, "db_password")];
+        // «Чужая машина»: пароль не открылся, поле пустое, имя — в списке
+        // непрочитанного, тем же приёмом, что у соседних тестов `save_host`.
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new(&name, "db_password")];
 
-    let err = add_connection(&mut ui, "accept").unwrap_err();
-    assert!(err.contains(&name) && err.contains("пароль"), "{err}");
+        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        assert!(err.contains(&name) && err.contains("пароль"), "{err}");
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(after, before, "отказ — файл не тронут ни на байт, прежний шифртекст цел");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, before, "отказ — файл не тронут ни на байт, прежний шифртекст цел");
+    });
 }
 
 /// Круг починки 1 задачи 7, Important 1: та же защита, что у соседнего
@@ -1353,21 +1433,23 @@ fn add_connection_refuses_instead_of_wiping_an_unreadable_password_when_disk_has
 /// отдельный литерал, за которым никто не следил).
 #[test]
 fn add_connection_refuses_with_a_number_agreeing_reason_for_several_unreadable_cards() {
-    let mut ui = Ui::for_test();
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = "# правка руками, блока [[connection]] тут пока нет\n";
-    std::fs::write(&path, before).unwrap();
-    assert_eq!(common::toml_render::count(before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
+    in_app(|cx| {
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = "# правка руками, блока [[connection]] тут пока нет\n";
+        std::fs::write(&path, before).unwrap();
+        assert_eq!(common::toml_render::count(before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
 
-    ui.cfg.current_mut().db_password = String::new();
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
+        ui_of(cx).cfg.current_mut().db_password = String::new();
+        ui_of(cx).cfg.undecryptable =
+            vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
 
-    let err = add_connection(&mut ui, "accept").unwrap_err();
-    assert!(err.contains(&cfg::undecryptable_reason(true)), "{err}");
-    assert!(err.contains("карточек") && err.contains("их в окне"), "{err}");
-    assert!(err.contains("введите пароли заново"), "хвост рассогласован числом: {err}");
+        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        assert!(err.contains(&cfg::undecryptable_reason(true)), "{err}");
+        assert!(err.contains("карточек") && err.contains("их в окне"), "{err}");
+        assert!(err.contains("введите пароли заново"), "хвост рассогласован числом: {err}");
 
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни на байт");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни на байт");
+    });
 }
 
 /// Круг починки 1, находка Important 2 ревью: занятость имени смотрим не
@@ -1378,25 +1460,27 @@ fn add_connection_refuses_with_a_number_agreeing_reason_for_several_unreadable_c
 /// окно вовсе не открылось бы.
 #[test]
 fn a_name_already_on_disk_but_not_in_memory_is_refused_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    // Рука человека: блок «Ромашка» дописан прямо в файл, пока окно открыто
-    // — ui.cfg о нём ничего не знает.
-    let mut hand = ui.cfg.clone();
-    hand.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
-    });
-    std::fs::write(&path, hand.render(&store).unwrap()).unwrap();
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        // Рука человека: блок «Ромашка» дописан прямо в файл, пока окно открыто
+        // — ui_of(cx).cfg о нём ничего не знает.
+        let current = ui_of(cx).cfg.current().clone();
+        let mut hand = ui_of(cx).cfg.clone();
+        hand.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        std::fs::write(&path, hand.render(&store).unwrap()).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = rename(&mut ui, "Buh", "Ромашка").unwrap_err();
-    assert!(e.contains("Ромашка"), "{e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет, второй блок «Ромашка» не появляется");
+        let e = rename(ui_of(cx), "Buh", "Ромашка").unwrap_err();
+        assert!(e.contains("Ромашка"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет, второй блок «Ромашка» не появляется");
+    });
 }
 
 /// Задача 6 плана «Интерфейс»: переключение текущей — действие человека из
@@ -1405,21 +1489,27 @@ fn a_name_already_on_disk_but_not_in_memory_is_refused_and_touches_nothing() {
 /// отвечает из другой базы.
 #[test]
 fn switching_the_current_connection_says_so_in_the_log() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+
+        switch_current(cx, "Ромашка").unwrap();
+
+        assert_eq!(ui_of(cx).cfg.current, "Ромашка");
+        assert!(
+            journal_lines(cx).iter().any(|l| l.text.contains("Ромашка")),
+            "без строки человек не поймёт, почему агент ответил странно: {:?}",
+            journal_lines(cx)
+        );
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("current = \"Ромашка\""), "{text}");
     });
-    with_params_file(&ui);
-
-    switch_current(&mut ui, "Ромашка").unwrap();
-
-    assert_eq!(ui.cfg.current, "Ромашка");
-    assert!(ui.log.iter().any(|l| l.text.contains("Ромашка")), "без строки человек не поймёт, почему агент ответил странно: {:?}", ui.log);
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("current = \"Ромашка\""), "{text}");
 }
 
 /// Critical ревью круга починки 2 задачи 16: `switch_current` остаётся
@@ -1434,24 +1524,27 @@ fn switching_the_current_connection_says_so_in_the_log() {
 /// `switch_current` сама не трогает.
 #[test]
 fn switch_current_alone_does_not_touch_the_session_or_the_gate() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        let gen_before = conn(cx).session_gen;
+        let gate_before = conn(cx).gate.clone();
+
+        switch_current(cx, "Ромашка").unwrap();
+
+        assert_eq!(conn(cx).session_gen, gen_before, "switch_current не гасит и не перезапускает сеанс сам");
+        assert!(conn(cx).session.is_some(), "прежний сеанс остался висеть — перецикл делает вызывающий");
+        assert_eq!(conn(cx).gate, gate_before, "switch_current не пересчитывает замок сам");
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
-    with_params_file(&ui);
-    ui.session = Some(doomed_session(&ui));
-    let gen_before = ui.session_gen;
-    let gate_before = ui.gate.clone();
-
-    switch_current(&mut ui, "Ромашка").unwrap();
-
-    assert_eq!(ui.session_gen, gen_before, "switch_current не гасит и не перезапускает сеанс сам");
-    assert!(ui.session.is_some(), "прежний сеанс остался висеть — перецикл делает вызывающий");
-    assert_eq!(ui.gate, gate_before, "switch_current не пересчитывает замок сам");
-    let _ = ui.session.take().unwrap().stop();
 }
 
 /// Review Focus плана, задача 6: переключение текущей на соединение, у
@@ -1460,18 +1553,20 @@ fn switch_current_alone_does_not_touch_the_session_or_the_gate() {
 /// запирать окно.
 #[test]
 fn switching_to_a_connection_whose_base_is_elsewhere_is_not_locked() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_here: false,
-        base_path: String::new(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
-    });
-    with_params_file(&ui);
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_here: false,
+            base_path: String::new(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
 
-    switch_current(&mut ui, "Ромашка").unwrap();
-    assert_eq!(ui.cfg.current, "Ромашка");
+        switch_current(cx, "Ромашка").unwrap();
+        assert_eq!(ui_of(cx).cfg.current, "Ромашка");
+    });
 }
 
 /// Неизвестное имя — отказ словами (тот же текст, что у `Cfg::switch_current`,
@@ -1479,14 +1574,15 @@ fn switching_to_a_connection_whose_base_is_elsewhere_is_not_locked() {
 /// тронут.
 #[test]
 fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = switch_current(&mut ui, "Ромашка").unwrap_err();
-    assert!(e.contains("Ромашка"), "{e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        let e = switch_current(cx, "Ромашка").unwrap_err();
+        assert!(e.contains("Ромашка"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+    });
 }
 
 /// Отложенная мелочь задачи 6 прошлой ветки (`2026-11-03-interface`):
@@ -1498,25 +1594,27 @@ fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
 /// в `cfg.rs`: там это доказано на уровне модели, здесь — на пути окна.
 #[test]
 fn switching_to_an_invalid_card_is_refused_with_words() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        role: "сервер".into(),
-        ..ui.cfg.current().clone()
-    });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            role: "сервер".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = switch_current(&mut ui, "Ромашка").unwrap_err();
-    // Слова — для ОКНА: оно называет величину так, как она подписана на экране, и выбор предлагает щелчком. Имя ключа `role` и его
-    // годные значения остаются читателю файла — их снимает `cfg::said_in_window` (её докстрока, задача 6 плана).
-    assert!(e.contains("как подключается это соединение"), "отказ называет величину словами человека: {e}");
-    assert!(!e.contains("role") && !e.contains("accept") && !e.contains("dial"), "и ни ключа toml, ни его значений: {e}");
-    assert_eq!(ui.cfg.current, "Buh", "отказ не переключает текущее");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        let e = switch_current(cx, "Ромашка").unwrap_err();
+        // Слова — для ОКНА: оно называет величину так, как она подписана на экране, и выбор предлагает щелчком. Имя ключа `role` и его
+        // годные значения остаются читателю файла — их снимает `cfg::said_in_window` (её докстрока, задача 6 плана).
+        assert!(e.contains("как подключается это соединение"), "отказ называет величину словами человека: {e}");
+        assert!(!e.contains("role") && !e.contains("accept") && !e.contains("dial"), "и ни ключа toml, ни его значений: {e}");
+        assert_eq!(ui_of(cx).cfg.current, "Buh", "отказ не переключает текущее");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+    });
 }
 
 /// Задача 7 плана «Интерфейс»: смена профиля меняет подпись папки и набор
@@ -1525,24 +1623,26 @@ fn switching_to_an_invalid_card_is_refused_with_words() {
 /// доказательством, что запись ушла в чужой блок, не в этот.
 #[test]
 fn changing_one_cards_profile_leaves_the_others_and_the_folders_alone() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        profile: "business".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            profile: "business".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let folder = ui_of(cx).cfg.by_name("Buh").unwrap().project.clone();
+
+        set_profile(cx, "Buh", "developer").unwrap();
+
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().project, folder, "меняется подпись папки, не папка");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().profile, "business", "соседняя карточка не тронута");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("profile = \"developer\""), "{text}");
     });
-    with_params_file(&ui);
-    let folder = ui.cfg.by_name("Buh").unwrap().project.clone();
-
-    set_profile(&mut ui, "Buh", "developer").unwrap();
-
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().project, folder, "меняется подпись папки, не папка");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "developer");
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().profile, "business", "соседняя карточка не тронута");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("profile = \"developer\""), "{text}");
 }
 
 /// Review Focus плана, задача 7: папка этой карточки уже «занята» соседом по
@@ -1552,20 +1652,22 @@ fn changing_one_cards_profile_leaves_the_others_and_the_folders_alone() {
 /// он пишет один ключ тем же приёмом, что `save_tray_key`.
 #[test]
 fn a_folder_conflict_with_a_neighbour_does_not_block_changing_the_profile() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: ui.cfg.current().project.clone(), // та же папка, что у «Buh» — конфликт
-        profile: "business".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: current.project.clone(), // та же папка, что у «Buh» — конфликт
+            profile: "business".into(),
+            ..current.clone()
+        });
+        with_params_file(ui_of(cx));
+        assert!(ui_of(cx).cfg.validate().is_err(), "в фикстуре действительно конфликт папок");
+
+        set_profile(cx, "Buh", "developer").unwrap();
+
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
     });
-    with_params_file(&ui);
-    assert!(ui.cfg.validate().is_err(), "в фикстуре действительно конфликт папок");
-
-    set_profile(&mut ui, "Buh", "developer").unwrap();
-
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "developer");
 }
 
 /// Отложенная мелочь задачи 7 прошлой ветки (`2026-11-03-interface`):
@@ -1584,21 +1686,22 @@ fn a_folder_conflict_with_a_neighbour_does_not_block_changing_the_profile() {
 /// про профиль — сам текст теперь и доказывает очерёдность.
 #[test]
 fn an_unknown_profile_refuses_and_leaves_the_file_alone() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::remove_file(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::remove_file(&path).unwrap();
 
-    let e = set_profile(&mut ui, "Buh", "бухгалтер").unwrap_err();
+        let e = set_profile(cx, "Buh", "бухгалтер").unwrap_err();
 
-    // Словами человека, и БЕЗ хвоста для файла: читатель здесь — журнал окна
-    // (`cfg::said_in_window`, Important повторного ревью всей ветки). Прежде
-    // здесь ждали `developer` и `business` — годные значения ключа toml, то
-    // есть ровно то, чего человек в окне не видит.
-    assert!(e.contains("набор инструментов агента не распознан"), "{e}");
-    assert!(!e.contains("profile") && !e.contains("developer"), "ни ключа toml, ни его значений: {e}");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "", "профиль в памяти не тронут");
-    assert!(!path.exists(), "отказ случился раньше любого обращения к диску — файла как не было, так и нет");
+        // Словами человека, и БЕЗ хвоста для файла: читатель здесь — журнал окна
+        // (`cfg::said_in_window`, Important повторного ревью всей ветки). Прежде
+        // здесь ждали `developer` и `business` — годные значения ключа toml, то
+        // есть ровно то, чего человек в окне не видит.
+        assert!(e.contains("набор инструментов агента не распознан"), "{e}");
+        assert!(!e.contains("profile") && !e.contains("developer"), "ни ключа toml, ни его значений: {e}");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "", "профиль в памяти не тронут");
+        assert!(!path.exists(), "отказ случился раньше любого обращения к диску — файла как не было, так и нет");
+    });
 }
 
 /// Critical круга починки 1 задачи 14. Форма карточки (`panel::host_of`)
@@ -1611,33 +1714,34 @@ fn an_unknown_profile_refuses_and_leaves_the_file_alone() {
 /// молчаливо неверное: ветвление по топологии в записи не держалось.
 #[test]
 fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
-    let mut ui = Ui::for_test();
-    {
-        let c = ui.cfg.current_mut();
-        c.base_here = false;
-        c.base_path = String::new();
-        c.db_user = String::new();
-        c.db_password = String::new();
-    }
-    with_params_file(&ui);
-    // Форма такой карточки: показана одна папка, всё прочее `host_of`
-    // отдаёт пустым — а в поле «База» лежит путь от ранее открытой карточки.
-    let form = Connection {
-        base_here: true,
-        base_path: "C:\\Bases\\Чужая".into(),
-        project: ui.cfg.current().project.clone(),
-        ..Connection::default()
-    };
-    save_host(&mut ui, form).unwrap();
+    in_app(|cx| {
+        {
+            let c = ui_of(cx).cfg.current_mut();
+            c.base_here = false;
+            c.base_path = String::new();
+            c.db_user = String::new();
+            c.db_password = String::new();
+        }
+        with_params_file(ui_of(cx));
+        // Форма такой карточки: показана одна папка, всё прочее `host_of`
+        // отдаёт пустым — а в поле «База» лежит путь от ранее открытой карточки.
+        let form = Connection {
+            base_here: true,
+            base_path: "C:\\Bases\\Чужая".into(),
+            project: ui_of(cx).cfg.current().project.clone(),
+            ..Connection::default()
+        };
+        save_host(cx, form).unwrap();
 
-    let c = ui.cfg.current();
-    assert!(!c.base_here, "топология карточки записью не переворачивается");
-    assert_eq!(c.base_path, "", "чужой путь из поля в карточку не попадает");
+        let c = ui_of(cx).cfg.current();
+        assert!(!c.base_here, "топология карточки записью не переворачивается");
+        assert_eq!(c.base_path, "", "чужой путь из поля в карточку не попадает");
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    let back: Cfg = toml::from_str(&text).expect("файл после записи разбирается");
-    assert!(!back.current().base_here, "и после перечитывания топология та же:\n{text}");
-    assert_eq!(back.current().base_path, "", "и пути в файле не появилось:\n{text}");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        let back: Cfg = toml::from_str(&text).expect("файл после записи разбирается");
+        assert!(!back.current().base_here, "и после перечитывания топология та же:\n{text}");
+        assert_eq!(back.current().base_path, "", "и пути в файле не появилось:\n{text}");
+    });
 }
 
 /// Задача 16 плана «Интерфейс»: переключатель «Это соединение» у карточки —
@@ -1646,20 +1750,22 @@ fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
 /// не перерисовала файл целиком: его блок остаётся в тексте словом в слово.
 #[test]
 fn switching_the_role_writes_one_key_and_leaves_the_neighbours_alone() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+
+        set_role(cx, "Buh", "dial").unwrap();
+
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().role().unwrap(), "dial");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Ромашка"), "сосед на месте");
     });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-
-    set_role(&mut ui, "Buh", "dial").unwrap();
-
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().role().unwrap(), "dial");
-    assert!(std::fs::read_to_string(&path).unwrap().contains("Ромашка"), "сосед на месте");
 }
 
 /// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает смену роли или режима — и человек об этом слышит.
@@ -1668,31 +1774,39 @@ fn switching_the_role_writes_one_key_and_leaves_the_neighbours_alone() {
 /// следующем запуске по записанному адресу — прямо против спеки контракта («Принимающая не звонит никогда, даже зная адрес»).
 #[test]
 fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().role = "dial".into();
-    with_params_file(&ui);
-    let id = ui.cfg.by_name("Buh").unwrap().id();
-    access_of(&ui, "Buh");
-    crate::gui::save::reread_partners(&mut ui);
-    assert!(ui.partners.iter().any(|(c, _)| c == &id), "фикстура: партнёр записан, карточке есть куда возвращаться");
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().role = "dial".into();
+        with_params_file(ui_of(cx));
+        let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        access_of(ui_of(cx), "Buh");
+        crate::gui::save::reread_partners(cx);
+        assert!(
+            crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id),
+            "фикстура: партнёр записан, карточке есть куда возвращаться"
+        );
 
-    set_role(&mut ui, "Buh", "accept").unwrap();
+        set_role(cx, "Buh", "accept").unwrap();
 
-    let partners = crate::enrolled::Partners::open(ui.kit.state()).unwrap();
-    assert!(partners.of(&id).is_none(), "принимающая карточка звонить не вправе — записи о партнёре больше нет");
-    assert!(ui.partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
-    assert!(ui.log.iter().any(|l| l.text.contains("больше не помнит")), "потерю возврата человек слышит словами: {:?}", ui.log);
-    let book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
-    assert_eq!(book.of(&id).len(), 1, "а выданные человеком разрешения переключатель не трогает: их видно списком, и они не врут");
+        let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
+        assert!(partners.of(&id).is_none(), "принимающая карточка звонить не вправе — записи о партнёре больше нет");
+        assert!(crate::gui::enrollment(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
+        assert!(
+            journal_lines(cx).iter().any(|l| l.text.contains("больше не помнит")),
+            "потерю возврата человек слышит словами: {:?}",
+            journal_lines(cx)
+        );
+        let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
+        assert_eq!(book.of(&id).len(), 1, "а выданные человеком разрешения переключатель не трогает: их видно списком, и они не врут");
 
-    // То же у режима: карточка подключается уже не туда, где её помнят.
-    crate::enrolled::Partners::open(ui.kit.state())
-        .unwrap()
-        .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
-        .unwrap();
-    set_mode(&mut ui, "Buh", "local").unwrap();
-    let partners = crate::enrolled::Partners::open(ui.kit.state()).unwrap();
-    assert!(partners.of(&id).is_none(), "смена режима — та же потеря возврата, и тоже не молчком");
+        // То же у режима: карточка подключается уже не туда, где её помнят.
+        crate::enrolled::Partners::open(ui_of(cx).kit.state())
+            .unwrap()
+            .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
+            .unwrap();
+        set_mode(cx, "Buh", "local").unwrap();
+        let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
+        assert!(partners.of(&id).is_none(), "смена режима — та же потеря возврата, и тоже не молчком");
+    });
 }
 
 /// Переключатель, поставленный туда, где он и стоял, ничего не теряет и ничего не говорит — даже когда в файле на этом месте ПУСТО.
@@ -1705,32 +1819,33 @@ fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
 #[test]
 fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
     for (field, from, to) in [("role", "", "accept"), ("mode", "", "tunnel")] {
-        let mut ui = Ui::for_test();
-        match field {
-            "role" => ui.cfg.current_mut().role = from.into(),
-            _ => ui.cfg.current_mut().mode = from.into(),
-        }
-        with_params_file(&ui);
-        let id = ui.cfg.by_name("Buh").unwrap().id();
-        crate::enrolled::Partners::open(ui.kit.state())
-            .unwrap()
-            .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
-            .unwrap();
-        crate::gui::save::reread_partners(&mut ui);
+        in_app(|cx| {
+            match field {
+                "role" => ui_of(cx).cfg.current_mut().role = from.into(),
+                _ => ui_of(cx).cfg.current_mut().mode = from.into(),
+            }
+            with_params_file(ui_of(cx));
+            let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+            crate::enrolled::Partners::open(ui_of(cx).kit.state())
+                .unwrap()
+                .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
+                .unwrap();
+            crate::gui::save::reread_partners(cx);
 
-        match field {
-            "role" => set_role(&mut ui, "Buh", to).unwrap(),
-            _ => set_mode(&mut ui, "Buh", to).unwrap(),
-        }
+            match field {
+                "role" => set_role(cx, "Buh", to).unwrap(),
+                _ => set_mode(cx, "Buh", to).unwrap(),
+            }
 
-        let partners = crate::enrolled::Partners::open(ui.kit.state()).unwrap();
-        assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
-        assert!(ui.partners.iter().any(|(c, _)| c == &id), "«{field}»: и снимок окна его числит");
-        assert!(
-            !ui.log.iter().any(|l| l.text.contains("больше не помнит")),
-            "«{field}»: человеку не говорят о потере, которой не было: {:?}",
-            ui.log
-        );
+            let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
+            assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
+            assert!(crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id), "«{field}»: и снимок окна его числит");
+            let lines = journal_lines(cx);
+            assert!(
+                !lines.iter().any(|l| l.text.contains("больше не помнит")),
+                "«{field}»: человеку не говорят о потере, которой не было: {lines:?}"
+            );
+        });
     }
 }
 
@@ -1738,17 +1853,18 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
 /// `set_profile` проверяет `toolset()` через пробный `Connection`.
 #[test]
 fn switching_to_an_unknown_role_is_refused_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = set_role(&mut ui, "Buh", "мусор").unwrap_err();
+        let e = set_role(cx, "Buh", "мусор").unwrap_err();
 
-    // Тот же снимок хвоста и по тому же доводу, что у профиля выше.
-    assert!(e.contains("не распознано, как подключается это соединение"), "{e}");
-    assert!(!e.contains("role") && !e.contains("accept"), "ни ключа toml, ни его значений: {e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        // Тот же снимок хвоста и по тому же доводу, что у профиля выше.
+        assert!(e.contains("не распознано, как подключается это соединение"), "{e}");
+        assert!(!e.contains("role") && !e.contains("accept"), "ни ключа toml, ни его значений: {e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+    });
 }
 
 /// `set_base_here` пишет ОДИН ключ (`base_here`) именованной карточки, и
@@ -1756,37 +1872,40 @@ fn switching_to_an_unknown_role_is_refused_and_touches_nothing() {
 /// задачи 16: «перечитай соединение после записи, а не держи старое».
 #[test]
 fn switching_the_topology_changes_which_fields_the_card_shows() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
 
-    set_base_here(&mut ui, "Buh", false).unwrap();
+        set_base_here(cx, "Buh", false).unwrap();
 
-    let c = ui.cfg.by_name("Buh").unwrap();
-    assert!(!panel::shown_fields(c).contains(&"base_path"), "база на той стороне — поля базы ушли");
+        let c = ui_of(cx).cfg.by_name("Buh").unwrap();
+        assert!(!panel::shown_fields(c).contains(&"base_path"), "база на той стороне — поля базы ушли");
+    });
 }
 
 /// Зеркало теста выше: обратное переключение возвращает поля базы, и сосед
 /// по-прежнему не тронут.
 #[test]
 fn switching_the_topology_back_restores_the_base_fields_and_leaves_the_neighbour() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        base_here: false,
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            base_here: false,
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+
+        set_base_here(cx, "Buh", false).unwrap();
+        set_base_here(cx, "Buh", true).unwrap();
+
+        let c = ui_of(cx).cfg.by_name("Buh").unwrap();
+        assert!(panel::shown_fields(c).contains(&"base_path"), "база снова здесь — поля базы вернулись");
+        assert!(!ui_of(cx).cfg.by_name("Ромашка").unwrap().base_here, "соседняя карточка не тронута");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Ромашка"), "сосед на месте");
     });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-
-    set_base_here(&mut ui, "Buh", false).unwrap();
-    set_base_here(&mut ui, "Buh", true).unwrap();
-
-    let c = ui.cfg.by_name("Buh").unwrap();
-    assert!(panel::shown_fields(c).contains(&"base_path"), "база снова здесь — поля базы вернулись");
-    assert!(!ui.cfg.by_name("Ромашка").unwrap().base_here, "соседняя карточка не тронута");
-    assert!(std::fs::read_to_string(&path).unwrap().contains("Ромашка"), "сосед на месте");
 }
 
 /// **Этот тест — переписанный**, и прежде он держал обратное правило:
@@ -1802,18 +1921,19 @@ fn switching_the_topology_back_restores_the_base_fields_and_leaves_the_neighbour
 /// выполнено («Папка документов» → «Папка исходников»).
 #[test]
 fn the_developer_profile_is_written_even_while_the_sources_folder_is_empty() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().project = String::new();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().project = String::new();
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
 
-    set_profile(&mut ui, "Buh", "developer").expect("выбор профиля — не повод отказывать за пустую клетку рядом");
+        set_profile(cx, "Buh", "developer").expect("выбор профиля — не повод отказывать за пустую клетку рядом");
 
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
-    assert!(std::fs::read_to_string(&path).unwrap().contains("profile = \"developer\""), "и на диске");
-    // Папка от этого не перестала быть нужной — её спрашивает дело, и
-    // спрашивает той единственной мерой, которой окно подсвечивает поле.
-    assert_eq!(crate::need::missing(crate::need::Deed::Dump, ui.cfg.by_name("Buh").unwrap()), vec![crate::need::Field::Project]);
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("profile = \"developer\""), "и на диске");
+        // Папка от этого не перестала быть нужной — её спрашивает дело, и
+        // спрашивает той единственной мерой, которой окно подсвечивает поле.
+        assert_eq!(crate::need::missing(crate::need::Deed::Dump, ui_of(cx).cfg.by_name("Buh").unwrap()), vec![crate::need::Field::Project]);
+    });
 }
 
 /// Ось «где база» переключается ВСЕГДА, даже если карточка от этого станет
@@ -1835,30 +1955,34 @@ fn the_developer_profile_is_written_even_while_the_sources_folder_is_empty() {
 /// что Critical 1 этой волны.
 #[test]
 fn saying_the_base_is_here_always_works_because_it_is_what_opens_the_base_fields() {
-    let mut ui = Ui::for_test();
-    {
-        let c = ui.cfg.current_mut();
-        c.base_here = false;
-        c.base_path = String::new();
-    }
-    with_params_file(&ui);
-    assert!(!crate::gui::panel::shown_fields(ui.cfg.current()).contains(&"base_path"), "поля пути на экране нет — его и нечем заполнить");
+    in_app(|cx| {
+        {
+            let c = ui_of(cx).cfg.current_mut();
+            c.base_here = false;
+            c.base_path = String::new();
+        }
+        with_params_file(ui_of(cx));
+        assert!(
+            !crate::gui::panel::shown_fields(ui_of(cx).cfg.current()).contains(&"base_path"),
+            "поля пути на экране нет — его и нечем заполнить"
+        );
 
-    set_base_here(&mut ui, "Buh", true).unwrap();
+        set_base_here(cx, "Buh", true).unwrap();
 
-    assert!(ui.cfg.by_name("Buh").unwrap().base_here, "топология переключилась в памяти");
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("base_here = true"), "и на диске:\n{text}");
-    // И вот теперь поле есть — им карточку и дополняют.
-    assert!(crate::gui::panel::shown_fields(ui.cfg.current()).contains(&"base_path"), "щелчок открыл поле пути к базе");
-    // Карточка при этом неполна, и это законно — но негодной её неполнота
-    // больше не делает (23.11): о нехватке говорит дело и замок
-    // (`need::missing`), а годность значений у карточки цела.
-    assert!(ui.cfg.current().validate().is_ok(), "неполнота — не негодность: {:?}", ui.cfg.current().validate());
-    assert!(
-        crate::need::missing(crate::need::Deed::Serve, ui.cfg.current()).contains(&crate::need::Field::BasePath),
-        "а нехватку видно у дела — в том самом поле, которое открыл щелчок"
-    );
+        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here, "топология переключилась в памяти");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("base_here = true"), "и на диске:\n{text}");
+        // И вот теперь поле есть — им карточку и дополняют.
+        assert!(crate::gui::panel::shown_fields(ui_of(cx).cfg.current()).contains(&"base_path"), "щелчок открыл поле пути к базе");
+        // Карточка при этом неполна, и это законно — но негодной её неполнота
+        // больше не делает (23.11): о нехватке говорит дело и замок
+        // (`need::missing`), а годность значений у карточки цела.
+        assert!(ui_of(cx).cfg.current().validate().is_ok(), "неполнота — не негодность: {:?}", ui_of(cx).cfg.current().validate());
+        assert!(
+            crate::need::missing(crate::need::Deed::Serve, ui_of(cx).cfg.current()).contains(&crate::need::Field::BasePath),
+            "а нехватку видно у дела — в том самом поле, которое открыл щелчок"
+        );
+    });
 }
 
 /// Обратный ход той же проверки — и он важнее прямого: отказываем ТОЛЬКО за
@@ -1874,17 +1998,18 @@ fn saying_the_base_is_here_always_works_because_it_is_what_opens_the_base_fields
 /// `a_card_with_a_value_from_a_hand_edited_file_still_switches` ниже.
 #[test]
 fn a_fresh_card_with_empty_fields_still_switches() {
-    let mut ui = Ui::for_test();
-    let fresh = add_connection(&mut ui, "accept").unwrap();
-    assert!(ui.cfg.by_name(&fresh).unwrap().validate().is_ok(), "пустые поля свежей карточки — не негодность");
+    in_app(|cx| {
+        let fresh = add_connection(ui_of(cx), "accept").unwrap();
+        assert!(ui_of(cx).cfg.by_name(&fresh).unwrap().validate().is_ok(), "пустые поля свежей карточки — не негодность");
 
-    set_profile(&mut ui, &fresh, "developer").unwrap();
-    set_base_here(&mut ui, &fresh, false).unwrap();
-    set_role(&mut ui, &fresh, "dial").unwrap();
+        set_profile(cx, &fresh, "developer").unwrap();
+        set_base_here(cx, &fresh, false).unwrap();
+        set_role(cx, &fresh, "dial").unwrap();
 
-    assert_eq!(ui.cfg.by_name(&fresh).unwrap().profile, "developer");
-    assert!(!ui.cfg.by_name(&fresh).unwrap().base_here);
-    assert_eq!(ui.cfg.by_name(&fresh).unwrap().role, "dial");
+        assert_eq!(ui_of(cx).cfg.by_name(&fresh).unwrap().profile, "developer");
+        assert!(!ui_of(cx).cfg.by_name(&fresh).unwrap().base_here);
+        assert_eq!(ui_of(cx).cfg.by_name(&fresh).unwrap().role, "dial");
+    });
 }
 
 /// «Уже негодная карточка переключателю не укор» — вторая половина правила
@@ -1895,16 +2020,17 @@ fn a_fresh_card_with_empty_fields_still_switches() {
 /// бы запирать единственное место, где он эту карточку ещё может поправить.
 #[test]
 fn a_card_with_a_value_from_a_hand_edited_file_still_switches() {
-    let mut ui = Ui::for_test();
-    // Так выглядит файл, правленный руками: вид конфигурации назван словом,
-    // которого программа не знает.
-    ui.cfg.current_mut().configuration = "бухгалтерия".into();
-    with_params_file(&ui);
-    assert!(ui.cfg.current().validate().is_err(), "карточка и правда негодна — но не по нашей вине");
+    in_app(|cx| {
+        // Так выглядит файл, правленный руками: вид конфигурации назван словом,
+        // которого программа не знает.
+        ui_of(cx).cfg.current_mut().configuration = "бухгалтерия".into();
+        with_params_file(ui_of(cx));
+        assert!(ui_of(cx).cfg.current().validate().is_err(), "карточка и правда негодна — но не по нашей вине");
 
-    set_profile(&mut ui, "Buh", "developer").expect("за чужую опечатку щелчок не наказывают");
+        set_profile(cx, "Buh", "developer").expect("за чужую опечатку щелчок не наказывают");
 
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "developer");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
+    });
 }
 
 /// Important 3 ревью всей ветки: ребёнок моста берёт набор инструментов из
@@ -1915,38 +2041,47 @@ fn a_card_with_a_value_from_a_hand_edited_file_still_switches() {
 /// автоскрытие убрала.
 #[test]
 fn a_card_switch_reaches_the_live_session_of_the_current_card() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    ui.session = Some(doomed_session(&ui));
-    assert_eq!(ui.session.as_ref().unwrap().cfg_now().toolset().unwrap(), "business", "сеанс стартовал на прежнем профиле");
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+        assert_eq!(conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(), "business", "сеанс стартовал на прежнем профиле");
 
-    set_profile(&mut ui, "Buh", "developer").unwrap();
+        set_profile(cx, "Buh", "developer").unwrap();
 
-    assert_eq!(ui.session.as_ref().unwrap().cfg_now().toolset().unwrap(), "developer", "живой сеанс увидел новый набор инструментов");
-    let _ = ui.session.take().unwrap().stop();
+        assert_eq!(
+            conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(),
+            "developer",
+            "живой сеанс увидел новый набор инструментов"
+        );
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
+    });
 }
 
 /// И зеркало: правка НЕтекущей карточки сеансу не про что — он работает с
 /// текущей одной (`Cfg::current`), толкать ему нечего.
 #[test]
 fn a_switch_on_another_card_does_not_touch_the_live_session() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        profile: "business".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            profile: "business".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let s = doomed_session(ui_of(cx));
+        conn_of(cx, |d| d.session = Some(s));
+
+        set_profile(cx, "Ромашка", "developer").unwrap();
+
+        let live = conn(cx).session.as_ref().unwrap().cfg_now();
+        assert_eq!(live.by_name("Ромашка").unwrap().profile, "business", "ячейка сеанса не переписана чужой правкой");
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().profile, "developer", "а в файле и в памяти правка есть");
+        let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
-    with_params_file(&ui);
-    ui.session = Some(doomed_session(&ui));
-
-    set_profile(&mut ui, "Ромашка", "developer").unwrap();
-
-    let live = ui.session.as_ref().unwrap().cfg_now();
-    assert_eq!(live.by_name("Ромашка").unwrap().profile, "business", "ячейка сеанса не переписана чужой правкой");
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().profile, "developer", "а в файле и в памяти правка есть");
-    let _ = ui.session.take().unwrap().stop();
 }
 
 /// Задача 2 плана «Карточка публикации и удаление», решение владельца 4.11
@@ -1955,15 +2090,17 @@ fn a_switch_on_another_card_does_not_touch_the_live_session() {
 /// неё.
 #[test]
 fn deleting_the_current_card_is_refused_while_other_cards_exist() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
     });
-    with_params_file(&ui);
-    assert!(delete_blocked_reason(&ui, "Buh").unwrap().contains("сделайте текущим другое"));
 }
 
 /// Последняя оставшаяся карточка остаётся удаляемой, даже будучи текущей —
@@ -1972,7 +2109,7 @@ fn deleting_the_current_card_is_refused_while_other_cards_exist() {
 fn deleting_the_only_card_is_allowed_even_though_it_is_current() {
     let ui = Ui::for_test();
     with_params_file(&ui);
-    assert_eq!(delete_blocked_reason(&ui, "Buh"), None);
+    assert_eq!(delete_blocked_reason(&ui, &LinkData::new(None), "Buh"), None);
 }
 
 /// Отказ во время идущей операции, проверки или публикации называет, ЧТО
@@ -1982,26 +2119,30 @@ fn deleting_the_only_card_is_allowed_even_though_it_is_current() {
 /// проверку «текущая при живых соседях».
 #[test]
 fn deleting_anything_is_refused_while_an_operation_is_running() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let now = Instant::now();
+        conn_of(cx, |d| {
+            d.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false })
+        });
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("операция"));
+        conn_of(cx, |d| d.progress = None);
+        // Minor 8 ревью круга починки 1: третья ветвь занятости (`conn(cx).busy`,
+        // «проверка») тоже обязана отказывать — до этой правки из трёх ветвей
+        // `tray::mode_change_blocked` проверялись только две.
+        conn_of(cx, |d| d.busy = Some(Busy::Project));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("проверка"));
+        conn_of(cx, |d| d.busy = None);
+        conn_of(cx, |d| d.publishing = Some(now));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Ромашка").unwrap().contains("публикация базы"));
     });
-    with_params_file(&ui);
-    let now = Instant::now();
-    ui.progress = Some(Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false });
-    assert!(delete_blocked_reason(&ui, "Ромашка").unwrap().contains("операция"));
-    ui.progress = None;
-    // Minor 8 ревью круга починки 1: третья ветвь занятости (`ui.busy`,
-    // «проверка») тоже обязана отказывать — до этой правки из трёх ветвей
-    // `tray::mode_change_blocked` проверялись только две.
-    ui.busy = Some(Busy::Project);
-    assert!(delete_blocked_reason(&ui, "Ромашка").unwrap().contains("проверка"));
-    ui.busy = None;
-    ui.publishing = Some(now);
-    assert!(delete_blocked_reason(&ui, "Ромашка").unwrap().contains("публикация базы"));
 }
 
 /// Карточки с этим именем нет ни в списке, ни на диске — отказ называет имя,
@@ -2010,7 +2151,7 @@ fn deleting_anything_is_refused_while_an_operation_is_running() {
 fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
     let ui = Ui::for_test();
     with_params_file(&ui);
-    let e = delete_blocked_reason(&ui, "Ромашка").unwrap();
+    let e = delete_blocked_reason(&ui, &LinkData::new(None), "Ромашка").unwrap();
     assert!(e.contains("Ромашка"), "{e}");
 }
 
@@ -2023,16 +2164,18 @@ fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
 /// карточки проходило бы в обход отказа.
 #[test]
 fn deleting_the_first_card_is_blocked_when_the_root_current_is_legitimately_empty() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        ui_of(cx).cfg.current = String::new();
+        assert_eq!(ui_of(cx).cfg.current().name, "Buh", "фикстура: пустой корень — текущее первое, по правилу Cfg::current()");
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
     });
-    ui.cfg.current = String::new();
-    assert_eq!(ui.cfg.current().name, "Buh", "фикстура: пустой корень — текущее первое, по правилу Cfg::current()");
-    assert!(delete_blocked_reason(&ui, "Buh").unwrap().contains("сделайте текущим другое"));
 }
 
 /// Удаление НЕтекущей карточки при живом соседе: вырезается ровно её блок, а
@@ -2042,33 +2185,36 @@ fn deleting_the_first_card_is_blocked_when_the_root_current_is_legitimately_empt
 /// — см. его докстроку).
 #[test]
 fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    ui.cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::write(&path, ui.cfg.render(&store).unwrap()).unwrap();
-    let before = std::fs::read_to_string(&path).unwrap();
-    let staying_password =
-        common::toml_render::get_in(&before, cfg::CONNECTION, 0, "db_password").expect("у оставшейся карточки есть пароль");
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let staying_password =
+            common::toml_render::get_in(&before, cfg::CONNECTION, 0, "db_password").expect("у оставшейся карточки есть пароль");
 
-    delete_connection(&mut ui, "Ромашка").unwrap();
+        delete_connection(cx, "Ромашка").unwrap();
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "блок удалённой карточки ушёл:\n{after}");
-    assert!(!after.contains("Ромашка"), "имени удалённой карточки в файле не осталось:\n{after}");
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").as_deref(),
-        Some(staying_password.as_str()),
-        "шифртекст оставшейся карточки не тронут ни байтом:\n{after}"
-    );
-    assert_eq!(ui.cfg.connections.len(), 1);
-    assert!(ui.cfg.by_name("Ромашка").is_none(), "и в памяти карточки больше нет");
-    assert_eq!(ui.cfg.current, "Buh", "удалили не текущую — текущее соединение не тронуто");
-    assert!(
-        ui.log.iter().any(|l| l.kind == Kind::Ok && l.text == "Соединение «Ромашка» удалено. Папка и база остались на месте"),
-        "{:?}",
-        ui.log
-    );
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "блок удалённой карточки ушёл:\n{after}");
+        assert!(!after.contains("Ромашка"), "имени удалённой карточки в файле не осталось:\n{after}");
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").as_deref(),
+            Some(staying_password.as_str()),
+            "шифртекст оставшейся карточки не тронут ни байтом:\n{after}"
+        );
+        assert_eq!(ui_of(cx).cfg.connections.len(), 1);
+        assert!(ui_of(cx).cfg.by_name("Ромашка").is_none(), "и в памяти карточки больше нет");
+        assert_eq!(ui_of(cx).cfg.current, "Buh", "удалили не текущую — текущее соединение не тронуто");
+        assert!(
+            journal_lines(cx)
+                .iter()
+                .any(|l| l.kind == Kind::Ok && l.text == "Соединение «Ромашка» удалено. Папка и база остались на месте"),
+            "{:?}",
+            journal_lines(cx)
+        );
+    });
 }
 
 /// Последняя карточка — особый случай: в файле не остаётся ни одного блока,
@@ -2078,16 +2224,17 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
 /// решение, что станет текущим, за вызывающим, и здесь оно одно: «никого».
 #[test]
 fn deleting_the_only_card_leaves_a_file_with_no_connections_and_an_empty_current() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
 
-    delete_connection(&mut ui, "Buh").unwrap();
+        delete_connection(cx, "Buh").unwrap();
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "блоков не осталось:\n{after}");
-    assert!(after.contains("current = \"\""), "{after}");
-    assert!(ui.cfg.connections.is_empty(), "и в памяти список пуст");
-    assert_eq!(ui.cfg.current, "");
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "блоков не осталось:\n{after}");
+        assert!(after.contains("current = \"\""), "{after}");
+        assert!(ui_of(cx).cfg.connections.is_empty(), "и в памяти список пуст");
+        assert_eq!(ui_of(cx).cfg.current, "");
+    });
 }
 
 /// Удаление ПОСЛЕДНЕЙ карточки обязано сперва попытаться погасить свою
@@ -2106,33 +2253,34 @@ fn deleting_the_only_card_leaves_a_file_with_no_connections_and_an_empty_current
 /// включая то, что отказ не меняет НИ файл, НИ память, НИ признак.
 #[test]
 fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    ui.raised_publication = true;
-    let old_cfg = ui.cfg.clone();
-    let probe = crate::ops_host::stop_own_publication(&super::quiet_ctx_with(&ui, old_cfg));
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        conn_of(cx, |d| d.raised_publication = true);
+        let old_cfg = ui_of(cx).cfg.clone();
+        let probe = crate::ops_host::stop_own_publication(&super::quiet_ctx_with(ui_of(cx), old_cfg));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let result = delete_connection(&mut ui, "Buh");
+        let result = delete_connection(cx, "Buh");
 
-    match probe {
-        Err(_) => {
-            let err = result.unwrap_err();
-            assert!(err.contains("HTTP-сервис"), "{err}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
-            assert_eq!(ui.cfg.connections.len(), 1, "и в памяти карточка на месте");
-            assert!(ui.raised_publication, "признак остаётся — повторит выключение или выход, пока настройки целы");
+        match probe {
+            Err(_) => {
+                let err = result.unwrap_err();
+                assert!(err.contains("HTTP-сервис"), "{err}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
+                assert_eq!(ui_of(cx).cfg.connections.len(), 1, "и в памяти карточка на месте");
+                assert!(conn(cx).raised_publication, "признак остаётся — повторит выключение или выход, пока настройки целы");
+            }
+            Ok(true) => {
+                result.unwrap();
+                assert!(!conn(cx).raised_publication, "настоящая удача снимает признак");
+            }
+            Ok(false) => {
+                result.unwrap();
+                assert!(conn(cx).raised_publication, "«не наша публикация» признак не трогает");
+            }
         }
-        Ok(true) => {
-            result.unwrap();
-            assert!(!ui.raised_publication, "настоящая удача снимает признак");
-        }
-        Ok(false) => {
-            result.unwrap();
-            assert!(ui.raised_publication, "«не наша публикация» признак не трогает");
-        }
-    }
+    });
 }
 
 /// Important 4 ревью круга починки 1 — отдельный тест на УДАЧНУЮ ветвь, не
@@ -2144,20 +2292,21 @@ fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
 /// Critical 1, тест поймал бы это: `.unwrap()` ниже паникует.
 #[test]
 fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().publication = "webserver".into();
-    with_params_file(&ui);
-    ui.raised_publication = true;
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().publication = "webserver".into();
+        with_params_file(ui_of(cx));
+        conn_of(cx, |d| d.raised_publication = true);
 
-    delete_connection(&mut ui, "Buh").unwrap();
+        delete_connection(cx, "Buh").unwrap();
 
-    let after = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "{after}");
-    assert!(ui.raised_publication, "Ok(false) — «не наша публикация» — признак не трогает");
+        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "{after}");
+        assert!(conn(cx).raised_publication, "Ok(false) — «не наша публикация» — признак не трогает");
+    });
 }
 
 /// Important 2 ревью круга починки 1: гашение зовётся ТОЛЬКО когда признак
-/// `ui.raised_publication` поднят — тем же счётом, что у обоих соседних
+/// `LinkData::raised_publication` поднят — тем же счётом, что у обоих соседних
 /// вызывающих (`mod.rs::quit`, `tray::publication_after_switch`:
 /// `stop_old = base_changed && raised_publication`). Признак здесь ложный —
 /// мы публикацию не поднимали, — и, не будь гейта, вызов упёрся бы в
@@ -2166,13 +2315,14 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
 /// ничего и не поднимали.
 #[test]
 fn deleting_the_only_card_skips_the_cleanup_when_we_never_raised_a_publication() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    ui.raised_publication = false;
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        conn_of(cx, |d| d.raised_publication = false);
 
-    delete_connection(&mut ui, "Buh").unwrap();
+        delete_connection(cx, "Buh").unwrap();
 
-    assert!(!ui.log.iter().any(|l| l.text.contains("HTTP-сервис")), "гасить нечего — молчим: {:?}", ui.log);
+        assert!(!journal_lines(cx).iter().any(|l| l.text.contains("HTTP-сервис")), "гасить нечего — молчим: {:?}", journal_lines(cx));
+    });
 }
 
 /// Important 2 ревью всей ветки: находки про непрочитанный шифртекст уходят
@@ -2186,22 +2336,23 @@ fn deleting_the_only_card_skips_the_cleanup_when_we_never_raised_a_publication()
 /// негде. Онбординг был тупиком.
 #[test]
 fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Buh", "db_password")];
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Buh", "db_password")];
 
-    delete_connection(&mut ui, "Buh").unwrap();
+        delete_connection(cx, "Buh").unwrap();
 
-    assert!(ui.cfg.undecryptable.is_empty(), "находки удалённой карточки сняты: {:?}", ui.cfg.undecryptable);
-    // И онбординг на опустевшем списке больше не тупик: ответ заводит
-    // карточку. Здесь лечилось ДВА барьера подряд — снятая выше находка
-    // (`add_connection`, ветвь `disk_count == 0`, отказывала словами про
-    // карточку, которой уже нет) и полнота полей новой карточки: она
-    // становится текущей на пустом списке, и `Cfg::validate` отказывал про
-    // `base_path`. Второй лечит `validate_list` (решение ведущего, вторая
-    // волна) — заведение карточки спрашивает только правила списка.
-    let fresh = add_connection(&mut ui, "accept").unwrap();
-    assert_eq!(ui.cfg.by_name(&fresh).expect("карточка заведена").role, "accept");
+        assert!(ui_of(cx).cfg.undecryptable.is_empty(), "находки удалённой карточки сняты: {:?}", ui_of(cx).cfg.undecryptable);
+        // И онбординг на опустевшем списке больше не тупик: ответ заводит
+        // карточку. Здесь лечилось ДВА барьера подряд — снятая выше находка
+        // (`add_connection`, ветвь `disk_count == 0`, отказывала словами про
+        // карточку, которой уже нет) и полнота полей новой карточки: она
+        // становится текущей на пустом списке, и `Cfg::validate` отказывал про
+        // `base_path`. Второй лечит `validate_list` (решение ведущего, вторая
+        // волна) — заведение карточки спрашивает только правила списка.
+        let fresh = add_connection(ui_of(cx), "accept").unwrap();
+        assert_eq!(ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").role, "accept");
+    });
 }
 
 /// Находки СОСЕДНЕЙ карточки удаление не трогает — иначе оно молча сказало
@@ -2209,19 +2360,22 @@ fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
 /// предупреждать (тот же довод, по которому `save_host` чистит только свои).
 #[test]
 fn deleting_a_card_leaves_the_neighbours_unreadable_secrets_alone() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        ui_of(cx).cfg.undecryptable =
+            vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
+
+        delete_connection(cx, "Ромашка").unwrap();
+
+        assert_eq!(ui_of(cx).cfg.undecryptable, vec![cfg::Undecryptable::new("Buh", "db_password")]);
     });
-    with_params_file(&ui);
-    ui.cfg.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
-
-    delete_connection(&mut ui, "Ромашка").unwrap();
-
-    assert_eq!(ui.cfg.undecryptable, vec![cfg::Undecryptable::new("Buh", "db_password")]);
 }
 
 /// Minor 4 ревью всей ветки: `set_keys` стал единственным писателем шести
@@ -2247,24 +2401,26 @@ fn a_key_parsed_but_not_applied_panics_instead_of_silently_missing() {
 /// стать пустым: блок, на который можно ссылаться, в тексте есть.
 #[test]
 fn deleting_the_last_known_card_does_not_blank_current_when_a_hand_added_block_remains() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    let path = ui.kit.state_path(cfg::FILE);
-    let mut hand = ui.cfg.clone();
-    hand.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let current = ui_of(cx).cfg.current().clone();
+        let mut hand = ui_of(cx).cfg.clone();
+        hand.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        std::fs::write(&path, hand.render(&store).unwrap()).unwrap();
+        assert!(is_last_connection(ui_of(cx)), "в памяти известна только «Buh» — предусловие её видит последней");
+
+        delete_connection(cx, "Buh").unwrap();
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "рукописный блок остался на месте:\n{after}");
+        assert!(!after.contains("current = \"\""), "в тексте остался настоящий блок — корень не обязан стать пустым:\n{after}");
     });
-    std::fs::write(&path, hand.render(&store).unwrap()).unwrap();
-    assert!(is_last_connection(&ui), "в памяти известна только «Buh» — предусловие её видит последней");
-
-    delete_connection(&mut ui, "Buh").unwrap();
-
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "рукописный блок остался на месте:\n{after}");
-    assert!(!after.contains("current = \"\""), "в тексте остался настоящий блок — корень не обязан стать пустым:\n{after}");
 }
 
 /// Отказанное удаление не трогает файл ни байтом — сравнение всего текста,
@@ -2272,22 +2428,24 @@ fn deleting_the_last_known_card_does_not_blank_current_when_a_hand_added_block_r
 /// переставленный ключ) обязана провалить этот тест.
 #[test]
 fn a_refused_delete_leaves_the_file_byte_for_byte() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Ромашка".into(),
-        project: "C:\\proj\\Ромашка".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Ромашка".into(),
+            project: "C:\\proj\\Ромашка".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let err = delete_connection(cx, "Buh").unwrap_err();
+
+        assert!(err.contains("сделайте текущим другое"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
+        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "и в памяти ничего не исчезло");
     });
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
-
-    let err = delete_connection(&mut ui, "Buh").unwrap_err();
-
-    assert!(err.contains("сделайте текущим другое"), "{err}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
-    assert_eq!(ui.cfg.connections.len(), 2, "и в памяти ничего не исчезло");
 }
 
 /// Книга допуска и партнёр одной карточки — фикстура для двух тестов ниже:
@@ -2320,27 +2478,33 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
 /// быть опасным действием, а не стало аккуратно убираемым.
 #[test]
 fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let id = ui.cfg.by_name("Buh").unwrap().id();
-    let (key, ticket) = access_of(&ui, "Buh");
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        let (key, ticket) = access_of(ui_of(cx), "Buh");
 
-    rename(&mut ui, "Buh", "Ромашка").unwrap();
+        rename(ui_of(cx), "Buh", "Ромашка").unwrap();
 
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().id(), id, "ключ карточки переименование не меняет — на этом всё и держится");
-    let book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
-    assert_eq!(book.of(&id).len(), 1, "зачисление осталось на своём ключе: везти его за именем больше не надо");
-    assert_eq!(
-        book.verdict(&ticket.secret).unwrap(),
-        crate::enrolled::Verdict::Card(id.clone()),
-        "и выданный код называет ту же карточку, что до переименования"
-    );
-    let partners = crate::enrolled::Partners::open(ui.kit.state()).unwrap();
-    assert_eq!(partners.of(&id).unwrap().key, key, "возвращаться карточке есть куда, и это не зависело от её имени");
-    // И снимок окна находит партнёра под тем же ключом — то есть «Подключиться» в переименованной карточке ведёт туда же, куда вело.
-    // Перечтение здесь своё: `rename` его больше не делает, и это правильно — менять в снимке нечего.
-    crate::gui::save::reread_partners(&mut ui);
-    assert_eq!(ui.partners.first().map(|(card, _)| card.clone()), Some(id), "снимок окна о карточке того же ключа: {:?}", ui.partners);
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().id(), id, "ключ карточки переименование не меняет — на этом всё и держится");
+        let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
+        assert_eq!(book.of(&id).len(), 1, "зачисление осталось на своём ключе: везти его за именем больше не надо");
+        assert_eq!(
+            book.verdict(&ticket.secret).unwrap(),
+            crate::enrolled::Verdict::Card(id.clone()),
+            "и выданный код называет ту же карточку, что до переименования"
+        );
+        let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
+        assert_eq!(partners.of(&id).unwrap().key, key, "возвращаться карточке есть куда, и это не зависело от её имени");
+        // И снимок окна находит партнёра под тем же ключом — то есть «Подключиться» в переименованной карточке ведёт туда же, куда вело.
+        // Перечтение здесь своё: `rename` его больше не делает, и это правильно — менять в снимке нечего.
+        crate::gui::save::reread_partners(cx);
+        assert_eq!(
+            crate::gui::enrollment(cx).partners.first().map(|(card, _)| card.clone()),
+            Some(id),
+            "снимок окна о карточке того же ключа: {:?}",
+            crate::gui::enrollment(cx).partners
+        );
+    });
 }
 
 /// Заведённая в окне карточка носит СВОЙ ключ, а не отпечаток своего имени.
@@ -2353,18 +2517,19 @@ fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
 /// Сравнение именно с `CardId::from_name`: оно краснеет ровно на подмене «давать выведенный вместо своего» и ни на чём больше.
 #[test]
 fn a_card_created_in_the_window_carries_a_key_of_its_own() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let made = add_connection(&mut ui, "accept").unwrap();
-    let id = ui.cfg.by_name(&made).expect("карточка заведена").id();
-    assert_ne!(id, crate::cfg::CardId::from_name(&made), "заведение пишет файл — выводить ключ из имени там незачем");
-    // И он закреплён на диске тем же заходом: иначе следующее чтение вывело бы ключ заново, уже из имени.
-    let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-    assert!(
-        text.contains(&format!("id = {:?}", id.as_str())),
-        "ключ новой карточки лёг в файл сразу:
-{text}"
-    );
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let made = add_connection(ui_of(cx), "accept").unwrap();
+        let id = ui_of(cx).cfg.by_name(&made).expect("карточка заведена").id();
+        assert_ne!(id, crate::cfg::CardId::from_name(&made), "заведение пишет файл — выводить ключ из имени там незачем");
+        // И он закреплён на диске тем же заходом: иначе следующее чтение вывело бы ключ заново, уже из имени.
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(crate::cfg::FILE)).unwrap();
+        assert!(
+            text.contains(&format!("id = {:?}", id.as_str())),
+            "ключ новой карточки лёг в файл сразу:
+    {text}"
+        );
+    });
 }
 
 /// Освободившееся имя, занятое новой карточкой, НЕ достаёт ей чужие зачисления.
@@ -2380,22 +2545,23 @@ fn a_card_created_in_the_window_carries_a_key_of_its_own() {
 /// линией — на блок, дописанный в файл руками.
 #[test]
 fn a_freed_name_taken_by_a_new_card_does_not_inherit_its_enrolments() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let old_id = ui.cfg.by_name("Buh").unwrap().id();
-    let (party, _) = access_of(&ui, "Buh");
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let old_id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        let (party, _) = access_of(ui_of(cx), "Buh");
 
-    rename(&mut ui, "Buh", "Ромашка").unwrap();
-    let made = add_connection(&mut ui, "accept").unwrap();
-    rename(&mut ui, &made, "Buh").unwrap();
+        rename(ui_of(cx), "Buh", "Ромашка").unwrap();
+        let made = add_connection(ui_of(cx), "accept").unwrap();
+        rename(ui_of(cx), &made, "Buh").unwrap();
 
-    let fresh_id = ui.cfg.by_name("Buh").unwrap().id();
-    assert_ne!(fresh_id, old_id, "у новой карточки ключ СВОЙ, хотя имя то же, что было у переименованной");
-    let book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
-    assert!(book.of(&fresh_id).is_empty(), "новая карточка не получает чужих разрешений вместе с чужим именем");
-    assert_eq!(book.of(&old_id).len(), 1, "а зачисление осталось у той карточки, которой его и давали");
-    assert_eq!(book.of(&old_id)[0].key, party);
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().id(), old_id, "переименованная карточка при своём ключе");
+        let fresh_id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        assert_ne!(fresh_id, old_id, "у новой карточки ключ СВОЙ, хотя имя то же, что было у переименованной");
+        let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
+        assert!(book.of(&fresh_id).is_empty(), "новая карточка не получает чужих разрешений вместе с чужим именем");
+        assert_eq!(book.of(&old_id).len(), 1, "а зачисление осталось у той карточки, которой его и давали");
+        assert_eq!(book.of(&old_id)[0].key, party);
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().id(), old_id, "переименованная карточка при своём ключе");
+    });
 }
 
 // Три строки висячей докстроки, оставшиеся тут от чужой правки («Удалённая
@@ -2430,35 +2596,38 @@ fn a_freed_name_taken_by_a_new_card_does_not_inherit_its_enrolments() {
 /// набранной команды, и ровно за спиной снимка — своей проводки у теста нет.
 #[test]
 fn the_tick_sees_an_approval_given_by_another_hand() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let id = ui.cfg.current().id();
-    let now = std::time::SystemTime::now();
-    let keys = crate::agentkey::shared(ui.kit.state()).expect("хранилище ключей этого каталога");
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let id = ui_of(cx).cfg.current().id();
+        let now = std::time::SystemTime::now();
+        let keys = crate::agentkey::shared(ui_of(cx).kit.state()).expect("хранилище ключей этого каталога");
 
-    // Приглашение попадает в поле тем же тактом, каким его кладёт живая программа.
-    refresh_book_on_tick(&mut ui, now);
-    let (whose, shown) = ui.agent_key.clone().expect("такт спросил про текущую карточку");
-    assert_eq!(whose, id, "снимок держится вместе со своим хозяином");
-    let invitation = shown.expect("первый ключ рождается сам, без действия человека").key;
+        // Приглашение попадает в поле тем же тактом, каким его кладёт живая программа.
+        refresh_book_on_tick(cx, now);
+        let (whose, shown) = crate::gui::enrollment(cx).agent_key.clone().expect("такт спросил про текущую карточку");
+        assert_eq!(whose, id, "снимок держится вместе со своим хозяином");
+        let invitation = shown.expect("первый ключ рождается сам, без действия человека").key;
 
-    let print = crate::agentkey::fingerprint_of(&invitation);
-    keys.approve(&print, &"Zed".into(), now).expect("свежее приглашение обязано одобряться");
+        let print = crate::agentkey::fingerprint_of(&invitation);
+        keys.approve(&print, &"Zed".into(), now).expect("свежее приглашение обязано одобряться");
 
-    // Один такт — и оба ответа снимка про эту карточку сходятся с диском.
-    refresh_book_on_tick(&mut ui, now);
-    assert_eq!(ui.agent_key, Some((id.clone(), None)), "строка ушла с диска, и поле её больше не держит");
-    let (card, clients) = ui.agent_clients.clone().expect("второй ответ того же похода");
-    assert_eq!(card, id, "и он про ту же карточку");
-    let [client] = &clients[..] else {
-        panic!("одобренный клиент стоит в списке «Кому разрешено»: {clients:?}")
-    };
-    assert_eq!(client.print, print, "и это тот клиент, которому ответили");
+        // Один такт — и оба ответа снимка про эту карточку сходятся с диском.
+        refresh_book_on_tick(cx, now);
+        assert_eq!(crate::gui::enrollment(cx).agent_key, Some((id.clone(), None)), "строка ушла с диска, и поле её больше не держит");
+        let (card, clients) = crate::gui::enrollment(cx).agent_clients.clone().expect("второй ответ того же похода");
+        assert_eq!(card, id, "и он про ту же карточку");
+        let [client] = &clients[..] else {
+            panic!("одобренный клиент стоит в списке «Кому разрешено»: {clients:?}")
+        };
+        assert_eq!(client.print, print, "и это тот клиент, которому ответили");
 
-    // А это то, что человек ВИДИТ: ответчик поля — тот же, которого спрашивает отрисовка.
-    let field = crate::gui::panel::local_access(&ui, ui.cfg.current(), Some(7799), now).expect("дорога у этой карточки работает");
-    assert_eq!(field.key, None, "значка копирования над удостоверением клиента не бывает (спека, часть 5)");
-    assert!(!field.address.is_empty(), "а адрес на месте: дорога-то работает");
+        // А это то, что человек ВИДИТ: ответчик поля — тот же, которого спрашивает отрисовка.
+        let card = ui_of(cx).cfg.current().clone();
+        let field = crate::gui::panel::local_access(cx.global::<Ui>(), crate::gui::enrollment(cx), &card, Some(7799), now)
+            .expect("дорога у этой карточки работает");
+        assert_eq!(field.key, None, "значка копирования над удостоверением клиента не бывает (спека, часть 5)");
+        assert!(!field.address.is_empty(), "а адрес на месте: дорога-то работает");
+    });
 }
 
 /// Строке, которой вышел срок, в поле места нет, и такт её оттуда убирает
@@ -2471,17 +2640,22 @@ fn the_tick_sees_an_approval_given_by_another_hand() {
 /// протухании нет ни на одной из двух дорог.
 #[test]
 fn the_tick_empties_the_field_when_the_shown_string_runs_out() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let id = ui.cfg.current().id();
-    let now = std::time::SystemTime::now();
-    let tomorrow = now + crate::ticket::LIFETIME + std::time::Duration::from_secs(1);
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let id = ui_of(cx).cfg.current().id();
+        let now = std::time::SystemTime::now();
+        let tomorrow = now + crate::ticket::LIFETIME + std::time::Duration::from_secs(1);
 
-    refresh_book_on_tick(&mut ui, now);
-    assert!(ui.agent_key.as_ref().is_some_and(|(_, shown)| shown.is_some()), "сперва в поле живая строка");
+        refresh_book_on_tick(cx, now);
+        assert!(crate::gui::enrollment(cx).agent_key.as_ref().is_some_and(|(_, shown)| shown.is_some()), "сперва в поле живая строка");
 
-    refresh_book_on_tick(&mut ui, tomorrow);
-    assert_eq!(ui.agent_key, Some((id, None)), "сутки прошли — в поле пусто: мёртвую строку со значком копирования не держат");
+        refresh_book_on_tick(cx, tomorrow);
+        assert_eq!(
+            crate::gui::enrollment(cx).agent_key,
+            Some((id, None)),
+            "сутки прошли — в поле пусто: мёртвую строку со значком копирования не держат"
+        );
+    });
 }
 
 /// `Partners::forget` в продукте не звалась НИ РАЗУ. Удалили зовущую карточку —
@@ -2490,38 +2664,39 @@ fn the_tick_empties_the_field_when_the_shown_string_runs_out() {
 /// книге жил ещё сутки, называя карточку, которой в настройках нет.
 #[test]
 fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let id = ui.cfg.by_name("Buh").unwrap().id();
-    let (_, ticket) = access_of(&ui, "Buh");
-    let agent_key = crate::agentkey::Keys::open(ui.kit.state()).unwrap().issue(&id).unwrap().key;
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        let (_, ticket) = access_of(ui_of(cx), "Buh");
+        let agent_key = crate::agentkey::Keys::open(ui_of(cx).kit.state()).unwrap().issue(&id).unwrap().key;
 
-    delete_connection(&mut ui, "Buh").unwrap();
+        delete_connection(cx, "Buh").unwrap();
 
-    let book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
-    assert!(book.of(&id).is_empty(), "зачисления удалённой карточки спрашивать больше нечем — они ушли с ней");
-    assert_eq!(
-        book.verdict(&ticket.secret).unwrap(),
-        crate::enrolled::Verdict::Unknown,
-        "и код её не называет карточку, которой в настройках уже нет"
-    );
-    assert!(
-        crate::enrolled::Partners::open(ui.kit.state()).unwrap().of(&id).is_none(),
-        "партнёр ушёл вместе с карточкой — иначе программа звонит призраком при следующем запуске"
-    );
-    assert!(ui.partners.is_empty(), "снимок окна перечитан: {:?}", ui.partners);
+        let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
+        assert!(book.of(&id).is_empty(), "зачисления удалённой карточки спрашивать больше нечем — они ушли с ней");
+        assert_eq!(
+            book.verdict(&ticket.secret).unwrap(),
+            crate::enrolled::Verdict::Unknown,
+            "и код её не называет карточку, которой в настройках уже нет"
+        );
+        assert!(
+            crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap().of(&id).is_none(),
+            "партнёр ушёл вместе с карточкой — иначе программа звонит призраком при следующем запуске"
+        );
+        assert!(crate::gui::enrollment(cx).partners.is_empty(), "снимок окна перечитан: {:?}", crate::gui::enrollment(cx).partners);
 
-    // Третья память, ключёванная карточкой. Без этой проверки строку чистки в
-    // `access_follows_delete` сняли бы при следующей правке функции, и ничего
-    // бы не покраснело (находка 3 ревью задачи 2).
-    let keys = crate::agentkey::Keys::open(ui.kit.state()).unwrap();
-    let now = std::time::SystemTime::now();
-    assert!(!keys.known(&id, now).unwrap(), "ключ для агента ушёл вместе с карточкой");
-    assert_eq!(
-        keys.knocking(&agent_key, now).unwrap(),
-        crate::agentkey::Knock::Unknown,
-        "и предъявившему его больше не называет карточку, которой нет"
-    );
+        // Третья память, ключёванная карточкой. Без этой проверки строку чистки в
+        // `access_follows_delete` сняли бы при следующей правке функции, и ничего
+        // бы не покраснело (находка 3 ревью задачи 2).
+        let keys = crate::agentkey::Keys::open(ui_of(cx).kit.state()).unwrap();
+        let now = std::time::SystemTime::now();
+        assert!(!keys.known(&id, now).unwrap(), "ключ для агента ушёл вместе с карточкой");
+        assert_eq!(
+            keys.knocking(&agent_key, now).unwrap(),
+            crate::agentkey::Knock::Unknown,
+            "и предъявившему его больше не называет карточку, которой нет"
+        );
+    });
 }
 
 /// Задача 4 плана «Карточка публикации и удаление»: `set_keys` — общее ядро,
@@ -2532,15 +2707,16 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
 /// `panel::set_card_topology_kind`).
 #[test]
 fn set_keys_writes_every_key_in_one_pass() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
 
-    set_keys(&mut ui, "Buh", &[("role", "dial"), ("mode", "tunnel")]).unwrap();
+        set_keys(cx, "Buh", &[("role", "dial"), ("mode", "tunnel")]).unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("role = \"dial\"") && text.contains("mode = \"tunnel\""), "{text}");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().role, "dial");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().mode, "tunnel");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("role = \"dial\"") && text.contains("mode = \"tunnel\""), "{text}");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().role, "dial");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "tunnel");
+    });
 }
 
 /// Задача 12 «Карточка после живого прогона», находка владельца 9.11: его
@@ -2560,16 +2736,17 @@ fn set_keys_writes_every_key_in_one_pass() {
 /// `set_keys_writes_every_key_in_one_pass`.
 #[test]
 fn answering_one_machine_puts_the_base_here_too() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    set_base_here(&mut ui, "Buh", false).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        set_base_here(cx, "Buh", false).unwrap();
 
-    set_keys(&mut ui, "Buh", &[("mode", "local"), ("base_here", "true")]).unwrap();
+        set_keys(cx, "Buh", &[("mode", "local"), ("base_here", "true")]).unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().mode, "local");
-    assert!(ui.cfg.by_name("Buh").unwrap().base_here, "файл и память согласны: база теперь здесь");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "local");
+        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here, "файл и память согласны: база теперь здесь");
+    });
 }
 
 /// Отказ общего ядра — за НЕГОДНОЕ ЗНАЧЕНИЕ, и он отказывает ДО какой-либо
@@ -2584,18 +2761,19 @@ fn answering_one_machine_puts_the_base_here_too() {
 /// `set_publication` проверяют своё ещё раньше — пробной карточкой).
 #[test]
 fn set_keys_refuses_a_patch_that_breaks_the_card_and_writes_nothing() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    assert!(ui.cfg.validate().is_ok(), "в фикстуре карточка годна");
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        assert!(ui_of(cx).cfg.validate().is_ok(), "в фикстуре карточка годна");
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = set_keys(&mut ui, "Buh", &[("mode", "гибридный")]).unwrap_err();
+        let e = set_keys(cx, "Buh", &[("mode", "гибридный")]).unwrap_err();
 
-    assert!(e.contains("не распознано, одна ли это машина"), "отказ называет величину словами человека: {e}");
-    assert!(!e.contains("mode") && !e.contains("tunnel"), "ни ключа toml, ни его значений: {e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().mode, "tunnel", "и в памяти режим не сменился");
+        assert!(e.contains("не распознано, одна ли это машина"), "отказ называет величину словами человека: {e}");
+        assert!(!e.contains("mode") && !e.contains("tunnel"), "ни ключа toml, ни его значений: {e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "tunnel", "и в памяти режим не сменился");
+    });
 }
 
 /// **Сцена ЖИВОГО ПРОГОНА 22.11 — и решение владельца 23.11 по ней.** Владелец открыл окно, щёлкнул «Профиль» → «Разработчик» и
@@ -2615,29 +2793,34 @@ fn set_keys_refuses_a_patch_that_breaks_the_card_and_writes_nothing() {
 /// Третий пункт и есть граница: нехватка видна там, где человек просит сделать, а не там, где он только настраивает.
 #[test]
 fn the_owners_card_records_the_developer_profile_while_the_folder_is_empty() {
-    let mut ui = Ui::for_test();
-    {
-        let c = ui.cfg.current_mut();
-        c.role = "accept".into();
-        c.base_here = false;
-        c.mode = "tunnel".into();
-        c.profile = "business".into();
-        c.project = String::new();
-    }
-    with_params_file(&ui);
-    assert_eq!(cfg::shown_fields(ui.cfg.current()), &["project"], "базы у этой карточки нет — показанное поле одно");
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        {
+            let c = ui_of(cx).cfg.current_mut();
+            c.role = "accept".into();
+            c.base_here = false;
+            c.mode = "tunnel".into();
+            c.profile = "business".into();
+            c.project = String::new();
+        }
+        with_params_file(ui_of(cx));
+        assert_eq!(cfg::shown_fields(ui_of(cx).cfg.current()), &["project"], "базы у этой карточки нет — показанное поле одно");
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    set_keys(&mut ui, "Buh", &[("profile", "developer")]).expect("человек ещё настраивает подключение — отказывать нечему");
+        set_keys(cx, "Buh", &[("profile", "developer")]).expect("человек ещё настраивает подключение — отказывать нечему");
 
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert!(after.contains("profile = \"developer\""), "и на диске:\n{after}");
-    assert_ne!(after, before, "файл правда изменился");
-    assert!(!ui.log.iter().any(|l| l.kind == Kind::Fail), "и ни слова отказа — ни человеку, ни в журнал: {:?}", ui.log);
-    // Папка нужна ДЕЛУ, и эта мера — та же, по которой окно подсвечивает поле и ставит в него курсор.
-    assert_eq!(crate::need::missing(crate::need::Deed::Dump, ui.cfg.current()), vec![crate::need::Field::Project]);
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("profile = \"developer\""), "и на диске:\n{after}");
+        assert_ne!(after, before, "файл правда изменился");
+        assert!(
+            !journal_lines(cx).iter().any(|l| l.kind == Kind::Fail),
+            "и ни слова отказа — ни человеку, ни в журнал: {:?}",
+            journal_lines(cx)
+        );
+        // Папка нужна ДЕЛУ, и эта мера — та же, по которой окно подсвечивает поле и ставит в него курсор.
+        assert_eq!(crate::need::missing(crate::need::Deed::Dump, ui_of(cx).cfg.current()), vec![crate::need::Field::Project]);
+    });
 }
 
 /// Important 1 круга починки 1: все тесты `set_base_here` до этого круга
@@ -2650,16 +2833,17 @@ fn the_owners_card_records_the_developer_profile_while_the_folder_is_empty() {
 /// внешний вид строки.
 #[test]
 fn set_base_here_writes_the_toml_bool_without_quotes_and_the_file_still_parses() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
 
-    set_base_here(&mut ui, "Buh", false).unwrap();
+        set_base_here(cx, "Buh", false).unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    assert!(text.contains("base_here = false"), "булево пишется без кавычек:\n{text}");
-    assert!(!text.contains("base_here = \"false\""), "и не строкой в кавычках:\n{text}");
-    let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
-    assert!(!back.current().base_here, "и смысл тот же после перечитывания");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        assert!(text.contains("base_here = false"), "булево пишется без кавычек:\n{text}");
+        assert!(!text.contains("base_here = \"false\""), "и не строкой в кавычках:\n{text}");
+        let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
+        assert!(!back.current().base_here, "и смысл тот же после перечитывания");
+    });
 }
 
 /// Important 2 круга починки 1: `base_here` разбирается строго
@@ -2670,16 +2854,17 @@ fn set_base_here_writes_the_toml_bool_without_quotes_and_the_file_still_parses()
 /// до какой-либо записи, файл не тронут ни байтом.
 #[test]
 fn set_keys_refuses_an_unparsable_base_here_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = set_keys(&mut ui, "Buh", &[("base_here", "yes")]).unwrap_err();
+        let e = set_keys(cx, "Buh", &[("base_here", "yes")]).unwrap_err();
 
-    assert!(e.contains("base_here"), "отказ называет ключ: {e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-    assert!(ui.cfg.by_name("Buh").unwrap().base_here, "и в памяти умолчание не тронуто");
+        assert!(e.contains("base_here"), "отказ называет ключ: {e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here, "и в памяти умолчание не тронуто");
+    });
 }
 
 /// Задача 5 плана «Карточка публикации и удаление»: публикация стала полем
@@ -2693,31 +2878,33 @@ fn set_keys_refuses_an_unparsable_base_here_and_touches_nothing() {
 /// следующее «Сохранить» унесло бы в toml старую ось.
 #[test]
 fn set_publication_writes_one_key_of_a_foreign_card() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.push(Connection {
-        name: "Ромашка".into(),
-        base_path: "C:\\Bases\\Romashka".into(),
-        project: "C:\\proj\\Romashka".into(),
-        // Адрес, вписанный человеком: он не догадка программы
-        // (`cfg::derived_base_url` от этой папки — другая строка), и запись
-        // публикации его не касается.
-        base_url: "http://localhost:8081/Romashka/hs/mcp-1c".into(),
-        ..ui.cfg.current().clone()
+    in_app(|cx| {
+        let current = ui_of(cx).cfg.current().clone();
+        ui_of(cx).cfg.connections.push(Connection {
+            name: "Ромашка".into(),
+            base_path: "C:\\Bases\\Romashka".into(),
+            project: "C:\\proj\\Romashka".into(),
+            // Адрес, вписанный человеком: он не догадка программы
+            // (`cfg::derived_base_url` от этой папки — другая строка), и запись
+            // публикации его не касается.
+            base_url: "http://localhost:8081/Romashka/hs/mcp-1c".into(),
+            ..current
+        });
+        with_params_file(ui_of(cx));
+
+        set_publication(cx, "Ромашка", "webserver").unwrap();
+
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
+        assert_eq!(back.by_name("Ромашка").unwrap().publication, "webserver", "записано в свой блок:\n{text}");
+        assert_eq!(back.by_name("Buh").unwrap().publication, "auto", "соседний блок не тронут:\n{text}");
+        assert_eq!(
+            back.by_name("Ромашка").unwrap().base_url,
+            "http://localhost:8081/Romashka/hs/mcp-1c",
+            "свой адрес человека остался на месте:\n{text}"
+        );
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().publication, "webserver", "и в памяти то же, что в тексте");
     });
-    with_params_file(&ui);
-
-    set_publication(&mut ui, "Ромашка", "webserver").unwrap();
-
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
-    assert_eq!(back.by_name("Ромашка").unwrap().publication, "webserver", "записано в свой блок:\n{text}");
-    assert_eq!(back.by_name("Buh").unwrap().publication, "auto", "соседний блок не тронут:\n{text}");
-    assert_eq!(
-        back.by_name("Ромашка").unwrap().base_url,
-        "http://localhost:8081/Romashka/hs/mcp-1c",
-        "свой адрес человека остался на месте:\n{text}"
-    );
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().publication, "webserver", "и в памяти то же, что в тексте");
 }
 
 /// Выведенный от каталога базы адрес в toml написали МЫ (`carried_base_url` в
@@ -2729,18 +2916,19 @@ fn set_publication_writes_one_key_of_a_foreign_card() {
 /// записи чужой карточки.
 #[test]
 fn switching_a_card_to_webserver_drops_the_address_we_derived_ourselves() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
-    ui.cfg.current_mut().base_url = cfg::derived_base_url("C:\\Bases\\Buh");
-    with_params_file(&ui);
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
+        ui_of(cx).cfg.current_mut().base_url = cfg::derived_base_url("C:\\Bases\\Buh");
+        with_params_file(ui_of(cx));
 
-    set_publication(&mut ui, "Buh", "webserver").unwrap();
+        set_publication(cx, "Buh", "webserver").unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
-    assert_eq!(back.current().publication, "webserver", "{text}");
-    assert_eq!(back.current().base_url, "", "нашу догадку сняли:\n{text}");
-    assert_eq!(ui.cfg.current().base_url, "", "и в памяти то же, что в тексте");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
+        assert_eq!(back.current().publication, "webserver", "{text}");
+        assert_eq!(back.current().base_url, "", "нашу догадку сняли:\n{text}");
+        assert_eq!(ui_of(cx).cfg.current().base_url, "", "и в памяти то же, что в тексте");
+    });
 }
 
 /// Обратная сторона того же правила: адрес, который вписал человек, — ответ, и
@@ -2750,17 +2938,18 @@ fn switching_a_card_to_webserver_drops_the_address_we_derived_ourselves() {
 /// как `http://localhost/<папка>`, она стёрла бы настоящий адрес.
 #[test]
 fn switching_a_card_to_webserver_keeps_an_address_the_person_typed() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
-    ui.cfg.current_mut().base_url = "http://localhost:8081/Buh/hs/mcp-1c".into();
-    with_params_file(&ui);
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
+        ui_of(cx).cfg.current_mut().base_url = "http://localhost:8081/Buh/hs/mcp-1c".into();
+        with_params_file(ui_of(cx));
 
-    set_publication(&mut ui, "Buh", "webserver").unwrap();
+        set_publication(cx, "Buh", "webserver").unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
-    assert_eq!(back.current().base_url, "http://localhost:8081/Buh/hs/mcp-1c", "{text}");
-    assert_eq!(ui.cfg.current().base_url, "http://localhost:8081/Buh/hs/mcp-1c");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
+        assert_eq!(back.current().base_url, "http://localhost:8081/Buh/hs/mcp-1c", "{text}");
+        assert_eq!(ui_of(cx).cfg.current().base_url, "http://localhost:8081/Buh/hs/mcp-1c");
+    });
 }
 
 /// Important 1 круга починки 1 задачи 5: когда `save_host` отказал (с 23.11
@@ -2775,22 +2964,23 @@ fn switching_a_card_to_webserver_keeps_an_address_the_person_typed() {
 /// Тест смотрит на оба конца, и на ОДНУ запись: оба ключа в одном тексте.
 #[test]
 fn the_tray_writer_puts_a_pair_of_keys_in_one_pass() {
-    let mut ui = Ui::for_test();
-    ui.cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
-    ui.cfg.current_mut().base_url = cfg::derived_base_url("C:\\Bases\\Buh");
-    with_params_file(&ui);
+    in_app(|cx| {
+        ui_of(cx).cfg.current_mut().base_path = "C:\\Bases\\Buh".into();
+        ui_of(cx).cfg.current_mut().base_url = cfg::derived_base_url("C:\\Bases\\Buh");
+        with_params_file(ui_of(cx));
 
-    save_tray_keys(&mut ui, &[("publication", "webserver"), ("base_url", "")]).unwrap();
+        save_tray_keys(ui_of(cx), &[("publication", "webserver"), ("base_url", "")]).unwrap();
 
-    let text = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).unwrap();
-    let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
-    assert_eq!(back.current().publication, "webserver", "{text}");
-    assert_eq!(back.current().base_url, "", "нашей догадки в файле не осталось:\n{text}");
-    // Именно строкой ключа: сам адрес-догадка упоминается ещё и в объяснениях
-    // образца, и поиск по подстроке без ключа ловил бы комментарий.
-    assert!(!text.contains("base_url = \"http://localhost/Buh/hs/mcp-1c\""), "и ни одной строкой ключа:\n{text}");
-    assert_eq!(ui.cfg.current().base_url, "", "и в памяти то же, что в тексте");
-    assert_eq!(ui.cfg.current().publication, "webserver");
+        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
+        let back: Cfg = toml::from_str(&text).expect("файл после записи обязан разбираться целиком");
+        assert_eq!(back.current().publication, "webserver", "{text}");
+        assert_eq!(back.current().base_url, "", "нашей догадки в файле не осталось:\n{text}");
+        // Именно строкой ключа: сам адрес-догадка упоминается ещё и в объяснениях
+        // образца, и поиск по подстроке без ключа ловил бы комментарий.
+        assert!(!text.contains("base_url = \"http://localhost/Buh/hs/mcp-1c\""), "и ни одной строкой ключа:\n{text}");
+        assert_eq!(ui_of(cx).cfg.current().base_url, "", "и в памяти то же, что в тексте");
+        assert_eq!(ui_of(cx).cfg.current().publication, "webserver");
+    });
 }
 
 /// Minor 3 круга починки 1 задачи 5: писатель публичный, и проверка значения —
@@ -2800,18 +2990,19 @@ fn the_tray_writer_puts_a_pair_of_keys_in_one_pass() {
 /// ни байтом.
 #[test]
 fn set_publication_refuses_an_unknown_value_and_touches_nothing() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    let e = set_publication(&mut ui, "Buh", "iis").unwrap_err();
+        let e = set_publication(cx, "Buh", "iis").unwrap_err();
 
-    assert!(e.contains("кто публикует базу"), "отказ называет поле словами человека: {e}");
-    assert!(!e.contains("publication") && !e.contains("auto") && !e.contains("webserver"), "без ключа toml и без его значений: {e}");
-    assert!(e.contains("выберите"), "и говорит, что сделать: {e}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-    assert_eq!(ui.cfg.by_name("Buh").unwrap().publication, "auto", "и в памяти прежнее значение не тронуто");
+        assert!(e.contains("кто публикует базу"), "отказ называет поле словами человека: {e}");
+        assert!(!e.contains("publication") && !e.contains("auto") && !e.contains("webserver"), "без ключа toml и без его значений: {e}");
+        assert!(e.contains("выберите"), "и говорит, что сделать: {e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().publication, "auto", "и в памяти прежнее значение не тронуто");
+    });
 }
 
 /// Minor 1 круга починки 1: пустой список ключей — не правка, а её
@@ -2824,14 +3015,15 @@ fn set_publication_refuses_an_unknown_value_and_touches_nothing() {
 /// в `.unwrap()` на неизвестном имени.
 #[test]
 fn set_keys_with_no_keys_touches_nothing_not_even_for_an_unknown_name() {
-    let mut ui = Ui::for_test();
-    with_params_file(&ui);
-    let path = ui.kit.state_path(cfg::FILE);
-    let before = std::fs::read_to_string(&path).unwrap();
+    in_app(|cx| {
+        with_params_file(ui_of(cx));
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        let before = std::fs::read_to_string(&path).unwrap();
 
-    set_keys(&mut ui, "Чего-то такого нет", &[]).unwrap();
+        set_keys(cx, "Чего-то такого нет", &[]).unwrap();
 
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "пустой список — файл не тронут");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "пустой список — файл не тронут");
+    });
 }
 
 // Задача 6 плана «Канал и зачисление»: диалог разрешения.
@@ -2890,37 +3082,39 @@ fn gone_pending(request: crate::enroll::Request) -> crate::gui::Pending {
 /// ни отказов — закрыть диалог было негде и нечему.
 #[test]
 fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let card = a_card_key();
-    ui.waiting.take(gone_pending(a_request()));
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let card = a_card_key();
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::NoAnswer);
-    assert_eq!(ui.waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
-    assert!(!ui.waiting.lock()[0].answered(), "и ответом не считается");
-    assert!(ui.declined.is_empty(), "и отказом не притворяется");
-    // Стережётся СМЫСЛ, а не буква: человеку сказано, что просьба не пропала
-    // и ответить ещё можно. Прежде тест держал дословное «ждёт ответа» — и
-    // держал бы его вечно, хотя сама формулировка была нашей заметкой себе
-    // («её строка первая в списке» — правило нашей же вёрстки).
-    let said = &ui.log.last().unwrap().line.text;
-    assert!(said.contains("Ромашка"), "названа карточка: {said}");
-    assert!(said.contains("никуда не делась") && said.contains("ответить"), "сказано, что просьба жива: {said}");
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::NoAnswer);
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "закрытие без ответа заявку не снимает");
+        assert!(!crate::gui::enrollment(cx).waiting.lock()[0].answered(), "и ответом не считается");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "и отказом не притворяется");
+        // Стережётся СМЫСЛ, а не буква: человеку сказано, что просьба не пропала
+        // и ответить ещё можно. Прежде тест держал дословное «ждёт ответа» — и
+        // держал бы его вечно, хотя сама формулировка была нашей заметкой себе
+        // («её строка первая в списке» — правило нашей же вёрстки).
+        let lines = journal_lines(cx);
+        let said = &lines.last().unwrap().line.text;
+        assert!(said.contains("Ромашка"), "названа карточка: {said}");
+        assert!(said.contains("никуда не делась") && said.contains("ответить"), "сказано, что просьба жива: {said}");
 
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Deny);
-    // «Ответили» вместо «сняли со списка»: со списка заявку снимает уборка
-    // (`enroll::Requests` — там довод, зачем отвеченная лежит до неё), а с
-    // экрана она пропадает в ту же секунду — ждать её больше нечего.
-    assert!(ui.waiting.lock()[0].answered(), "отказ — это ответ: ждать эту заявку больше нечего");
-    assert!(!ui.waiting.lock()[0].reachable(), "и на экране её больше нет");
-    assert_eq!(ui.declined, vec![card.clone()], "а исход остаётся: слово «отклонено» на строке");
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Deny);
+        // «Ответили» вместо «сняли со списка»: со списка заявку снимает уборка
+        // (`enroll::Requests` — там довод, зачем отвеченная лежит до неё), а с
+        // экрана она пропадает в ту же секунду — ждать её больше нечего.
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].answered(), "отказ — это ответ: ждать эту заявку больше нечего");
+        assert!(!crate::gui::enrollment(cx).waiting.lock()[0].reachable(), "и на экране её больше нет");
+        assert_eq!(crate::gui::enrollment(cx).declined, vec![card.clone()], "а исход остаётся: слово «отклонено» на строке");
 
-    // Разрешение по новой заявке стирает прошлый исход: карточка больше не
-    // «отклонено».
-    ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
-    assert!(ui.waiting.lock()[0].answered(), "разрешение — тоже ответ");
-    assert!(ui.declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
+        // Разрешение по новой заявке стирает прошлый исход: карточка больше не
+        // «отклонено».
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].answered(), "разрешение — тоже ответ");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "разрешённая карточка не носит прошлый отказ");
+    });
 }
 
 /// Решение человека уезжает туда, где его ждёт разговор зачисления
@@ -2928,18 +3122,19 @@ fn closing_the_dialog_without_an_answer_leaves_the_request_hanging() {
 /// словом в журнале и ничем больше.
 #[test]
 fn the_answer_travels_back_to_the_conversation() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
-    assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
+        assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 
-    // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
-    // ждал бы подключения, которого не будет.
-    ui.waiting.take(gone_pending(a_request()));
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
-    assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "{:?}", ui.log.last());
+        // Ответить некуда — молчать нельзя: человек нажал «Разрешить» и иначе
+        // ждал бы подключения, которого не будет.
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
+        assert!(journal_lines(cx).last().unwrap().line.text.contains("не удалось"), "{:?}", journal_lines(cx).last());
+    });
 }
 
 /// Повтор ТОГО ЖЕ ключа заменяет свою прежнюю заявку: отпечаток на экране у
@@ -2948,29 +3143,30 @@ fn the_answer_travels_back_to_the_conversation() {
 /// второй раз читал бы свой прежний отказ вместо приглашения ответить.
 #[test]
 fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
-    let mut ui = Ui::for_test();
-    ui.declined.push(a_card_key());
-    take_request(&mut ui, gone_pending(a_request()));
-    assert_eq!(ui.waiting.lock().len(), 1);
-    assert!(ui.declined.is_empty(), "новая заявка перебивает прошлый исход");
+    in_app(|cx| {
+        crate::gui::enroll_of(cx, |e| e.declined.push(a_card_key()));
+        take_request(cx, gone_pending(a_request()));
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1);
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "новая заявка перебивает прошлый исход");
 
-    take_request(&mut ui, gone_pending(a_request()));
-    assert_eq!(ui.waiting.lock().len(), 1, "тот же ключ — та же заявка, а не вторая запись о ней");
+        take_request(cx, gone_pending(a_request()));
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "тот же ключ — та же заявка, а не вторая запись о ней");
 
-    // Заявка по другой карточке соседку не трогает: отзыв и разрешение
-    // адресуются карточкой, и путать их нельзя.
-    // Адресуется заявка НАШИМ ключом (`Request::card`): проводный вид рядом — это то, что показывают человеку.
-    let about = crate::enroll::About::Card {
-        card_name: "Клевер".into(),
-        card: "ДРУГОЙ-КЛЮЧ".into(),
-        base: crate::wire::BaseFields {
-            base_id: "ДРУГОЙ-КЛЮЧ".into(), base_name: "Бухгалтерия Клевера".into(), write: true
-        },
-        says_name: "Заказчик Клевер".into(),
-    };
-    let other = crate::enroll::Request { about, ..a_request() };
-    take_request(&mut ui, gone_pending(other));
-    assert_eq!(ui.waiting.lock().len(), 2);
+        // Заявка по другой карточке соседку не трогает: отзыв и разрешение
+        // адресуются карточкой, и путать их нельзя.
+        // Адресуется заявка НАШИМ ключом (`Request::card`): проводный вид рядом — это то, что показывают человеку.
+        let about = crate::enroll::About::Card {
+            card_name: "Клевер".into(),
+            card: "ДРУГОЙ-КЛЮЧ".into(),
+            base: crate::wire::BaseFields {
+                base_id: "ДРУГОЙ-КЛЮЧ".into(), base_name: "Бухгалтерия Клевера".into(), write: true
+            },
+            says_name: "Заказчик Клевер".into(),
+        };
+        let other = crate::enroll::Request { about, ..a_request() };
+        take_request(cx, gone_pending(other));
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 2);
+    });
 }
 
 /// HIGH 1 проверки безопасности, дословно: «ответ человека применяется не к
@@ -2986,36 +3182,37 @@ fn a_repeat_from_the_same_key_replaces_its_own_request_and_the_refusal() {
 /// отпечаток) обнулялся.
 #[test]
 fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let (a_tx, mut a_rx) = tokio::sync::oneshot::channel();
-    let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
-    let a = a_request();
-    let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
-    assert_ne!(a.who, b.who, "иначе тест проверяет не то");
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let (a_tx, mut a_rx) = tokio::sync::oneshot::channel();
+        let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
+        let a = a_request();
+        let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
+        assert_ne!(a.who, b.who, "иначе тест проверяет не то");
 
-    // Диалог открыт по А — ключ той стороны запомнен ДО показа.
-    take_request(&mut ui, crate::gui::Pending::new(a.clone(), a_tx));
-    let shown = a.who.clone();
-    // Пока человек сверяет отпечаток по телефону, встаёт в очередь Б.
-    take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
-    assert_eq!(ui.waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
+        // Диалог открыт по А — ключ той стороны запомнен ДО показа.
+        take_request(cx, crate::gui::Pending::new(a.clone(), a_tx));
+        let shown = a.who.clone();
+        // Пока человек сверяет отпечаток по телефону, встаёт в очередь Б.
+        take_request(cx, crate::gui::Pending::new(b.clone(), b_tx));
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 2, "чужая заявка показанную не вытесняет");
 
-    answer_request(&mut ui, a.card_name(), &shown, Decision::Allow);
-    assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
-    // Б ничего не получила: канал жив, но пуст — `try_recv` отвечает `Empty`,
-    // а не `Ok` с пустым значением (`tokio::sync::oneshot`, в отличие от
-    // `futures::channel::oneshot`, не оборачивает ответ в `Option`).
-    assert!(
-        matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
-        "сторона, которую человек не видел, разрешения не получает"
-    );
-    // Б осталась ждать своей очереди — её человек увидит своим диалогом. Считаются ЖДУЩИЕ, а не все записи списка: отвеченная А
-    // лежит там до уборки нарочно (`enroll::Requests`), но ждать её больше нечего и на экране её нет.
-    let held = ui.waiting.lock();
-    let still: Vec<&crate::gui::Pending> = held.iter().filter(|p| p.reachable()).collect();
-    assert_eq!(still.len(), 1);
-    assert_eq!(still[0].request.who, b.who);
+        answer_request(cx, a.card_name(), &shown, Decision::Allow);
+        assert_eq!(a_rx.try_recv().unwrap(), Decision::Allow, "разрешение обязано уйти той стороне, чей отпечаток сверяли");
+        // Б ничего не получила: канал жив, но пуст — `try_recv` отвечает `Empty`,
+        // а не `Ok` с пустым значением (`tokio::sync::oneshot`, в отличие от
+        // `futures::channel::oneshot`, не оборачивает ответ в `Option`).
+        assert!(
+            matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
+            "сторона, которую человек не видел, разрешения не получает"
+        );
+        // Б осталась ждать своей очереди — её человек увидит своим диалогом. Считаются ЖДУЩИЕ, а не все записи списка: отвеченная А
+        // лежит там до уборки нарочно (`enroll::Requests`), но ждать её больше нечего и на экране её нет.
+        let held = crate::gui::enrollment(cx).waiting.lock();
+        let still: Vec<&crate::gui::Pending> = held.iter().filter(|p| p.reachable()).collect();
+        assert_eq!(still.len(), 1);
+        assert_eq!(still[0].request.who, b.who);
+    });
 }
 
 /// Та же защита с другого конца: показанной заявки уже нет (разговор
@@ -3023,24 +3220,26 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
 /// решает вообще ничего — ни разрешения, ни отказа, ни записи «отклонено».
 #[test]
 fn an_answer_to_a_gone_request_touches_no_one_else() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
-    let gone = a_request().who;
-    let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
-    take_request(&mut ui, crate::gui::Pending::new(b.clone(), b_tx));
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let (b_tx, mut b_rx) = tokio::sync::oneshot::channel();
+        let gone = a_request().who;
+        let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
+        take_request(cx, crate::gui::Pending::new(b.clone(), b_tx));
 
-    answer_request(&mut ui, b.card_name(), &gone, Decision::Deny);
-    // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
-    assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
-    assert_eq!(ui.waiting.lock().len(), 1, "чужая заявка со списка не снимается");
-    assert!(ui.waiting.lock()[0].reachable(), "и ждать её не перестала");
-    assert!(ui.declined.is_empty(), "исхода, которого человек не выбирал про ЭТУ сторону, карточка не носит");
-    // Смысл, а не буква: человеку сказано, что ТОЙ просьбы уже нет и что
-    // делать дальше. Прежняя формулировка объясняла ему наше устройство
-    // («отпечаток был у другой стороны») — такую строку вслух не произнесут.
-    let said = &ui.log.last().unwrap().line.text;
-    assert!(said.contains("больше нет") && said.contains("«Разрешить»"), "сказано, что просьбы нет и что делать: {said}");
+        answer_request(cx, b.card_name(), &gone, Decision::Deny);
+        // Канал жив, но пуст — тем же приёмом, что выше: `Empty`, а не `Ok(None)`.
+        assert!(matches!(b_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)), "отказ чужой заявке не адресуется");
+        assert_eq!(crate::gui::enrollment(cx).waiting.lock().len(), 1, "чужая заявка со списка не снимается");
+        assert!(crate::gui::enrollment(cx).waiting.lock()[0].reachable(), "и ждать её не перестала");
+        assert!(crate::gui::enrollment(cx).declined.is_empty(), "исхода, которого человек не выбирал про ЭТУ сторону, карточка не носит");
+        // Смысл, а не буква: человеку сказано, что ТОЙ просьбы уже нет и что
+        // делать дальше. Прежняя формулировка объясняла ему наше устройство
+        // («отпечаток был у другой стороны») — такую строку вслух не произнесут.
+        let lines = journal_lines(cx);
+        let said = &lines.last().unwrap().line.text;
+        assert!(said.contains("больше нет") && said.contains("«Разрешить»"), "сказано, что просьбы нет и что делать: {said}");
+    });
 }
 
 /// Important 3 ревью задач 6 и 7: книга в окне — снимок с момента СВОЕГО
@@ -3053,28 +3252,33 @@ fn an_answer_to_a_gone_request_touches_no_one_else() {
 /// `launch` и больше не менялся.
 #[test]
 fn the_book_is_reread_after_the_person_allows() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let state = ui.kit.state().to_path_buf();
-    ui.book = Some(crate::enrolled::Book::open(&state).unwrap());
-    let card = a_card_key();
-    assert_eq!(ui.book.as_ref().unwrap().of(&card).len(), 0, "иначе тест проверяет не то");
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let state = ui_of(cx).kit.state().to_path_buf();
+        crate::gui::enroll_of(cx, |e| e.book = Some(crate::enrolled::Book::open(&state).unwrap()));
+        let card = a_card_key();
+        assert_eq!(crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card).len(), 0, "иначе тест проверяет не то");
 
-    // Так это и происходит на деле: зачисление пишет ДРУГОЙ `Book` на тот же
-    // файл, пока окно держит свой снимок.
-    let peer = a_request_peer();
-    let mut conversation = crate::enrolled::Book::open(&state).unwrap();
-    conversation.enroll(&card, peer, "Заказчик", true, crate::wire::Side::WithAgents, None).unwrap();
-    assert_eq!(ui.book.as_ref().unwrap().of(&card).len(), 0, "снимок окна о чужой записи сам не узнаёт — это и была находка");
+        // Так это и происходит на деле: зачисление пишет ДРУГОЙ `Book` на тот же
+        // файл, пока окно держит свой снимок.
+        let peer = a_request_peer();
+        let mut conversation = crate::enrolled::Book::open(&state).unwrap();
+        conversation.enroll(&card, peer, "Заказчик", true, crate::wire::Side::WithAgents, None).unwrap();
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card).len(),
+            0,
+            "снимок окна о чужой записи сам не узнаёт — это и была находка"
+        );
 
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
-    answer_request(&mut ui, Some("Ромашка"), &crate::enroll::Who::Peer(peer), Decision::Allow);
-    assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение обязано уехать — иначе перечтения и не будет");
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
+        answer_request(cx, Some("Ромашка"), &crate::enroll::Who::Peer(peer), Decision::Allow);
+        assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "решение обязано уехать — иначе перечтения и не будет");
 
-    let parties = ui.book.as_ref().unwrap().of(&card);
-    assert_eq!(parties.len(), 1, "карточка сразу после «Разрешить» обязана показать зачисленную сторону");
-    assert_eq!(parties[0].key, peer);
+        let parties = crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card);
+        assert_eq!(parties.len(), 1, "карточка сразу после «Разрешить» обязана показать зачисленную сторону");
+        assert_eq!(parties[0].key, peer);
+    });
 }
 
 /// Та же беда у второй двери: новая заявка значит, что по каналу что-то
@@ -3082,18 +3286,23 @@ fn the_book_is_reread_after_the_person_allows() {
 /// отзыв из второго процесса).
 #[test]
 fn the_book_is_reread_when_a_request_arrives() {
-    let mut ui = Ui::for_test();
-    let state = ui.kit.state().to_path_buf();
-    ui.book = Some(crate::enrolled::Book::open(&state).unwrap());
-    let peer = a_request_peer();
-    crate::enrolled::Book::open(&state)
-        .unwrap()
-        .enroll(&"Клевер".into(), peer, "Сосед", false, crate::wire::Side::WithAgents, None)
-        .unwrap();
-    assert_eq!(ui.book.as_ref().unwrap().of(&"Клевер".into()).len(), 0, "иначе тест проверяет не то");
+    in_app(|cx| {
+        let state = ui_of(cx).kit.state().to_path_buf();
+        crate::gui::enroll_of(cx, |e| e.book = Some(crate::enrolled::Book::open(&state).unwrap()));
+        let peer = a_request_peer();
+        crate::enrolled::Book::open(&state)
+            .unwrap()
+            .enroll(&"Клевер".into(), peer, "Сосед", false, crate::wire::Side::WithAgents, None)
+            .unwrap();
+        assert_eq!(crate::gui::enrollment(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(), 0, "иначе тест проверяет не то");
 
-    take_request(&mut ui, gone_pending(a_request()));
-    assert_eq!(ui.book.as_ref().unwrap().of(&"Клевер".into()).len(), 1, "книга обязана быть перечитана на событии о заявке");
+        take_request(cx, gone_pending(a_request()));
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(),
+            1,
+            "книга обязана быть перечитана на событии о заявке"
+        );
+    });
 }
 
 /// Разрешение гасит код (`accept_side` зовёт `Book::spend`, шаг пятый
@@ -3102,16 +3311,17 @@ fn the_book_is_reread_when_a_request_arrives() {
 /// код — тот случай, которого срок тикета не ловит: по сроку он ещё жив.
 #[test]
 fn allowing_drops_the_code_it_spent() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let card = a_card_key();
-    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-    ui.codes.lock().push((card.clone(), ticket));
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    ui.waiting.take(crate::gui::Pending::new(a_request(), tx));
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let card = a_card_key();
+        let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(a_request(), tx));
 
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
-    assert!(ui.codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
+        assert!(crate::gui::enrollment(cx).codes.lock().is_empty(), "погашенный зачислением код в карточке не остаётся");
+    });
 }
 
 /// Находка 3 задачи 2 плана починки по двум ревью: гасит код РАЗРЕШЕНИЕ,
@@ -3125,19 +3335,24 @@ fn allowing_drops_the_code_it_spent() {
 /// кроме «Выдать новый» — то есть погасив годный код.
 #[test]
 fn an_allowance_that_never_arrived_keeps_the_code_it_did_not_spend() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let card = a_card_key();
-    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-    ui.codes.lock().push((card.clone(), ticket));
-    // Разговор кончился: отвечать некуда — ровно то, о чём окно и говорит
-    // словами «там уже не ждут ответа».
-    ui.waiting.take(gone_pending(a_request()));
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let card = a_card_key();
+        let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
+        // Разговор кончился: отвечать некуда — ровно то, о чём окно и говорит
+        // словами «там уже не ждут ответа».
+        crate::gui::enrollment(cx).waiting.take(gone_pending(a_request()));
 
-    answer_request(&mut ui, Some("Ромашка"), &a_request().who, Decision::Allow);
+        answer_request(cx, Some("Ромашка"), &a_request().who, Decision::Allow);
 
-    assert!(ui.log.last().unwrap().line.text.contains("не удалось"), "фикстура: ответ и правда не доехал — {:?}", ui.log.last());
-    assert_eq!(ui.codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
+        assert!(
+            journal_lines(cx).last().unwrap().line.text.contains("не удалось"),
+            "фикстура: ответ и правда не доехал — {:?}",
+            journal_lines(cx).last()
+        );
+        assert_eq!(crate::gui::enrollment(cx).codes.lock().len(), 1, "никто не гасил этот код — он обязан остаться у человека на руках");
+    });
 }
 
 /// Заявка МЕСТНОГО агентского клиента к той же карточке: узла у него нет вовсе,
@@ -3167,31 +3382,40 @@ fn a_local_client_request() -> crate::enroll::Request {
 /// тут партнёрская заявка по коду» теперь один (`Request::code_card`).
 #[test]
 fn answering_a_local_client_leaves_the_partner_code_and_the_card_outcome_alone() {
-    use crate::enroll::Decision;
-    let mut ui = Ui::for_test();
-    let card = a_card_key();
-    let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
-    ui.codes.lock().push((card.clone(), ticket));
-    let local = a_local_client_request();
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    ui.waiting.take(crate::gui::Pending::new(local.clone(), tx));
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        let card = a_card_key();
+        let ticket = crate::ticket::Ticket::issue(a_request_peer(), None, Vec::new()).unwrap();
+        crate::gui::enrollment(cx).codes.lock().push((card.clone(), ticket));
+        let local = a_local_client_request();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
 
-    answer_request(&mut ui, Some("Ромашка"), &local.who, Decision::Allow);
-    assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "фикстура: ответ и правда дошёл — иначе тест стережёт не то");
-    assert_eq!(ui.codes.lock().len(), 1, "код выдан партнёру и не востребован: местному клиенту гасить его нечем");
+        answer_request(cx, Some("Ромашка"), &local.who, Decision::Allow);
+        assert_eq!(rx.try_recv().unwrap(), Decision::Allow, "фикстура: ответ и правда дошёл — иначе тест стережёт не то");
+        assert_eq!(
+            crate::gui::enrollment(cx).codes.lock().len(),
+            1,
+            "код выдан партнёру и не востребован: местному клиенту гасить его нечем"
+        );
 
-    // Отказ местному — тоже не исход карточки: слово «отклонено» на её строке
-    // говорит о партнёрском подключении.
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    ui.waiting.take(crate::gui::Pending::new(local.clone(), tx));
-    answer_request(&mut ui, Some("Ромашка"), &local.who, Decision::Deny);
-    assert!(ui.declined.is_empty(), "отклонённый местный клиент не ставит карточке исхода: {:?}", ui.declined);
+        // Отказ местному — тоже не исход карточки: слово «отклонено» на её строке
+        // говорит о партнёрском подключении.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        crate::gui::enrollment(cx).waiting.take(crate::gui::Pending::new(local.clone(), tx));
+        answer_request(cx, Some("Ромашка"), &local.who, Decision::Deny);
+        assert!(
+            crate::gui::enrollment(cx).declined.is_empty(),
+            "отклонённый местный клиент не ставит карточке исхода: {:?}",
+            crate::gui::enrollment(cx).declined
+        );
 
-    // И приход его заявки прошлого отказа ПАРТНЁРУ не отменяет — тот же вопрос
-    // и тот же ответчик.
-    ui.declined.push(card.clone());
-    take_request(&mut ui, gone_pending(a_local_client_request()));
-    assert_eq!(ui.declined, vec![card], "отказ партнёру на строке остаётся: местный клиент не про него");
+        // И приход его заявки прошлого отказа ПАРТНЁРУ не отменяет — тот же вопрос
+        // и тот же ответчик.
+        crate::gui::enroll_of(cx, |e| e.declined.push(card.clone()));
+        take_request(cx, gone_pending(a_local_client_request()));
+        assert_eq!(crate::gui::enrollment(cx).declined, vec![card], "отказ партнёру на строке остаётся: местный клиент не про него");
+    });
 }
 
 /// Разрешения, у которых не осталось карточки, обязаны быть НАЗВАНЫ.
@@ -3209,23 +3433,24 @@ fn answering_a_local_client_leaves_the_partner_code_and_the_card_outcome_alone()
 /// журнал десятки раз за вечер.
 #[test]
 fn enrolments_without_a_card_are_said_out_loud_once() {
-    let mut ui = Ui::for_test();
-    let state = ui.kit.state().to_path_buf();
-    // Ключ, которого среди карточек нет вовсе: так выглядит книга после того,
-    // как у карточки отняли её строку `id`.
-    crate::enrolled::Book::open(&state)
-        .unwrap()
-        .enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false, crate::wire::Side::WithAgents, None)
-        .unwrap();
+    in_app(|cx| {
+        let state = ui_of(cx).kit.state().to_path_buf();
+        // Ключ, которого среди карточек нет вовсе: так выглядит книга после того,
+        // как у карточки отняли её строку `id`.
+        crate::enrolled::Book::open(&state)
+            .unwrap()
+            .enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false, crate::wire::Side::WithAgents, None)
+            .unwrap();
 
-    crate::gui::save::reread_book(&mut ui);
-    let said = ui.log.iter().filter(|l| l.text.contains("не нашлось соединения")).count();
-    assert_eq!(said, 1, "о сиротах сказано словами: {:?}", ui.log.iter().map(|l| &l.text).collect::<Vec<_>>());
+        crate::gui::save::reread_book(cx);
+        let said = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось соединения")).count();
+        assert_eq!(said, 1, "о сиротах сказано словами: {:?}", journal_lines(cx).iter().map(|l| &l.text).collect::<Vec<_>>());
 
-    crate::gui::save::reread_book(&mut ui);
-    crate::gui::save::reread_book(&mut ui);
-    let again = ui.log.iter().filter(|l| l.text.contains("не нашлось соединения")).count();
-    assert_eq!(again, 1, "сказано ОДИН раз, а не на каждом перечтении");
+        crate::gui::save::reread_book(cx);
+        crate::gui::save::reread_book(cx);
+        let again = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось соединения")).count();
+        assert_eq!(again, 1, "сказано ОДИН раз, а не на каждом перечтении");
+    });
 }
 
 /// **Поля НЕтекущей карточки доезжают до файла, и доезжают в ЕЁ блок** — повод владельца 10.11: «Поля правятся у текущего чего-то? Мы
@@ -3237,30 +3462,31 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
 /// своём, чужой не тронут, а текущее соединение от правки полей не переезжает (его меняет только «Сделать текущим»).
 #[test]
 fn fields_of_a_card_that_is_not_the_current_one_reach_its_own_block() {
-    let mut ui = Ui::for_test();
-    let store = crate::secrets::Store::file(ui.kit.state());
-    ui.cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
-    let path = ui.kit.state_path(cfg::FILE);
-    std::fs::write(&path, ui.cfg.render(&store).unwrap()).unwrap();
-    assert_eq!(ui.cfg.current().name, "Buh", "фикстура: правим НЕ текущую карточку");
+    in_app(|cx| {
+        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
+        ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
+        let path = ui_of(cx).kit.state_path(cfg::FILE);
+        std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
+        assert_eq!(ui_of(cx).cfg.current().name, "Buh", "фикстура: правим НЕ текущую карточку");
 
-    let mut host = ui.cfg.connections[1].clone();
-    host.db_user = "Кассир".into();
-    save_host(&mut ui, host).unwrap();
+        let mut host = ui_of(cx).cfg.connections[1].clone();
+        host.db_user = "Кассир".into();
+        save_host(cx, host).unwrap();
 
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_user").as_deref(),
-        Some("Кассир"),
-        "правка легла в блок правленой карточки:\n{after}"
-    );
-    assert_eq!(
-        common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
-        Some("Администратор"),
-        "и не уехала в блок текущей:\n{after}"
-    );
-    assert_eq!(ui.cfg.by_name("Ромашка").unwrap().db_user, "Кассир", "в памяти окна — то же, что на диске");
-    assert_eq!(ui.cfg.current().name, "Buh", "правка полей текущее соединение не переключает");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_user").as_deref(),
+            Some("Кассир"),
+            "правка легла в блок правленой карточки:\n{after}"
+        );
+        assert_eq!(
+            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
+            Some("Администратор"),
+            "и не уехала в блок текущей:\n{after}"
+        );
+        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().db_user, "Кассир", "в памяти окна — то же, что на диске");
+        assert_eq!(ui_of(cx).cfg.current().name, "Buh", "правка полей текущее соединение не переключает");
+    });
 }
 
 /// **Отзыв, сделанный ЧУЖИМ процессом, пропадает из окна за один такт — и не позже** (круг правок 2 задачи 9).
@@ -3275,33 +3501,41 @@ fn fields_of_a_card_that_is_not_the_current_one_reach_its_own_block() {
 /// `main::tests::the_window_branch_hands_the_whole_start_to_one_path`: `tick` принимает живой `App` GPUI, которого в прогоне нет.
 #[test]
 fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
-    let mut ui = Ui::for_test();
-    ui.cfg = cfg::cfg_with(&["Ромашка"]);
-    let card = ui.cfg.current().id();
-    let key = iroh::SecretKey::from_bytes(&[11u8; 32]).public();
-    let mut book = crate::enrolled::Book::open(ui.kit.state()).expect("книга допуска завелась");
-    book.enroll(&card, key, "Заказчик", true, crate::wire::Side::WithAgents, None).expect("зачисление записалось");
-    ui.book = Some(book);
+    in_app(|cx| {
+        ui_of(cx).cfg = cfg::cfg_with(&["Ромашка"]);
+        let card = ui_of(cx).cfg.current().id();
+        let key = iroh::SecretKey::from_bytes(&[11u8; 32]).public();
+        let mut book = crate::enrolled::Book::open(ui_of(cx).kit.state()).expect("книга допуска завелась");
+        book.enroll(&card, key, "Заказчик", true, crate::wire::Side::WithAgents, None).expect("зачисление записалось");
+        crate::gui::enroll_of(cx, |e| e.book = Some(book));
 
-    // Чужой процесс — своя `Book` на тот же файл, ровно как набранный `1c-connect revoke`.
-    crate::enrolled::Book::open(ui.kit.state()).expect("книга допуска").revoke(&card, key).expect("отзыв записался");
-    assert_eq!(ui.book.as_ref().expect("книга у окна").of(&card).len(), 1, "снимок окна устарел — иначе мере нечего ловить");
+        // Чужой процесс — своя `Book` на тот же файл, ровно как набранный `1c-connect revoke`.
+        crate::enrolled::Book::open(ui_of(cx).kit.state()).expect("книга допуска").revoke(&card, key).expect("отзыв записался");
+        assert_eq!(
+            crate::gui::enrollment(cx).book.as_ref().expect("книга у окна").of(&card).len(),
+            1,
+            "снимок окна устарел — иначе мере нечего ловить"
+        );
 
-    super::refresh_book_on_tick(&mut ui, std::time::SystemTime::now());
-    assert!(ui.book.as_ref().expect("книга у окна").of(&card).is_empty(), "за один такт окно обязано узнать об отзыве");
-    assert!(ui.log.is_empty(), "удавшийся такт молчит: журнал носит строки человеку, а не отчёт о своём здоровье");
+        super::refresh_book_on_tick(cx, std::time::SystemTime::now());
+        assert!(
+            crate::gui::enrollment(cx).book.as_ref().expect("книга у окна").of(&card).is_empty(),
+            "за один такт окно обязано узнать об отзыве"
+        );
+        assert!(journal_lines(cx).is_empty(), "удавшийся такт молчит: журнал носит строки человеку, а не отчёт о своём здоровье");
 
-    const SRC: &str = include_str!("../mod.rs");
-    let from = SRC.find("fn tick(cx: &mut App)").expect("тик на месте");
-    let rest = &SRC[from..];
-    // Ровно тело тика, а не «сколько-то знаков от его начала»: отмеренный кусок однажды перестал бы доставать до нужной строки от
-    // одной дописанной сверху, и сторож позеленел бы молча. Конец тела — начало следующей функции в файле.
-    let body = &rest[..rest.find("\nfn ").unwrap_or(rest.len())];
-    // Строки комментариев выброшены, и это не придирка: закомментированный вызов сторож прошёл бы, а имя функции стоит ещё и в
-    // прозе над ним (проба краснотой: закомментируй вызов — без этой чистки тест остаётся зелёным).
-    let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    assert!(code.contains("refresh_book_on_tick(ui, wall)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
-    // И стенные часы у тика ОДНИ на всё, что ниже решает о сроке: два зова `SystemTime::now()` в одном тике — две меры на вопрос
-    // «который час» (находка 4 повторного ревью задачи 1).
-    assert_eq!(code.matches("SystemTime::now()").count(), 1, "стенные часы тик спрашивает один раз:\n{code}");
+        const SRC: &str = include_str!("../mod.rs");
+        let from = SRC.find("fn tick(cx: &mut App)").expect("тик на месте");
+        let rest = &SRC[from..];
+        // Ровно тело тика, а не «сколько-то знаков от его начала»: отмеренный кусок однажды перестал бы доставать до нужной строки от
+        // одной дописанной сверху, и сторож позеленел бы молча. Конец тела — начало следующей функции в файле.
+        let body = &rest[..rest.find("\nfn ").unwrap_or(rest.len())];
+        // Строки комментариев выброшены, и это не придирка: закомментированный вызов сторож прошёл бы, а имя функции стоит ещё и в
+        // прозе над ним (проба краснотой: закомментируй вызов — без этой чистки тест остаётся зелёным).
+        let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        assert!(code.contains("refresh_book_on_tick(cx, wall)"), "тик обязан звать перечитывание: без этого устарелость снова без срока");
+        // И стенные часы у тика ОДНИ на всё, что ниже решает о сроке: два зова `SystemTime::now()` в одном тике — две меры на вопрос
+        // «который час» (находка 4 повторного ревью задачи 1).
+        assert_eq!(code.matches("SystemTime::now()").count(), 1, "стенные часы тик спрашивает один раз:\n{code}");
+    });
 }

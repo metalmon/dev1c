@@ -202,7 +202,38 @@ raw-window-handle = { version = "0.6", optional = true }
 # окна» (ложь — единственный зовущий за фичей `gui`), 22.11 — «здесь вообще
 # нет фич за `gui`» (ложь — см. raw-window-handle, строка 130, тот же раздел).
 # Флаг WSF_VISIBLE лежит в уже взятой Win32_UI_WindowsAndMessaging.
-windows-sys ={ version = "0.60", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Pipes", "Win32_System_RemoteDesktop"] }
+# Win32_Graphics_Dwm — ради DwmSetWindowAttribute/DWMWA_WINDOW_CORNER_PREFERENCE
+# (gui::corners::round_corners): угол флайаута режет сама система, без
+# прозрачности окна и без тени, которую та прозрачность приносила (задача 1
+# спеки «Окно уезжает в сущности», 22.12.2026).
+windows-sys ={ version = "0.60", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_Graphics_Dwm"] }
+
+# Тестовая оснастка GPUI: `TestApp`/`#[gpui::test]` и платформа без экрана за
+# ними закрыты фичей `test-support` (`gpui-pre/src/app.rs`, модули
+# `test_app`/`headless_app_context` под `#[cfg(any(test, feature =
+# "test-support"))]`). Нужна она пробам, которым правда нужен живой `App`:
+# сущности состояния (`gui::state`) без него не родить, а глобал с сущностью —
+# это как раз то, ради чего окно перестаёт перерисовывать себя целиком.
+#
+# **Только в dev-зависимостях, не в обычных.** Тестовая платформа, фальшивый
+# http-клиент и proptest в выпускном двоичном файле заказчику не нужны ни
+# одним байтом; `cargo build --release` dev-зависимости не собирает вовсе, и
+# фича туда не просачивается. Повторять тут `optional`, как у обычной
+# зависимости выше, cargo не разрешает (dev-зависимость не бывает
+# необязательной) — цена ровно одна: `cargo test --no-default-features`
+# соберёт лишнее, хотя тестам без окна оно не нужно. Сборка (не прогон) без
+# окна этим не задета.
+#
+# **Фича просится у `gpui-pre`, а не у `gpui-kit`, и это не вкус.** Через
+# `gpui-kit/test-support` не вышло: он тянет `gpui-fast-platform?/test-support`,
+# и разрешение упирается в `cocoa =0.26.0` у `gpui-fast-macos` — чужая ветка,
+# до которой нам дела нет, и обойти её нельзя (`cargo check` отказывался
+# разрешить дерево вовсе). Пакет же здесь тот самый: `gpui-kit` реэкспортирует
+# `pub use ::gpui::*`, где `gpui` — это `gpui-pre`, и фича, включённая прямо
+# ему, сводится фичами к тому же экземпляру. Второго `gpui` в дереве не
+# появляется — версия прибита точкой в точку с той, что берёт `gpui-kit`.
+[dev-dependencies]
+gpui-pre = { version = "=0.3.9", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies.reqwest]
 version = "0.12"

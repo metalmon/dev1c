@@ -103,7 +103,7 @@ pub fn revoked_words(card: &str, key: EndpointId) -> String {
 ///
 /// **Карточка названа КЛЮЧОМ, а не именем** (решение владельца 10.11, `cfg::CardId`). Имя человек правит когда хочет, и книга, ключёванная
 /// именем, осиротляла все зачисления карточки при первом же переименовании. Ключ человек не правит — везти за ним нечего.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Enrolled {
     card: CardId,
     key: EndpointId,
@@ -152,14 +152,14 @@ fn pair_a() -> crate::wire::Side {
 /// `until` — unix-секунды, та же точность, с которой тикет и был выдан
 /// (`Ticket::issue`), так что сравнение со сроком не теряет и не находит
 /// лишней секунды.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct IssuedTicket {
     card: CardId,
     fingerprint: String,
     until: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct BookFile {
     #[serde(default)]
     enrolled: Vec<Enrolled>,
@@ -175,6 +175,14 @@ struct BookFile {
 /// рабочего места — `single_instance` — на пользователя, не на этот файл),
 /// поэтому каждая мутация (`mutate`) перечитывает файл заново под замком
 /// файла, а не доверяет этому снимку (круг починки 1, Important 4).
+///
+/// `PartialEq` — ради окна и только ради него (задача 5 переезда состояния в
+/// сущности): снимок книги лежит в сущности зачисления, перечитывается тактом
+/// раз в секунду, и кадр по нему положено звать только тогда, когда файл и
+/// правда переменился. Без сравнения такт звал бы кадр каждую секунду на
+/// неизменившуюся книгу. Решений по нему не принимают — сравнение отвечает на
+/// один вопрос: «показывать ли заново».
+#[derive(PartialEq)]
 pub struct Book {
     path: PathBuf,
     data: BookFile,

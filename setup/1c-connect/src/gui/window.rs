@@ -2,6 +2,10 @@
 //! области (без наезда на панель задач). Окном владеет человек: решение
 //! владельца 1.11 — окно больше не прячется само по потере фокуса, закрывает
 //! его только явное действие (крестик, Esc, трей).
+//!
+//! Здесь же — полоса заголовка (`title_bar`) и память её хода (`Where`):
+//! задача 2 плана «Окно в okta-ui» отдаёт их готовыми, а монтирует в живое
+//! окно оболочка (задача «Shell без рейки» — `panel.rs`).
 
 #[cfg(windows)]
 use super::corners::round_corners;
@@ -9,8 +13,11 @@ use super::panel::Panel;
 use super::{run_readiness, Kind, Tab, Ui};
 use crate::cfg::Cfg;
 use crate::ops_host;
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use okta_ui::theme::{height, space};
+use okta_ui::IconButton;
 use std::sync::Arc;
 
 /// Наименьший логический размер флайаута: ширина у окна постоянная, высота —
@@ -332,7 +339,10 @@ pub fn show_window(cx: &mut App) {
         // своей рамки у нас и так нет (`window_decorations: Client` ниже).
         kind: if cfg!(windows) { WindowKind::PopUp } else { WindowKind::Dialog },
         is_resizable: false,
-        is_minimizable: false,
+        // Полоса заголовка отдаёт кнопку «свернуть» (задача 2 плана «Окно в
+        // okta-ui», `title_bar`) — платформе нужно это разрешить, иначе
+        // нажатие ничего не сделает.
+        is_minimizable: true,
         focus: true,
         show: true,
         // Своей рамки у нас нет нигде: настройка — для X11/Wayland (так
@@ -452,9 +462,195 @@ pub fn hide_window(window: &mut Window, cx: &mut App) {
     window.remove_window();
 }
 
+/// Куда ведёт шаг хода. Сегодня это вкладка — другого места, куда шаг может
+/// привести, в окне ещё нет; открытие карточки соединения заведёт второй род
+/// шага вместе с самой карточкой. Замысел нарочно оставляет это исполнителю
+/// («что считать шагом… остаётся исполнителю», `2026-12-23-window-in-okta-ui-design.md`,
+/// раздел «Полоса заголовка»), и заводить его раньше, чем появится вторая
+/// карточка, — заводить ручку, которую никто не зовёт.
+pub type Step = Tab;
+
+/// Память хода у стрелок полосы заголовка: где мы сейчас, что было до и что
+/// отменено. Тем же устройством, что `Current` в витрине ящика
+/// (`okta-ui/examples/gallery.rs`) — замысел прямо на него ссылается.
+///
+/// Шаг делает тот, кто переключает (вкладка, позже — строка списка), а
+/// помнит его `Where`: переключатель зовёт [`Where::go`], стрелки —
+/// [`Where::back`]/[`Where::forward`], а доступность стрелки берётся у
+/// [`Where::can_back`]/[`Where::can_forward`] — тем самым `IconButton::enabled`,
+/// без второй меры того же факта на стороне, где стрелку рисуют.
+#[derive(Debug)]
+pub struct Where {
+    now: Tab,
+    past: Vec<Step>,
+    future: Vec<Step>,
+}
+
+impl Where {
+    pub fn new(now: Tab) -> Self {
+        Self { now, past: Vec::new(), future: Vec::new() }
+    }
+
+    /// Где мы сейчас.
+    pub fn now(&self) -> Tab {
+        self.now
+    }
+
+    /// Стрелка назад доступна, пока есть куда возвращаться.
+    pub fn can_back(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    /// Стрелка вперёд доступна, пока есть отменённый шаг.
+    pub fn can_forward(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    /// Перейти. Шаг на месте себя — не шаг (та же защита, что у `Current` в
+    /// витрине ящика), а переход вперёд обрывает ветку, из которой уже не
+    /// вернуться: `future` несёт только ОДНУ отменённую историю, а не все
+    /// разом.
+    pub fn go(&mut self, step: Step) {
+        if step == self.now {
+            return;
+        }
+        self.past.push(self.now);
+        self.future.clear();
+        self.now = step;
+    }
+
+    /// Вернуться на один шаг назад. Пусто в `past` — идти некуда, и ничего не
+    /// происходит: звать стрелку, когда `can_back` лжёт, не должно ломать
+    /// память хода, даже если рисовать такую стрелку (`IconButton::enabled`)
+    /// и не следовало.
+    pub fn back(&mut self) {
+        if let Some(prev) = self.past.pop() {
+            self.future.push(self.now);
+            self.now = prev;
+        }
+    }
+
+    /// Вернуться на один отменённый шаг вперёд — зеркало [`Where::back`].
+    pub fn forward(&mut self) {
+        if let Some(next) = self.future.pop() {
+            self.past.push(self.now);
+            self.now = next;
+        }
+    }
+}
+
+/// Слово вкладки, которым человек её читает (решение владельца 1.11,
+/// контракт подключения). Та же тройка слов, что уже стоит в `panel.rs` у
+/// старой полосы — вторым, временным носителем на время переезда: задача
+/// «оболочка» (`Shell` без рейки) снимает прежнюю полосу, и носитель слов
+/// остаётся один.
+fn tab_label(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Link => "Связь",
+        Tab::Tools => "Инструменты",
+        Tab::Log => "Журнал",
+    }
+}
+
+/// Полоса заголовка: высота `okta_ui::theme::height::TITLE_BAR` (44). Слева
+/// стрелки хода и вкладки, справа — свернуть и закрыть. Разворота на весь
+/// экран нет: кнопка для него здесь попросту не рисуется (решение владельца
+/// 24.12.2026, замысел «Окно 1c-connect на языке okta-ui», раздел «Полоса
+/// заголовка»).
+///
+/// Чистый орган: откуда взять текущую вкладку и память хода, решает тот, кто
+/// монтирует полосу в живое окно (оболочка окна, задача «Shell без рейки») —
+/// здесь только раскладка, защита от перетаскивания и то, что относится к
+/// самому окну (свернуть, закрыть), а не к состоянию связи.
+///
+/// **Защита от перетаскивания.** Пустое место полосы — область
+/// перетаскивания (`window_control_area(Drag)`: тот же приём уже стоит в
+/// шапке флайаута, `panel::header`, — готовый приём GPUI (на Windows это
+/// `WM_NCHITTEST` → `HTCAPTION`), а не самодельное отслеживание мыши).
+/// `IconButton` гасит нажатие на себе сам (ящик okta-ui, заводской приём);
+/// вкладки — чужой орган (`TabBar` набора `gpui-component`) и так не умеют,
+/// и без обёртки `stop_propagation` дрогнувшая рука потащила бы окно вместо
+/// переключения.
+pub fn title_bar(
+    now: Tab,
+    can_back: bool,
+    can_forward: bool,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_forward: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_tab: impl Fn(Tab, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let selected = Tab::ALL.iter().position(|t| *t == now).unwrap_or(0);
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(height::TITLE_BAR)
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .pl(space::EDGE)
+                .child(
+                    IconButton::bare("nav-back", "icons/arrow-left.svg")
+                        .tooltip("Назад")
+                        .enabled(can_back)
+                        .on_click(on_back),
+                )
+                .child(
+                    IconButton::bare("nav-forward", "icons/arrow-right.svg")
+                        .tooltip("Вперёд")
+                        .enabled(can_forward)
+                        .on_click(on_forward),
+                )
+                .child(
+                    // Вкладки — чужой орган, гасить нажатие за них некому:
+                    // без обёртки полоса заголовка увела бы окно вместо
+                    // переключения вкладки (у `IconButton` это сделано
+                    // внутри самого органа).
+                    div()
+                        .pl(px(8.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            TabBar::new("title-bar-tabs")
+                                .segmented()
+                                .selected_index(selected)
+                                .on_click(move |i: &usize, window, cx| {
+                                    if let Some(&tab) = Tab::ALL.get(*i) {
+                                        on_tab(tab, window, cx);
+                                    }
+                                })
+                                .children(Tab::ALL.map(tab_label)),
+                        ),
+                ),
+        )
+        .child(div().flex_1().window_control_area(WindowControlArea::Drag))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .pr(space::EDGE_WINDOW_CONTROLS)
+                .child(
+                    IconButton::bare("minimize", "icons/window-minimize.svg")
+                        .tooltip("Свернуть")
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    IconButton::bare("close", "icons/window-close.svg")
+                        .tooltip("Скрыть (Esc). Программа остаётся в трее")
+                        .on_click(|_, window, cx| hide_window(window, cx)),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{flyout_origin, forget_window, height_on, GAP, MIN_SIZE, SCREEN_CAP};
+    use super::{flyout_origin, forget_window, height_on, Tab, Where, GAP, MIN_SIZE, SCREEN_CAP};
     use crate::gui::Ui;
     use gpui_kit::{point, px, size, Bounds};
 
@@ -463,6 +659,98 @@ mod tests {
     #[test]
     fn the_window_is_wide_enough_to_keep_the_list_readable() {
         assert_eq!(MIN_SIZE.width, px(680.0), "на 560 имена связей режутся, на 380 панель закрывает 96 % окна");
+    }
+
+    /// Возврат отменяет РОВНО один шаг и не уводит дальше, чем человек
+    /// уходил сам.
+    #[test]
+    fn going_back_undoes_exactly_one_step_and_no_further() {
+        let mut w = Where::new(Tab::Link);
+        w.go(Tab::Tools);
+        w.go(Tab::Log);
+        assert_eq!(w.now(), Tab::Log);
+
+        w.back();
+        assert_eq!(w.now(), Tab::Tools, "назад отменяет один шаг, а не все разом");
+        w.back();
+        assert_eq!(w.now(), Tab::Link, "второй возврат — ещё один шаг, не больше");
+
+        // Дальше назад человек не уходил: третий возврат не уводит на
+        // вкладку, которой он никогда не касался.
+        w.back();
+        assert_eq!(w.now(), Tab::Link, "возврат не уводит дальше, чем человек уходил сам");
+    }
+
+    /// Новый шаг после возврата стирает `future`: вернуться в отменённую
+    /// ветку после него уже нельзя.
+    #[test]
+    fn a_new_step_after_going_back_erases_the_future() {
+        let mut w = Where::new(Tab::Link);
+        w.go(Tab::Tools);
+        w.back();
+        assert!(w.can_forward(), "есть куда вернуться — «Инструменты» впереди");
+
+        w.go(Tab::Log);
+        assert!(!w.can_forward(), "новый шаг стёр ветку, из которой вернулись");
+        assert_eq!(w.now(), Tab::Log);
+    }
+
+    /// Открылись только что — ходить некуда ни назад, ни вперёд: обе стрелки
+    /// стоят недоступными (`IconButton::enabled(false)`), но на месте.
+    #[test]
+    fn a_fresh_where_has_nowhere_to_go() {
+        let w = Where::new(Tab::Link);
+        assert!(!w.can_back(), "шагов не было — назад некуда");
+        assert!(!w.can_forward(), "и отменённых шагов тоже нет");
+    }
+
+    /// Шаг на ту же вкладку, где уже стоим, — не шаг: иначе щелчок по уже
+    /// открытой вкладке заводил бы в `past` копию самой себя, и один возврат
+    /// возвращал бы человека туда же, где он и был.
+    #[test]
+    fn going_to_the_same_tab_is_not_a_step() {
+        let mut w = Where::new(Tab::Link);
+        w.go(Tab::Link);
+        assert!(!w.can_back(), "переход в то же место не кладёт шаг в past");
+    }
+
+    /// Сторож на перетаскивание (шаг 5 задания): вкладки — чужой орган и сам
+    /// себя от нажатия в пустом месте полосы не бережёт (в отличие от
+    /// `IconButton` — тот гасит нажатие внутри себя, ящик okta-ui). Сторож
+    /// читает исходный текст `title_bar` и требует, чтобы обёртка с
+    /// `stop_propagation` стояла ДО самих вкладок.
+    #[test]
+    fn the_title_bar_lets_its_buttons_be_pressed() {
+        let body = fn_body("pub fn title_bar(");
+        let tabs_at = body.find("TabBar::new(").expect("полоса обязана рисовать вкладки своим органом");
+        let before = &body[..tabs_at];
+        assert!(
+            before.contains("stop_propagation"),
+            "вкладки стоят без защиты: дрогнувшая рука потащит окно вместо переключения вкладки, а не нажмёт её: {before}"
+        );
+    }
+
+    /// Тело функции по сигнатуре, без комментариев — тот же приём, что
+    /// `fn_body` в `gui/panel.rs` (образец этого дерева), применённый к
+    /// этому файлу: читает СВОЙ исходник через `include_str!`, снимает
+    /// `//`-комментарии (иначе фраза в докстроке выдала бы себя за код,
+    /// который сторож ищет) и режет тело той функции, чья сигнатура найдена,
+    /// до следующего объявления функции или до закрывающей скобки на начале
+    /// строки.
+    fn fn_body(signature: &str) -> String {
+        const SRC: &str = include_str!("window.rs");
+        let from = SRC.find(signature).unwrap_or_else(|| panic!("в window.rs нет «{signature}» — сторож остался без предмета"));
+        let rest = &SRC[from + signature.len()..];
+        let to = ["\n    fn ", "\nfn ", "\n}"].iter().filter_map(|edge| rest.find(edge)).min().unwrap_or(rest.len());
+        without_line_comments(&rest[..to])
+    }
+
+    /// Снимает `//`-комментарии построчно. Грубо для Rust в целом — строка с
+    /// `//` внутри строкового литерала обрезалась бы раньше, чем нужно, — но
+    /// в теле `title_bar` строковых литералов с `//` нет (подписи кнопок без
+    /// адресов), и для сторожа, а не для разбора, этого достаточно.
+    fn without_line_comments(text: &str) -> String {
+        text.lines().map(|line| line.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")
     }
 
     /// Высота окна — чистая функция от рабочей области, и только от неё:

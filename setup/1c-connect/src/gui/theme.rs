@@ -237,6 +237,28 @@ mod tests {
         assert_eq!(light["primary.foreground"], "#262120", "текст на жёлтом: 10,4 : 1");
     }
 
+    /// Находка 1 ревью задачи 1: обе пробы выше читают `PALETTE_1C` как
+    /// `serde_json::Value` и сверяют её с теми же именами ключей, по
+    /// которым сами индексируют, — опечатку переименованного ключа (ровно
+    /// как `primary`/`primary-foreground` в листе) они не поймают, если
+    /// проба и накладка сойдутся на одном неверном имени. Единственная
+    /// дверь, которая сверяет имена с НАСТОЯЩИМ образцом ящика, —
+    /// `okta_ui::theme::install_with`; эта проба зовёт её на живом `App`, по
+    /// образцу `an_overlay_reaches_what_the_organs_read` самого ящика
+    /// (`okta-ui` 0.3.0, `src/theme.rs`).
+    #[gpui::test]
+    fn the_overlay_reaches_what_the_organs_read(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            let outcome = okta_ui::theme::install_with(cx, Some(PALETTE_1C));
+            assert!(outcome.is_ok(), "накладка обязана лечь на палитру ящика без отказа: {outcome:?}");
+
+            use gpui_kit::component::ActiveTheme;
+            let yellow: gpui::Hsla = gpui::rgb(0xFACC1F).into();
+            assert_eq!(cx.theme().primary, yellow, "орган обязан увидеть жёлтый 1С, а не ящиковый primary");
+        });
+    }
+
     /// Заливка одна на обе половины, тонкий знак — нет: жёлтым кольцом на
     /// светлой бумаге 1,5 : 1 (ниже порога 3 для признака фокуса), поэтому
     /// светлая половина берёт глубокий янтарь `#A8730A` (4,0 : 1). Тёмная

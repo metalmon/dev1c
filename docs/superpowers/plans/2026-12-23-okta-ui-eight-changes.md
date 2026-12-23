@@ -43,7 +43,7 @@
 ```rust
 #[test]
 fn an_overlay_changes_only_what_it_names() {
-    let set = overlay_onto(THEME_JSON, r#"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primary.background":"#FACC1F"}}]}"#).unwrap();
+    let set = overlay_onto(THEME_JSON, r##"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primary.background":"#FACC1F"}}]}"##).unwrap();
     let light = &set.themes[LIGHT];
     assert_eq!(light.colors.primary.as_deref(), Some("#FACC1F"), "названное берётся из наложения");
     assert_eq!(light.colors.background.as_deref(), Some("#F5F2EE"), "неназванное остаётся ящиковым");
@@ -51,13 +51,13 @@ fn an_overlay_changes_only_what_it_names() {
 
 #[test]
 fn an_overlay_of_one_half_leaves_the_other_whole() {
-    let set = overlay_onto(THEME_JSON, r#"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primary.background":"#FACC1F"}}]}"#).unwrap();
+    let set = overlay_onto(THEME_JSON, r##"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primary.background":"#FACC1F"}}]}"##).unwrap();
     assert_eq!(set.themes[DARK].colors.background.as_deref(), Some("#1B1816"), "тёмную половину наложение не называло");
 }
 
 #[test]
 fn an_unknown_key_is_refused_with_words() {
-    let err = overlay_onto(THEME_JSON, r#"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primery.background":"#FACC1F"}}]}"#).unwrap_err();
+    let err = overlay_onto(THEME_JSON, r##"{"themes":[{"name":"Okta Light","mode":"light","colors":{"primery.background":"#FACC1F"}}]}"##).unwrap_err();
     assert!(err.contains("primery.background"), "отказ называет ключ: {err}");
 }
 ```

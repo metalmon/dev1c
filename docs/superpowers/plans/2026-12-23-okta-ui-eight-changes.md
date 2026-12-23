@@ -436,7 +436,7 @@ git commit -m "Важный вопрос: экран на всё окно, от�
 - Test: `src/dialog.rs`
 
 **Interfaces:**
-- Produces: `Dialog::new(title: impl Into<SharedString>)`, `.says(..)`, `.rows(Rows)`, `.action(Button)`, `.on_close(..)`; `fn has_foot(&self) -> bool`.
+- Produces: `Dialog::new(title: impl Into<SharedString>)`, `.says(..)`, `.rows(Rows)`, `.action(Button)`, `.on_close(..)`; `fn has_foot(&self) -> bool`; `fn cancel_label(&self) -> &str` — подпись отмены (её зовёт проба шага 1, а в перечне её не было: дефект листа, назван исполнителем 23.12).
 
 - [ ] **Step 1: Написать падающие пробы**
 

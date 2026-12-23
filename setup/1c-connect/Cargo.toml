@@ -27,7 +27,7 @@ default = ["gui"]
 # кому продавать пока нечего. Коммерческая сборка — `--features licence`;
 # тогда появляется и первый факт набора «срок действия» (`verify::order`).
 licence = []
-gui = ["common/gui", "dep:gpui-kit", "dep:tray-icon", "dep:image", "dep:embed-resource", "dep:raw-window-handle", "dep:gtk", "dep:x11rb"]
+gui = ["common/gui", "dep:gpui-kit", "dep:okta-ui", "dep:tray-icon", "dep:image", "dep:embed-resource", "dep:raw-window-handle", "dep:gtk", "dep:x11rb"]
 
 [dependencies]
 common = { path = "../common" }
@@ -73,6 +73,18 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 gpui-kit = { version = "=0.7.3", optional = true }
+# Органы и раскладка окна, которых нет в наборе: ящик выпущен 23.12.2026
+# тегом `v0.3.0` (github.com/metalmon/okta-ui). Тег, не ветка — вид не должен
+# сдвинуться у нас под ногами чужим коммитом. Палитра окна переезжает в его
+# накладку (`theme::PALETTE_1C`, `theme::apply`); свой `common/theme/1c.json`
+# в сборке окна больше не читается (его отдельно читает dev1c-setup, не
+# трогаем). Ящик сам прибивает `gpui-pre =0.3.9` и `gpui-component =0.7.3`
+# (его `Cargo.toml`) — теми же версиями, что уже закреплены у нас точкой в
+# точку (`gpui-kit =0.7.3` выше, `gpui-pre =0.3.9` в dev-зависимостях):
+# разойдись они, типы `Theme`/`ThemeConfig` у ящика и у набора оказались бы
+# разными экземплярами, и `okta_ui::theme::install_with` не принял бы то,
+# что строит `gpui_kit::component`.
+okta-ui = { git = "https://github.com/metalmon/okta-ui", tag = "v0.3.0", optional = true }
 tray-icon = { version = "=0.26.1", default-features = false, optional = true }
 futures = { version = "0.3" }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

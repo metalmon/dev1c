@@ -6245,6 +6245,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "okta-ui"
+version = "0.3.0"
+source = "git+https://github.com/metalmon/okta-ui?tag=v0.3.0#56ba15e3b4aaabba2b3283bf48f9e57e72cc8495"
+dependencies = [
+ "gpui-base",
+ "gpui-component",
+ "gpui-pre",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6278,6 +6289,7 @@ dependencies = [
  "iroh-blobs",
  "iroh-tickets",
  "libc",
+ "okta-ui",
  "raw-window-handle",
  "reqwest 0.12.28",
  "serde",

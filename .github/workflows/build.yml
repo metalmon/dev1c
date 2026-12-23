@@ -148,13 +148,13 @@ jobs:
         # только разбирается, а не собирается.
         run: |
           cargo fmt --all --check --manifest-path setup/Cargo.toml
-          cargo clippy --workspace --all-targets --manifest-path setup/Cargo.toml -- -D warnings
+          cargo clippy --locked --workspace --all-targets --manifest-path setup/Cargo.toml -- -D warnings
           # Вторая конфигурация коннектора — со сроком действия
           # (`--features licence`, по умолчанию выключен). Только `check`, а не
           # второй проход clippy: фича добавляет четыре строки, и ловить в них
           # замечания стиля не стоит удвоения времени шага, а вот развалившуюся
           # сборку поймать надо — её иначе не собирает ни один шаг.
-          cargo check -p onec-connect --all-targets --features licence --manifest-path setup/Cargo.toml
+          cargo check --locked -p onec-connect --all-targets --features licence --manifest-path setup/Cargo.toml
       - name: Test
         # С окном на обеих системах. До 2026-10-21 на Linux тесты шли
         # `--no-default-features` — наследство времён, когда окна на Linux не
@@ -162,18 +162,18 @@ jobs:
         # окна X11, и всё это на Linux не компилировалось в тестах ни разу:
         # проверяли Windows, а правили Linux. Библиотеки окна ставит шаг выше.
         #
-        run: cargo test --workspace --manifest-path setup/Cargo.toml
+        run: cargo test --locked --workspace --manifest-path setup/Cargo.toml
       - name: Test (DPAPI round trip)
         # Единственный `#[ignore]` в наборе (`secrets::tests::the_system_store_on_windows_round_trips_through_dpapi`) не зовётся в шаге выше — спека прямо запрещает звать DPAPI из обычных тестов (он привязан к пользователю, под которым идёт прогон). Этот шаг гоняет ровно его, и только на Windows (DPAPI — Windows-специфика, `#[cfg(windows)]`): проверка кругового шифрования (`seal`+`open`) под ОДНИМ пользователем в ОДНОМ процессе CI-агента, а не заявление о переносе шифртекста между учётками или машинами — того спека и не обещает (ревью задачи 7, Important 6).
         if: matrix.name == 'windows'
-        run: cargo test -p onec-connect --features gui --manifest-path setup/Cargo.toml -- --ignored
+        run: cargo test --locked -p onec-connect --features gui --manifest-path setup/Cargo.toml -- --ignored
       - name: Build
         run: |
           # Без окна на обеих системах: в поставку идёт консольная
           # программа. `--no-default-features` на Linux оставлен как есть —
           # он теперь ничего не меняет, но и не мешает.
-          cargo build --release --manifest-path setup/Cargo.toml -p dev1c-setup ${{ matrix.name == 'linux' && '--no-default-features' || '' }}
-          cargo build --release --manifest-path setup/Cargo.toml -p onec-connect
+          cargo build --locked --release --manifest-path setup/Cargo.toml -p dev1c-setup ${{ matrix.name == 'linux' && '--no-default-features' || '' }}
+          cargo build --locked --release --manifest-path setup/Cargo.toml -p onec-connect
       - uses: actions/upload-artifact@v4
         with:
           name: dev1c-setup-${{ matrix.name }}

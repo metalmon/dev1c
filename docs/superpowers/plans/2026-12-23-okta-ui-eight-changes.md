@@ -64,7 +64,7 @@ fn an_unknown_key_is_refused_with_words() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml overlay`
+Run: `cargo test -j 2 overlay`
 Expected: FAIL, `overlay_onto` не объявлена.
 
 - [ ] **Step 3: Реализовать `fn overlay_onto(base: &str, extra: &str) -> Result<ThemeSet, String>` в `src/theme.rs`**
@@ -77,7 +77,7 @@ Expected: FAIL, `overlay_onto` не объявлена.
 
 - [ ] **Step 5: Прогнать все пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS, 17 проб.
 
 - [ ] **Step 6: Коммит**
@@ -125,7 +125,7 @@ fn the_switch_and_the_chevron_do_not_share_the_right_edge() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml chip`
+Run: `cargo test -j 2 chip`
 Expected: FAIL, поля `switch` нет.
 
 - [ ] **Step 3: Завести в `theme::height` размеры полоза**
@@ -140,7 +140,7 @@ Expected: FAIL, поля `switch` нет.
 
 - [ ] **Step 5: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 6: Коммит**
@@ -186,7 +186,7 @@ fn over_mode_still_clamps_the_panel_to_the_viewport() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml shell`
+Run: `cargo test -j 2 shell`
 Expected: FAIL, `PanelMode` не объявлен.
 
 - [ ] **Step 3: Реализовать `PanelMode` и `layout_with` в `src/shell.rs`**
@@ -195,7 +195,7 @@ Expected: FAIL, `PanelMode` не объявлен.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -235,7 +235,7 @@ fn the_panel_starts_below_the_head() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml shell`
+Run: `cargo test -j 2 shell`
 Expected: FAIL, поля `head` нет.
 
 - [ ] **Step 3: Добавить `head` и `panel_top` в `Layout` и считать их в `layout_with`**
@@ -244,7 +244,7 @@ Expected: FAIL, поля `head` нет.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -281,7 +281,7 @@ fn prose_turns_the_mono_off() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml rows`
+Run: `cargo test -j 2 rows`
 Expected: FAIL, поля `prose` нет.
 
 - [ ] **Step 3: Реализовать `prose` в `src/rows.rs`**
@@ -290,7 +290,7 @@ Expected: FAIL, поля `prose` нет.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -345,7 +345,7 @@ fn the_keys_answer_only_while_renaming() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml panel`
+Run: `cargo test -j 2 panel`
 Expected: FAIL, методов нет.
 
 - [ ] **Step 3: Реализовать три состояния заголовка в `src/panel.rs`**
@@ -358,7 +358,7 @@ Expected: FAIL, методов нет.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -407,7 +407,7 @@ fn an_unnamed_side_gets_no_invented_line() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml ask`
+Run: `cargo test -j 2 ask`
 Expected: FAIL, модуля нет.
 
 - [ ] **Step 3: Реализовать `Side::lines`, `Ask::queue_line` и отрисовку в `src/ask.rs`**
@@ -416,7 +416,7 @@ Expected: FAIL, модуля нет.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -456,7 +456,7 @@ fn an_action_brings_the_quiet_way_out_with_it() {
 
 - [ ] **Step 2: Прогнать и убедиться, что падают**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml dialog`
+Run: `cargo test -j 2 dialog`
 Expected: FAIL, модуля нет.
 
 - [ ] **Step 3: Реализовать `Dialog` в `src/dialog.rs`**
@@ -465,7 +465,7 @@ Expected: FAIL, модуля нет.
 
 - [ ] **Step 4: Прогнать пробы**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml`
+Run: `cargo test -j 2`
 Expected: PASS.
 
 - [ ] **Step 5: Коммит**
@@ -493,7 +493,7 @@ git commit -m "Обычный диалог: поверх приглушённо�
 
 - [ ] **Step 2: Прогнать сторожей и весь набор**
 
-Run: `cargo test --manifest-path C:\dev\okta-ui\Cargo.toml --all-targets`
+Run: `cargo test -j 2 --all-targets`
 Expected: PASS. Сторож `nothing_of_ours` и сторож цвета числом обходят и витрину — новые органы обязаны им подчиняться.
 
 - [ ] **Step 3: Поднять версию до `0.3.0` и назвать ломающее в README**

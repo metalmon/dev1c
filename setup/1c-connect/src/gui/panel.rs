@@ -5050,9 +5050,15 @@ impl Render for Panel {
         // (`note_question_on_screen`), а здесь остаётся один вопрос — пора ли показывать ответы. Отрисовка ничего не пишет: так
         // и было задумано законом этой работы, и так эта секунда перестала зависеть от того, когда случился первый кадр.
         let now = Instant::now();
+        // Заявка едет в подпись вместе с ответом: отрисовка решает, КАК
+        // рисовать кнопки (взведены ли СЕЙЧАС, на этот кадр), а нажатие
+        // обязано переспросить тот же факт на СВОЙ миг — кадр устаревает,
+        // пока ждёт щелчка, а это два разных вопроса к одному факту, не
+        // вторая его мера (находка повторного разбора безопасности, задача
+        // 2 плана «Окно в okta-ui»).
         let asking = asking.map(|(a, name, who, r)| {
             let armed = gui::enrollment(cx).answers_armed(&r, now);
-            (a, name, who, armed)
+            (a, name, who, armed, r)
         });
         let main = main_button(cx.global::<Ui>(), conn(cx), gui::enrollment(cx), &self.selected, dirty);
         // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
@@ -5827,7 +5833,7 @@ impl Render for Panel {
             // **Вопрос занимает всё окно** (закон окна, «Экран запроса разрешения»): пока он не решён, ни вкладок, ни списка за
             // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
             // ли», а сейчас у человека спрашивают другое.
-            .when_some(asking.clone(), |d, (a, name, who, armed)| {
+            .when_some(asking.clone(), |d, (a, name, who, armed, r)| {
                 d.child(ask_view(&a, caption, border)).child(
                     h_flex()
                         .items_center()
@@ -5838,19 +5844,32 @@ impl Render for Panel {
                         // прежней кнопке подвала, не должен доставаться чужому ключу. Слот пуст, а не заперт, — закон окна 7.
                         .when(armed, |d| {
                             d.child({
-                                let (name, who) = (name.clone(), who.clone());
+                                let (name, who, r) = (name.clone(), who.clone(), r.clone());
                                 // Кадра не просим: ответ человека снимает вопрос
                                 // с экрана кадром самой сущности зачисления
                                 // (`answer_request` → `note_question`), а слова
                                 // об исходе — строкой журнала оттуда же.
+                                //
+                                // **Взведённость переспрашиваем здесь же, на миг
+                                // нажатия** — `armed` выше решал, КАК нарисовать
+                                // кадр, а не можно ли нажать: кадр совет глазу, а
+                                // не запрет, и пока он ждал щелчка, экран мог уже
+                                // перестать быть взведённым (например, вопрос
+                                // сменился). Нажатие по невзведённой кнопке
+                                // ответа не отправляет (повторная находка разбора
+                                // безопасности, задача 2 плана «Окно в okta-ui»).
                                 KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
-                                    gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Deny);
+                                    if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {
+                                        gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Deny);
+                                    }
                                 })
                             })
                             .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
-                                // Кадра не просим — тот же довод, что у «Отклонить» выше.
+                                // Тот же довод и та же переспрошенная взведённость, что у «Отклонить» выше.
                                 move |_, _, cx| {
-                                    gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Allow);
+                                    if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {
+                                        gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Allow);
+                                    }
                                 },
                             ))
                         }),
@@ -6102,6 +6121,32 @@ mod tests {
             body.contains("is_visible()"),
             "отметка видимости спрашивает только `Ui::window.is_some()` — свёрнутое, но существующее окно взведёт ответ так, будто человек его уже видит: {body}"
         );
+    }
+
+    /// **Кадр — совет глазу, а не запрет: нажатие обязано переспросить
+    /// взведённость на свой миг, а не доверять тому, что он увидел нарисованным.**
+    /// Повторная находка разбора безопасности, задача 2 плана «Окно в
+    /// okta-ui»: без переспроса кадр, нарисованный взведённым, доставит
+    /// щелчок до `answer_request` и тогда, когда взведённость к миг у самого
+    /// нажатия уже кончилась (вопрос сменился, окно свернули и развернули
+    /// заново — часы пошли с нуля).
+    #[test]
+    fn an_answer_click_rechecks_arming_instead_of_trusting_a_stale_frame() {
+        let render = fn_body("fn render(&mut self");
+        let mut from = 0;
+        let mut checked = 0;
+        while let Some(at) = render[from..].find("answer_request(cx,") {
+            let at = from + at;
+            let since_click = render[..at].rfind("on_click(").expect("ответ отправляется внутри обработчика нажатия");
+            let between = &render[since_click..at];
+            assert!(
+                between.contains("answers_armed(&r,"),
+                "нажатие шлёт ответ, не переспросив взведённость заново на свой миг — кадр мог устареть между отрисовкой и щелчком: {between}"
+            );
+            checked += 1;
+            from = at + 1;
+        }
+        assert_eq!(checked, 2, "ожидались два ответа на экране вопроса — «Отклонить» и «Разрешить», а нашлось {checked}");
     }
 
     /// **Точечная запись настроек рядом строки журнала не кладёт, и весь её

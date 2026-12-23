@@ -595,37 +595,24 @@ pub fn title_bar(
                 .items_center()
                 .gap(px(2.))
                 .pl(space::EDGE)
-                .child(
-                    IconButton::bare("nav-back", "icons/arrow-left.svg")
-                        .tooltip("Назад")
-                        .enabled(can_back)
-                        .on_click(on_back),
-                )
-                .child(
-                    IconButton::bare("nav-forward", "icons/arrow-right.svg")
-                        .tooltip("Вперёд")
-                        .enabled(can_forward)
-                        .on_click(on_forward),
-                )
+                .child(IconButton::bare("nav-back", "icons/arrow-left.svg").tooltip("Назад").enabled(can_back).on_click(on_back))
+                .child(IconButton::bare("nav-forward", "icons/arrow-right.svg").tooltip("Вперёд").enabled(can_forward).on_click(on_forward))
                 .child(
                     // Вкладки — чужой орган, гасить нажатие за них некому:
                     // без обёртки полоса заголовка увела бы окно вместо
                     // переключения вкладки (у `IconButton` это сделано
                     // внутри самого органа).
-                    div()
-                        .pl(px(8.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            TabBar::new("title-bar-tabs")
-                                .segmented()
-                                .selected_index(selected)
-                                .on_click(move |i: &usize, window, cx| {
-                                    if let Some(&tab) = Tab::ALL.get(*i) {
-                                        on_tab(tab, window, cx);
-                                    }
-                                })
-                                .children(Tab::ALL.map(tab_label)),
-                        ),
+                    div().pl(px(8.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                        TabBar::new("title-bar-tabs")
+                            .segmented()
+                            .selected_index(selected)
+                            .on_click(move |i: &usize, window, cx| {
+                                if let Some(&tab) = Tab::ALL.get(*i) {
+                                    on_tab(tab, window, cx);
+                                }
+                            })
+                            .children(Tab::ALL.map(tab_label)),
+                    ),
                 ),
         )
         .child(div().flex_1().window_control_area(WindowControlArea::Drag))

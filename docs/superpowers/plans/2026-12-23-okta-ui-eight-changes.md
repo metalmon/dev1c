@@ -116,8 +116,10 @@ fn the_switch_keeps_what_it_was_given() {
 
 #[test]
 fn the_switch_and_the_chevron_do_not_share_the_right_edge() {
-    let chip = Chip::new("c", "Бухгалтерия").switch(true).chevron(true);
-    assert!(!chip.shows_chevron(), "место справа занял свич: шеврон не рисуется");
+    let without = Chip::new("c", "Бухгалтерия").chevron(true).on_click(|_, _, _| {});
+    assert!(without.shows_chevron(), "без свича шеврон рисуется — иначе проба ничего не проверяет");
+    let with_switch = Chip::new("c", "Бухгалтерия").chevron(true).on_click(|_, _, _| {}).switch(true);
+    assert!(!with_switch.shows_chevron(), "место справа занял свич");
 }
 ```
 
@@ -213,7 +215,7 @@ git commit -m "Панель ложится поверх по решению, а 
 
 **Interfaces:**
 - Consumes: `PanelMode` из задачи 3; `theme::height::TITLE_BAR` (44).
-- Produces: `Layout` получает поле `pub head: f32` — высота полосы заголовка, от которой отсчитывается верх панели.
+- Produces: `Layout` получает два поля — `pub head: f32` (высота полосы заголовка) и `pub panel_top: f32` (верх панели, отсчитанный от неё).
 
 - [ ] **Step 1: Написать падающие пробы**
 

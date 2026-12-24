@@ -17,7 +17,11 @@
 use super::kinds;
 use crate::cfg::Connection;
 use gpui_kit::component::WindowExt;
-use gpui_kit::*;
+// Поимённо, НЕ `gpui_kit::*`: глоб тащит и `gpui::test` — тот же атрибут,
+// что `#[gpui::test]` у живых проб с окном (сторож `recursion limit` на
+// `#[test]` ниже — находка координатора на прогоне, домашний приём против
+// неё и есть эта строка, см. `gui::window::tests`/`gui::tests`).
+use gpui_kit::{App, Window};
 use okta_ui::{Button, Dialog};
 use std::rc::Rc;
 
@@ -92,7 +96,14 @@ pub fn ask_before_turning_on(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Поимённо, НЕ `use super::*;`: тот же довод, что у модульного импорта
+    // выше — `use super::*;` в пробах уже затягивало `gpui::test` в этом
+    // дереве (`gui::tests`), и лечилось там явной отменой
+    // (`use core::prelude::v1::test;`). Здесь глоб родителя сам уже чист
+    // (см. правку выше), но проба — не место держать второй способ
+    // наступить на ту же находку: нужны только две вещи, они и названы.
+    use super::would_turn_off;
+    use crate::cfg::Connection;
 
     fn card(name: &str, mode: &str, role: &str) -> Connection {
         Connection { name: name.into(), mode: mode.into(), role: role.into(), ..Connection::default() }

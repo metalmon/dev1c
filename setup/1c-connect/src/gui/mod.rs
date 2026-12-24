@@ -313,7 +313,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    /// Порядок вкладок в полосе; он же — порядок индексов `TabBar`.
+    /// Порядок, в каком вкладки даны `okta_ui::Tabs` в `window::title_bar`;
+    /// он же — порядок индексов, которые орган отдаёт `on_select`.
     pub const ALL: [Tab; 3] = [Tab::Link, Tab::Tools, Tab::Log];
 }
 

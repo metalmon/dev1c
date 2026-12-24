@@ -13,11 +13,10 @@ use super::panel::Panel;
 use super::{run_readiness, Kind, Tab, Ui};
 use crate::cfg::Cfg;
 use crate::ops_host;
-use gpui_kit::component::tab::TabBar;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use okta_ui::theme::{height, space};
-use okta_ui::IconButton;
+use okta_ui::{IconButton, Tabs};
 use std::sync::Arc;
 
 /// Наименьший логический размер флайаута: ширина у окна постоянная, высота —
@@ -39,6 +38,17 @@ use std::sync::Arc;
 pub const MIN_SIZE: Size<Pixels> = size(px(680.0), px(420.0));
 /// Зазор до края рабочей области.
 pub const GAP: Pixels = px(12.0);
+/// Ширина плавающей панели (`Shell::panel_width`, задача «оболочка» плана
+/// «Окно в okta-ui»). Замысел, раздел «Размер»: «Пол панели — 400: на нём
+/// самая плотная карточка стоит целиком, на 340 две подписи выбора
+/// обрезаются».
+///
+/// Числом, а не долей окна (`Shell` умеет и так, `okta_ui::shell::layout`):
+/// доля там стряпана под thunderbolt, где окно растягивают, а наше —
+/// `is_resizable: false`, ширины ровно одна, и она уже названа замыслом.
+/// Имя у факта одно — здесь, а не дважды: своим числом в `okta_ui::shell`
+/// (его `PANEL_MIN` не публичный) и своим здесь.
+pub const PANEL_WIDTH: f32 = 400.0;
 /// Какую долю высоты рабочей области занимает окно.
 ///
 /// Почему именно 0,9. Высота больше не подбирается под содержимое (решение
@@ -676,15 +686,24 @@ pub fn title_bar(
                 .child(IconButton::bare("nav-forward", "icons/arrow-right.svg").tooltip("Вперёд").enabled(can_forward).on_click(on_forward))
                 .child(
                     div().pl(px(8.)).child(
-                        TabBar::new("title-bar-tabs")
-                            .segmented()
-                            .selected_index(selected)
-                            .on_click(move |i: &usize, window, cx| {
+                        // Порядок `.tab()`/`.more()` — `Tab::ALL`: номер,
+                        // который орган отдаёт `on_select`, это место
+                        // вкладки в ЭТОМ порядке (докстрока `Tabs`), и
+                        // `Tab::ALL.get(*i)` ниже читает ровно его, без
+                        // пересчёта. Важная — «Связь»; «Инструменты» и
+                        // «Журнал» — спрятанные (Ruling 14 журнала «Окно в
+                        // okta-ui»): «Разрешения» и «Настройки» придут
+                        // своими задачами.
+                        Tabs::new("title-bar-tabs")
+                            .tab(tab_label(Tab::Link))
+                            .more(tab_label(Tab::Tools), "расширение, выгрузка, обмен с репозиторием")
+                            .more(tab_label(Tab::Log), "строки операций и проверок")
+                            .current(selected)
+                            .on_select(move |i: &usize, window, cx| {
                                 if let Some(&tab) = Tab::ALL.get(*i) {
                                     on_tab(tab, window, cx);
                                 }
-                            })
-                            .children(Tab::ALL.map(tab_label)),
+                            }),
                     ),
                 ),
         )

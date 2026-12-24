@@ -6318,11 +6318,11 @@ mod tests {
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
-        folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, new_agent_key,
+        folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, mark_of, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
-        publication_switch_label, reason, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text,
-        switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents, Body,
-        Button, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING,
+        publication_switch_label, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url, shown_fields,
+        skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
+        Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING,
         DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE,
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };

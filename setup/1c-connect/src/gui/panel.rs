@@ -32,13 +32,14 @@ use crate::gui::theme;
 // (элемент-список GPUI), и глобальное имя стало бы неоднозначным.
 use crate::gui::link;
 use crate::gui::parts::{self, Slot};
-use crate::gui::window::hide_window;
+use crate::gui::window::{hide_window, title_bar, Where, PANEL_WIDTH};
 use crate::gui::{
     self, conn, head_parts, Busy, Dot, EnrollmentData, Kind, Line, LinkData, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which,
 };
 use crate::journal;
 use crate::session::State;
 use common::check::{Check, Outcome};
+use okta_ui::{PanelMode, Shell};
 // `Button` из `gpui_kit` зовём `KitButton`: имя `Button` ниже занято чистым
 // результатом `main_button` (задача 8 плана «Интерфейс») — у кнопки подвала
 // теперь есть и предмет, и подпись, и объяснение запертости, а не только то,
@@ -48,16 +49,11 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab as KitTab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, FocusableExt, Icon, Sizable, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-
-/// Значок программы в шапке — тот же PNG, что у окна и у трея.
-const ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
 
 /// Значок меню «Ещё»: три линии (Lucide `menu`).
 const MENU_SVG: &[u8] = include_bytes!("../../icons/menu.svg");
@@ -69,20 +65,14 @@ const FOLDER_SVG: &[u8] = include_bytes!("../../icons/folder.svg");
 /// «справа от поля иконка копировать, как открыть диалог выбора папки, у нас уже есть»). Своего рисования кнопки это не заводит: образец
 /// берётся готовый, меняется только глиф.
 const COPY_SVG: &[u8] = include_bytes!("../../icons/copy.svg");
-/// Крестик «скрыть» и плюс «новое соединение». Нарисованные, а не набранные: до 6.12 здесь стояли знаки `✕` и `+` прямо в подписи, и
-/// рядом с настоящими значками они читались чужими — другой вес, другой размер, другое выравнивание, и зависят они от шрифта, а не от
-/// нашего набора. Вес и габариты те же, что у `menu.svg`.
-const CLOSE_SVG: &[u8] = include_bytes!("../../icons/close.svg");
+/// Плюс «новое соединение». Нарисованный, а не набранный: до 6.12 здесь стоял знак `+` прямо в подписи, и рядом с настоящими значками
+/// он читался чужим — другой вес, другой размер, другое выравнивание, и зависит он от шрифта, а не от нашего набора. Вес и габариты те
+/// же, что у `menu.svg`. Крестик «скрыть» переехал в полосу заголовка (`window::title_bar`) вместе с самой кнопкой.
 const PLUS_SVG: &[u8] = include_bytes!("../../icons/plus.svg");
 /// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
 /// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
 const ARROW_RIGHT_SVG: &[u8] = include_bytes!("../../icons/arrow-right.svg");
 const ARROW_LEFT_SVG: &[u8] = include_bytes!("../../icons/arrow-left.svg");
-
-fn icon() -> Arc<Image> {
-    static I: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
-    I.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec()))).clone()
-}
 
 /// Поля вкладки «Связь». Рабочее место — обычный ввод, а не список:
 /// логины среды заводят позже, допустимые значения стережёт `cfg::validate`.
@@ -184,6 +174,23 @@ pub struct Panel {
     /// подключениями поля не нужны»). Прежде щелчок по строке раскрывал её карточку, и десять заказчиков превращались в десять форм:
     /// переключаться между связями было нечем, кроме как листая поля.
     expanded: bool,
+    /// Память хода полосы заголовка — простая структура `window::Where`
+    /// (Ruling 10 журнала «Окно в okta-ui»): где мы сейчас, что было до и
+    /// что отменено. Данные панели, как `selected`/`expanded` выше; в
+    /// сущность её заворачивает `Chrome` ниже — она же её и читает, а
+    /// правит её сама `Panel` (`go_back`/`go_forward`/`switch_tab`).
+    where_: Where,
+    /// Полоса заголовка своей сущностью: `Shell::chrome` просит вид со
+    /// своей сущностью (`impl Into<AnyView>`), а сама `Panel` в этот слот
+    /// не годится — зовом самой себя из собственного `render` она ушла бы
+    /// в бесконечный пересбор.
+    chrome: Entity<Chrome>,
+    /// Середина окна — пустая, пока дерево соединений не переехало сюда
+    /// отдельной задачей (замысел, раздел «Середина — дерево соединений»);
+    /// висячая панель (`PanelMode::Over`) лежит поверх неё целиком.
+    work: Entity<Work>,
+    /// Содержимое плавающей панели — тем же доводом, что `chrome` выше.
+    content: Entity<PanelContent>,
 }
 
 /// Карточка состояния: кружок, заголовок, можно ли «Прервать» — всегда одна
@@ -3841,6 +3848,17 @@ impl Panel {
         // хоть по одному полю.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // Оболочка окна: три лёгкие сущности, созданные один раз здесь же —
+        // тем же обычаем, что поля `Fields` выше, — а не заново на каждой
+        // отрисовке (так же заведены `Chrome`/`Rail`/`Work`/`Side` в витрине
+        // ящика, `okta-ui/examples/gallery.rs`). `WeakEntity`, а не
+        // `Entity`: сильную ссылку назад на панель держат `chrome`/`content`
+        // сами, и парой сильных ссылок друг на друга они не отпустили бы
+        // друг друга никогда.
+        let weak = cx.weak_entity();
+        let chrome = cx.new(|_| Chrome(weak.clone()));
+        let work = cx.new(|_| Work);
+        let content = cx.new(|_| PanelContent(weak));
         Self {
             focus,
             fields,
@@ -3857,6 +3875,13 @@ impl Panel {
             renaming: false,
             // Список открывается СВЁРНУТЫМ: обычное управление подключениями — это выбор строки, а не правка полей.
             expanded: false,
+            // Память хода открывается на той же вкладке, что и сейчас у
+            // глобала вида — носитель факта «какая вкладка открыта» один
+            // (`Panel::open_tab`), и начальный шаг его не удваивает.
+            where_: Where::new(gui::view(cx).tab),
+            chrome,
+            work,
+            content,
         }
     }
 
@@ -4959,14 +4984,89 @@ impl Panel {
     }
 }
 
-impl Render for Panel {
+/// Полоса заголовка — тонкая обёртка над [`title_bar`]. Сама не хранит
+/// состояния: читает память хода у настоящей панели (`where_`) и зовёт её
+/// же шагом по стрелке или вкладке.
+///
+/// Сущность отдельная от `Panel` не из вкуса: `Shell::chrome` просит
+/// `impl Into<AnyView>`, то есть вид со своей сущностью, а `Panel` в этот
+/// слот не годится — зовом самой себя из собственного `render` она ушла бы
+/// в бесконечный пересбор (у `Shell::panel`, `PanelContent` ниже, та же
+/// причина). `WeakEntity`, а не `Entity`: сильную ссылку назад держит
+/// `Panel` (`chrome` полем), и парой сильных ссылок друг на друга они не
+/// отпустили бы друг друга никогда.
+struct Chrome(WeakEntity<Panel>);
+
+impl Render for Chrome {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(panel) = self.0.upgrade() else { return div().into_any_element() };
+        let (back, forward, tab) = (panel.clone(), panel.clone(), panel.clone());
+        title_bar(
+            &panel.read(cx).where_,
+            move |_, _, cx| back.update(cx, |p, cx| p.go_back(cx)),
+            move |_, _, cx| forward.update(cx, |p, cx| p.go_forward(cx)),
+            move |t, _, cx| tab.update(cx, |p, cx| p.switch_tab(t, cx)),
+        )
+        .into_any_element()
+    }
+}
+
+/// Середина окна — пока пустая: дерево соединений (замысел, раздел
+/// «Середина — дерево соединений») ждёт отдельной задачи. Висячая панель
+/// (`PanelMode::Over`) лежит поверх неё целиком, и пустому виду нечего
+/// нести — фон и так даёт сам `Shell` (`cx.theme().background`).
+struct Work;
+
+impl Render for Work {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Содержимое плавающей панели — тонкая обёртка над [`Panel::body`], тем же
+/// доводом, что `Chrome` выше: `Shell::panel` тоже просит отдельную
+/// сущность.
+struct PanelContent(WeakEntity<Panel>);
+
+impl Render for PanelContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.0.upgrade() {
+            Some(panel) => panel.update(cx, |panel, cx| panel.body(window, cx).into_any_element()),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+impl Render for Panel {
+    /// Окно собирает `Shell`: рейки нет (`Shell::new(work)` без `.rail`),
+    /// полоса заголовка идёт `chrome`, а весь флайаут — `panel`, висячей
+    /// всегда (`PanelMode::Over`), шириной `window::PANEL_WIDTH` (замысел,
+    /// раздел «Размер»: «пол панели — 400»). Счёта ширин здесь нет:
+    /// середину, запас под панель и высоту полосы считает раскладка ящика
+    /// (`okta_ui::shell::layout_with`), а не эта функция.
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Shell::new(self.work.clone())
+            .chrome(self.chrome.clone())
+            .panel(self.content.clone())
+            .panel_mode(PanelMode::Over)
+            .panel_width(PANEL_WIDTH)
+    }
+}
+
+impl Panel {
+    /// Содержимое панели: карточка состояния, тело текущей вкладки и
+    /// подвал. Шапка и полоса вкладок сюда не входят — они в
+    /// `window::title_bar`, смонтированном `Shell::chrome` (`Chrome`
+    /// выше); своих рамки и фона здесь тоже нет — их рисует сама висячая
+    /// панель ящика (`Shell::render`: `.bg(cx.theme().popover)`, рамка и
+    /// скругление слева).
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Код выданный — в поле карточки. Здесь, а не в обработчике кнопки: обработчик карточки держит панель занятой, и правка полей
         // оттуда роняет окно.
         self.sync_issued(window, cx);
         let t = cx.theme();
-        let (bg, border, fg, accent) = (t.background, t.border, t.foreground, t.primary);
-        let (success, warning, danger, window_border) = (t.success, t.warning, t.danger, t.window_border);
+        let (border, fg, accent) = (t.border, t.foreground, t.primary);
+        let (success, warning, danger) = (t.success, t.warning, t.danger);
         // Заливка ВЫДЕЛЕННОЙ строки — нейтральная и своя: `secondary` под ней
         // слишком близок к полотну, а жёлтый поверхности не красит.
         let picked_bg = t.accent;
@@ -5005,16 +5105,6 @@ impl Render for Panel {
         let d = conn(cx);
         let (tab, busy, link) = (gui::view(cx).tab, d.busy, d.link.clone());
         let ready = gui::readiness(cx).verdict.clone();
-        // Бейдж считает ЖИВОЙ набор, а не снимок последней проверки (решение
-        // 6 спеки): снимок и был тем расхождением, ради которого всё
-        // затевалось — зелёная карточка при «Проблем: 2» рядом. Поля под
-        // снимок нет ни в `Ui`, ни в сущности готовности, разойтись им нечем.
-        // Непрочитанное спрашивается у сущности журнала, а набор — у сущности
-        // готовности, и оба эти чтения — то самое, ради которого переезд
-        // затевался: кадр, прочитавший сущность, с этой минуты от неё зависит
-        // (`EntityMap::read_inner` кладёт её в `accessed_entities`), и
-        // `cx.notify()` из записи перерисует вкладку сам.
-        let (unread, failed) = (gui::journal_unread(cx), gui::problem_count(&gui::readiness(cx).facts));
         let has_progress = conn(cx).progress.is_some();
         // Какая операция идёт — для текста под «Сохранить» (`save_hint`) —
         // спрашивает сама `main_button` ниже: подпись и объяснение
@@ -5113,26 +5203,11 @@ impl Render for Panel {
         // подключение туннеля или фоновое обновление состояния.
         let working = conn(cx).working();
 
-        // Шапка — на поверхности, без отдельной полосы: Body Strong + ✕.
-        // Позицию между запусками не запоминаем (решение владельца 1.11) —
-        // окно всегда открывается в угле у трея (`window::flyout_origin`),
-        // а перетащить его можно за свободное место шапки: решение владельца
-        // 1.11 про то, что окно больше не прячется по потере фокуса сама, и
-        // человеку нужно куда его отодвинуть руками. `window_control_area` —
-        // готовый приём GPUI (на Windows это `WM_NCHITTEST` → `HTCAPTION`,
-        // тот же, которым сама `gpui-component::TitleBar` двигает окно на
-        // всех платформах), а не самодельное отслеживание мыши.
-        let header = h_flex()
-            .items_center()
-            .gap_2()
-            .h_9()
-            .child(img(icon()).size_6())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("1c-connect"))
-            .child(div().flex_1().window_control_area(WindowControlArea::Drag))
-            .child(
-                parts::button_close("hide", CLOSE_SVG, "Скрыть (Esc). Программа остаётся в трее")
-                    .on_click(|_, window, cx| hide_window(window, cx)),
-            );
+        // Шапка и перетаскивание окна больше не отрисовываются здесь: они
+        // переехали в `window::title_bar`, смонтированный `Shell::chrome`
+        // (`Chrome` выше) — задача «оболочка», план «Окно в okta-ui».
+        // Значка приложения и имени в полосе заголовка нет вовсе (решение
+        // владельца 24.12.2026) — они и не повторяются где-то ещё.
 
         // Карточка состояния — слой, всегда одна строка (заказчик 2026-10-19:
         // прыгающая высота окна из-за переменного числа строк). Акцент здесь
@@ -5174,47 +5249,18 @@ impl Render for Panel {
                     .on_change(|_, _, cx| gui::toggle_link(cx)),
             );
 
-        // Бейдж на «Журнале» один: плохие факты живого набора красным, а
-        // когда их нет — непрочитанные строки приглушённым слоем (акцент
-        // берёт только переключатель и главная кнопка). Ширины сверх самой
-        // цифры бейдж не добавляет.
-        // Бейджи разведены по вкладкам, и в каждом слоте один счёт (находка 29
-        // осмотра 10.11: «один слот под два разных счёта — цифра значит то
-        // одно, то другое»). Плохие факты живого набора — на «Инструментах»,
-        // красным: это ИХ вкладка, там они и перечислены построчно.
-        // Непрочитанные строки — на «Журнале», приглушённым слоем (акцент
-        // берёт только переключатель и главная кнопка). Ширины сверх самой
-        // цифры бейдж не добавляет.
-        let badge = |tab: KitTab, n: usize, colour: Hsla, on: Hsla| match n {
-            0 => tab,
-            n => tab.suffix(div().rounded_sm().bg(colour).text_color(on).child(n.to_string())),
-        };
-        let tools_tab = badge(KitTab::new().label("Инструменты"), failed, danger, bg);
-        let log_tab = badge(KitTab::new().label("Журнал"), if tab == gui::Tab::Log { 0 } else { unread }, border, fg);
-        // Трём подписям хватает обычного размера (`small`, 14 px): на пяти
-        // приходилось жать до `xsmall`.
-        let tabs = TabBar::new("tabs")
-            .underline()
-            .small()
-            .selected_index(gui::Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0))
-            // На второй вкладке — расширение в базе, выгрузка и обмен с
-            // репозиторием, то есть инструменты работы с 1С, а не сведения о
-            // проекте (решение владельца 30.10).
-            .children([KitTab::new().label("Связь"), tools_tab, log_tab])
-            .on_click(cx.listener(|_, i: &usize, _, cx| {
-                let Some(t) = gui::Tab::ALL.get(*i).copied() else { return };
-                // Кадр — по ответу: щелчок по уже открытой вкладке экрана не
-                // меняет ни на знак (`ViewData::set_tab`).
-                gui::view_change(cx, |v| v.set_tab(t));
-                if t == gui::Tab::Log {
-                    gui::mark_journal_read(cx);
-                }
-                // Состояние git читают при открытии вкладки, как в `app.js`.
-                if t == gui::Tab::Tools {
-                    gui::refresh_project(cx);
-                }
-            }));
-
+        // Полоса вкладок больше не отрисовывается здесь: важные и
+        // спрятанные вкладки рисует `okta_ui::Tabs` в `window::title_bar`
+        // (Ruling 13 журнала «Окно в okta-ui»), смонтированном
+        // `Shell::chrome`. Переключение (как и щелчок по стрелке хода)
+        // ведёт туда же, куда вело прежде — `Panel::switch_tab` —
+        // `gui::view_change`, `gui::mark_journal_read`, `gui::refresh_project`.
+        //
+        // Бейджи «Инструментов» и «Журнала» ушли вместе со старой полосой:
+        // у `okta_ui::Tabs` для них нет слота. Провалившиеся факты видны
+        // построчно на самих «Инструментах», а непрочитанное — читкой
+        // строки в «Журнале»; второй, отдельной цифры по тому же счёту
+        // сторона не теряет.
         let body: AnyElement = match tab {
             // Вкладка целиком — в прокрутку (решение владельца 9.11: «что не
             // лезет, то в прокрутку»). Высоту окна она больше не решает:
@@ -5829,22 +5875,15 @@ impl Render for Panel {
                 _ => {}
             }))
             .size_full()
-            .bg(bg)
             .text_color(fg)
             .text_size(px(13.))
-            .border_1()
-            .border_color(window_border)
-            // Скругления у панели нет НИ НА ОДНОЙ системе: `window_radius`
-            // отдаёт пусто всегда, и зов здесь остаётся затем, что решение
-            // «кто режет угол» живёт одним местом — у неё в докстроке (форму
-            // окна режет DWM, а на Linux композитора нет вовсе).
-            // `overflow_hidden` нужен и без радиуса — он обрезает содержимое по
-            // рамке окна.
-            .when_some(window_radius(), |d, r| d.rounded(r))
-            .overflow_hidden()
+            // Рамку, фон и скругление левого угла рисует сама висячая панель
+            // ящика (`Shell::render`): второй раз красить их здесь значило
+            // бы мерить один и тот же факт дважды (закон ветки, «один факт —
+            // один носитель»), да ещё и чужим цветом — у `Shell` это
+            // `cx.theme().popover`, а не тема окна.
             .p_4()
             .gap_3()
-            .child(header)
             // **Вопрос занимает всё окно** (закон окна, «Экран запроса разрешения»): пока он не решён, ни вкладок, ни списка за
             // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
             // ли», а сейчас у человека спрашивают другое.
@@ -5890,7 +5929,7 @@ impl Render for Panel {
                         }),
                 )
             })
-            .when(asking.is_none(), |d| d.child(status).child(div().border_b_1().border_color(border.opacity(0.6)).child(tabs)))
+            .when(asking.is_none(), |d| d.child(status))
             .when(asking.is_none(), |d| {
                 d.child(
                     // Тело вкладки забирает остаток высоты окна и прокручивается
@@ -5938,6 +5977,50 @@ impl Render for Panel {
             // Подвал теперь — только `foot_actions`: предмет и кнопки, своей
             // неизменной ширины, без соседа, с которым делить место.
             .when(asking.is_none(), |d| d.child(h_flex().items_center().justify_end().gap_2().pt_3().child(foot_actions)))
+    }
+
+    /// Шаг назад по памяти хода полосы заголовка — тем же путём, что и
+    /// щелчок по вкладке (`switch_tab`): пусто в истории — `Where::back`
+    /// молча ничего не делает (её собственный закон), и кадра в этом
+    /// случае не просим зря.
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.where_.back();
+        cx.notify();
+        self.open_tab(self.where_.now(), cx);
+    }
+
+    /// Зеркало [`Panel::go_back`].
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.where_.forward();
+        cx.notify();
+        self.open_tab(self.where_.now(), cx);
+    }
+
+    /// Щелчок по вкладке полосы заголовка: кладёт шаг в память хода и
+    /// открывает её — тем же путём, что раньше вёл щелчок по старой полосе
+    /// вкладок (`open_tab` ниже).
+    fn switch_tab(&mut self, tab: gui::Tab, cx: &mut Context<Self>) {
+        self.where_.go(tab);
+        cx.notify();
+        self.open_tab(tab, cx);
+    }
+
+    /// Открыть вкладку. Носитель факта «какая вкладка открыта» один —
+    /// глобал вида (`gui::view_change`), который и читает тело вкладки
+    /// (`gui::view(cx).tab` в `body`, разбор по `match tab`). `where_` выше
+    /// не второй носитель того же факта: она держит ТОЛЬКО память хода
+    /// (что было до и что отменено) и существует, пока открыто окно, а
+    /// этот метод — единственная дорога записи в обе стороны разом, и
+    /// разойтись им нечем.
+    fn open_tab(&mut self, tab: gui::Tab, cx: &mut Context<Self>) {
+        gui::view_change(cx, |v| v.set_tab(tab));
+        if tab == gui::Tab::Log {
+            gui::mark_journal_read(cx);
+        }
+        // Состояние git читают при открытии вкладки, как в `app.js`.
+        if tab == gui::Tab::Tools {
+            gui::refresh_project(cx);
+        }
     }
 }
 
@@ -6106,7 +6189,11 @@ mod tests {
     /// Иного способа проверить это нет: отрисовки в прогоне не бывает вовсе.
     #[test]
     fn the_settings_are_redrawn_by_a_neighbour_that_every_frame_reads() {
-        let render = fn_body("fn render(&mut self");
+        // Шапка, карточка состояния, тело вкладки и подвал переехали из
+        // `render` в `body` (задача «оболочка», план «Окно в okta-ui»):
+        // `render` теперь только собирает `Shell`, и разбор вкладки с ним
+        // искать уже негде.
+        let render = fn_body("fn body(&mut self");
         // Сторож с предметом: уедь `cfg` в сущность — проверять станет нечего,
         // и проба уйдёт сама, не требуя правки от того, кто его перевезёт.
         if !render.contains("cx.global::<Ui>().cfg") {
@@ -6162,7 +6249,10 @@ mod tests {
     /// закрывающей `}` после условия.
     #[test]
     fn an_answer_click_rechecks_arming_instead_of_trusting_a_stale_frame() {
-        let render = fn_body("fn render(&mut self");
+        // Экран вопроса и обе кнопки ответа переехали из `render` в `body`
+        // (задача «оболочка», план «Окно в okta-ui») — тем же доводом, что
+        // у соседнего сторожа настроек выше.
+        let render = fn_body("fn body(&mut self");
         let guard = "if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {";
         let mut from = 0;
         let mut checked = 0;
@@ -6247,6 +6337,53 @@ mod tests {
         let rest = &SRC[from + signature.len()..];
         let to = ["\n    fn ", "\nfn ", "\n}"].iter().filter_map(|edge| rest.find(edge)).min().unwrap_or(rest.len());
         &rest[..to]
+    }
+
+    /// Снимает `//` и `/* */` комментарии — тем же приёмом, что
+    /// `okta-ui/tests/the_shell_reads_the_layout.rs` (образец задачи 3
+    /// плана «Окно в okta-ui»). Без этого честный комментарий, назвавший
+    /// снятую формулу по имени, читался бы сторожем ниже как сама формула
+    /// и падал бы на чужом, законном упоминании.
+    fn strip_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while !rest.is_empty() {
+            if rest.starts_with("//") {
+                match rest.find('\n') {
+                    Some(nl) => rest = &rest[nl..],
+                    None => rest = "",
+                }
+            } else if rest.starts_with("/*") {
+                match rest.find("*/") {
+                    Some(end) => rest = &rest[end + 2..],
+                    None => rest = "",
+                }
+            } else {
+                let ch = rest.chars().next().unwrap();
+                out.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        out
+    }
+
+    /// Задача 3 плана «Окно в okta-ui», шаг 1: середину, запас под панель и
+    /// высоту полосы заголовка считает раскладка ящика
+    /// (`okta_ui::shell::layout_with`, внутри `Shell::render`), а не эта
+    /// функция. Сторож читает тело `fn render(&mut self` именно у
+    /// `Panel` — сигнатура дана ЦЕЛИКОМ: в файле есть ещё два `render` с
+    /// той же первой строкой, у `Chrome` и у `PanelContent`, и короткая
+    /// подпись нашла бы чужое тело, не панели. Запрещённый список — тот же,
+    /// что `okta-ui/tests/the_shell_reads_the_layout.rs` стережёт у самого
+    /// ящика (образец этого сторожа).
+    #[test]
+    fn the_render_does_not_recompute_what_the_shell_already_laid_out() {
+        let body = strip_comments(fn_body(
+            "fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {",
+        ));
+        for forbidden in ["viewport -", "- panel_w", "viewport.width -", "- rail_w"] {
+            assert!(!body.contains(forbidden), "середину считает `Shell`, а не отрисовка: в render нашлось «{forbidden}»: {body}");
+        }
     }
 
     /// Задача 2 плана «Интерфейс», Review Focus: соединение удалили в файле,
@@ -8527,7 +8664,10 @@ mod tests {
                     "поле спрашивает ту же карточку и тем же ответчиком, что и виджеты: {sync}"
                 );
                 assert!(!sync.contains("resolve_selected"), "второй ответчик «какая это карточка» вернулся в наполнение поля: {sync}");
-                let render = fn_body("fn render(&mut self");
+                // Зов `sync_for_agent` переехал из `render` в `body` (задача
+                // «оболочка», план «Окно в okta-ui»): `render` теперь только
+                // собирает `Shell`.
+                let render = fn_body("fn body(&mut self");
                 assert!(render.contains("self.sync_for_agent("), "поля наполняет отрисовка — выброси её зов, и поля останутся пустыми");
                 let card = fn_body("fn link_card");
                 assert!(card.contains("if block.local.is_some()"), "виджеты стоят за решением блока, а не за своей мерой");

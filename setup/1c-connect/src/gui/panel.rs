@@ -5010,6 +5010,23 @@ fn should_turn_off_current(current_id: &crate::cfg::CardId, off_ids: &[crate::cf
     off_ids.contains(current_id)
 }
 
+/// Снимок соседей, которых заберёт включение, — их `id()`, не индексы
+/// `would_turn_off` (Critical 2 круга 4: устройство вместо запрета
+/// подстроки в тексте замыкания — запрет слов проигрывает любой
+/// перефразировке, а эта граница данных не зависит от того, как написан
+/// вызов).
+///
+/// **Вызывающий обязан позвать её РОВНО ОДИН РАЗ, СРАЗУ после решения
+/// «включаем» и ДО открытия диалога.** Список может сдвинуться между этим
+/// моментом и ответом человека (фоновый `adopt_cfg`) — отданные здесь
+/// `CardId` от сдвига не зависят, а повторный зов (на свежем списке,
+/// позже) свёл бы на нет весь смысл снимка: см.
+/// `the_neighbours_snapshot_survives_the_list_changing_underneath_it`, она
+/// гонит настоящие данные через эту границу, а не читает текст вызывающего.
+fn neighbours_to_turn_off(cards: &[Connection], turning_on: usize, link: &dyn Fn(&str) -> Option<State>) -> Vec<crate::cfg::CardId> {
+    exclusive::would_turn_off(cards, turning_on, link).into_iter().map(|j| cards[j].id()).collect()
+}
+
 /// Та ЖЕ карточка, что сейчас связана, — по `id()`, а не по имени
 /// (Important 3 ревью задачи 4). Решение владельца записано рядом с полем:
 /// «имя — надпись для глаз, внутри программы на карточку ссылается `id()`»
@@ -5175,12 +5192,11 @@ impl Render for Work {
                             let state = state.clone();
                             move |n: &str| link::transport_of(&current_name, &state, n)
                         };
-                        // Снимок соседей — по `id()`, СРАЗУ после
-                        // `would_turn_off` и ДО открытия диалога (разбор
-                        // задачи 5, «Твоё обязательство по ключам»): список
-                        // может сдвинуться, пока человек отвечает.
-                        let off_ids: Vec<crate::cfg::CardId> =
-                            exclusive::would_turn_off(&cards, turning_on, &link_now).into_iter().map(|j| cards[j].id()).collect();
+                        // Снимок соседей — функцией `neighbours_to_turn_off`,
+                        // ровно один раз и ДО открытия диалога: её контракт
+                        // этого и требует (разбор задачи 5, «Твоё
+                        // обязательство по ключам»).
+                        let off_ids = neighbours_to_turn_off(&cards, turning_on, &link_now);
                         // Опознание ТОЙ ЖЕ карточки — снимком её `id()`,
                         // взятым сейчас, рядом со снимком соседей выше, а не
                         // именем (Important 3 ревью задачи 4): две карточки
@@ -6368,7 +6384,7 @@ mod tests {
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
         folder_label, found_text, is_the_current_card, issue_code, leave_question, link_menu, live_code, local_access, main_button,
-        mark_of, new_agent_key,
+        mark_of, neighbours_to_turn_off, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url, shown_fields,
         skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
@@ -6724,50 +6740,50 @@ mod tests {
         );
     }
 
-    /// Important 2 ревью задачи 4, Critical 2 круга 4: прошлая редакция
-    /// искала буквальную подстроку `"would_turn_off"` в теле `off`-
-    /// замыкания — это ловит ИМЯ функции, а не класс дефекта.
+    /// Important 2 ревью задачи 4, Critical 2 круга 4, чинено УСТРОЙСТВОМ
+    /// на круге 5: прошлые редакции читали ТЕКСТ `off`-замыкания и
+    /// запрещали то имя, то слово, то подстроку — и ревью дважды находило
+    /// встречный ход, которым можно прочитать соседей заново, не написав
+    /// ни одной из запрещённых строк (например, деструктуризацией
+    /// `let Cfg { connections: fresh, .. } = ...` — ни `cards`, ни
+    /// `.connections`, ни `would_turn_off` в тексте такого обхода нет).
+    /// Запрет подстроки ПРОИГРЫВАЕТ любой следующей перефразировке — это
+    /// и есть обнаруженный порок, а не частность.
     ///
-    /// **Встречный ход, которым ревью это доказало.** Внутри `off`-
-    /// замыкания затенить `off_ids` свежим чтением соседей — ЛЮБЫМ
-    /// способом, который не пишет слово `would_turn_off` буквально
-    /// (ручной фильтр по `cards`, алиас импорта, инлайн-цикл по
-    /// `cfg.connections`). Снаружи, ДО диалога, снимок остаётся тем же —
-    /// первое утверждение (порядок `let off_ids` раньше
-    /// `ask_before_turning_on(`) зеленеет и дальше, а гонка с фоновым
-    /// `adopt_cfg` возвращается целиком, потому что замыкание читает не
-    /// тот снимок.
-    ///
-    /// **Почему эта редакция его ловит.** Прочитать соседей заново внутри
-    /// `off`-замыкания НЕЧЕМ, кроме как списком карточек — он живёт в
-    /// области видимости под двумя именами: захваченным `cards` или
-    /// свежим `cfg.connections`/`.connections` у `cx.global::<Ui>()`.
-    /// Запрещены оба имени, а не одно имя функции — встречный ход выше (и
-    /// любой другой, идущий тем же путём к тем же данным) обязан назвать
-    /// хотя бы одно из них и этим себя выдаёт.
+    /// Починка — не очередной запрет, а граница данных: снимок соседей
+    /// вынесен в именованную `neighbours_to_turn_off`, и она тестируется
+    /// напрямую, без чтения чужого текста. Проба гонит настоящие данные
+    /// через настоящую границу: зовёт функцию на ОДНОМ списке, подменяет
+    /// список ПОД снимком (как это делает фоновый `adopt_cfg`, пока
+    /// человек отвечает на диалог) и проверяет, что по снятым `id()`
+    /// опознаётся карточка, которую сняли, а не та, что оказалась на её
+    /// месте после подмены.
     #[test]
-    fn the_off_ids_snapshot_stays_ahead_of_the_dialog_and_the_closure_does_not_recompute_it() {
-        let body = work_render_body();
-        let off_ids_at = body.find("let off_ids").unwrap_or_else(|| panic!("нет «let off_ids» в Work::render: {body}"));
-        let call_at = body.find("ask_before_turning_on(").unwrap_or_else(|| panic!("нет вызова диалога в Work::render: {body}"));
-        assert!(off_ids_at < call_at, "снимок соседей обязан стоять РАНЬШЕ открытия диалога, а не наоборот: {body}");
+    fn the_neighbours_snapshot_survives_the_list_changing_underneath_it() {
+        let before = cfg_with(&["Сосед", "Другая"]).connections;
+        // «Сосед» (индекс 0) жив, «Другая» (индекс 1) включается —
+        // `would_turn_off` внутри `neighbours_to_turn_off` заберёт живого
+        // соседа её рода.
+        let live = |name: &str| (name == "Сосед").then_some(State::Connecting);
+        let off_ids = neighbours_to_turn_off(&before, 1, &live);
+        assert_eq!(off_ids, vec![before[0].id()], "сняли ровно «Соседа», по его id()");
 
-        let off_at = body.find("move |_stale_indices").unwrap_or_else(|| panic!("нет тела `off`-замыкания в Work::render: {body}"));
-        assert!(off_at > call_at, "тело `off`-замыкания стоит внутри вызова диалога, а не до него");
-        // Граница ПАДАЕТ, а не откатывается на конец текста (мелочь
-        // Critical 2 круга 4): срез, тихо ушедший «до конца файла» при
-        // перестановке отступов, начал бы проверять не то.
-        let off_end = off_at
-            + body[off_at..].find("\n                        );").unwrap_or_else(|| {
-                panic!("не нашёл правую границу тела `off`-замыкания («\\n                        );») — сторож остался без предмета: {body}")
-            });
-        let off_body = &body[off_at..off_end];
-        for forbidden in ["cards", ".connections", "would_turn_off"] {
-            assert!(
-                !off_body.contains(forbidden),
-                "тело `off`-замыкания не вправе читать соседей заново НИКАКИМ путём — нашлось «{forbidden}»: {off_body}"
-            );
-        }
+        // Список сдвинулся МЕЖДУ снимком и ответом человека: «Сосед»
+        // встал на место «Другой» (индекс 1), выбор при этом не менялся.
+        let mut after = cfg_with(&["Сосед", "Другая"]);
+        after.connections.swap(0, 1);
+        assert_eq!(after.connections[1].name, "Сосед", "сценарий: «Сосед» теперь на ВТОРОМ месте");
+        assert_eq!(after.current().name, "Сосед", "текущая всё ещё «Сосед» — сдвинулось место в списке, а не выбор");
+        assert_ne!(
+            after.connections[0].id(),
+            off_ids[0],
+            "по старому индексу 0 после сдвига стоит уже «Другая» — опознание по месту указало бы на неё, а не на снятую"
+        );
+
+        assert!(
+            should_turn_off_current(&after.current().id(), &off_ids),
+            "снятую карточку опознаём по id() — где бы она ни оказалась в списке после снимка, а не по старому индексу"
+        );
     }
 
     /// Important 3 ревью задачи 4: опознание ПО ИМЕНИ путает одноимённые
@@ -6803,6 +6819,19 @@ mod tests {
     /// `into_any_element();`. Встречный ход выше стирает ровно эту
     /// подстроку из этого диапазона и красит второе утверждение красным,
     /// пока первое остаётся зелёным.
+    ///
+    /// **Чего этот сторож НЕ ловит (предел назван, а не замолчан — решение
+    /// координатора на круге 5).** Ревью нашло ВТОРОЙ встречный ход:
+    /// завести в пустой ветке ТЕНЕВОЙ `let header = div();` — текст
+    /// `.child(header)` остаётся на месте, диапазон не сдвигается, внешний
+    /// `header` по-прежнему занят соседней веткой (clippy молчит), а на
+    /// экране пусто и без плюса. От этого сторож не защищает — и ни от
+    /// любой другой перефразировки, где ТЕКСТ прежний, а ДАННЫЕ за ним
+    /// другие: сторож по исходнику судит по буквам, не по потоку данных.
+    /// Он защищает от СЛУЧАЙНОГО отката (переставили ветку, потеряли
+    /// подключение) — ровно та беда, ради которой он поставлен, — а не от
+    /// нарочно написанного обхода. Этого достаточно для его предмета;
+    /// большего он не обещает.
     #[test]
     fn the_plus_is_built_before_the_empty_branch_can_return_without_it() {
         let body = work_render_body();

@@ -272,6 +272,30 @@ pub struct EnrollmentData {
     ///
     /// `None` — ещё не показывали ничего (окна не было).
     pub door_shown: Option<(Option<String>, Vec<iroh::EndpointId>)>,
+    /// Видно ли окно человеку ПРЯМО СЕЙЧАС — кэш одного факта, а не второй
+    /// его опрос. Пишут его только [`EnrollmentData::question_became_visible`]
+    /// и [`EnrollmentData::question_became_hidden`] (наблюдатель видимости,
+    /// `window::show_window`); читает — `panel::note_question_on_screen`.
+    ///
+    /// **Найдено ревью круга 1 задачи 2 плана «Окно в okta-ui» (Critical).**
+    /// Прежде `note_question_on_screen` спрашивала платформу напрямую
+    /// (`AnyWindowHandle::update` → `Window::is_visible`), а это ломается
+    /// РЕЕНТЕРАНТНО: `update` вынимает окно из слота на время своей работы
+    /// (`gpui-pre/src/app.rs`), и вложенный зов изнутри уже идущего обновления
+    /// того же окна получает `Err`. Живая дорога ровно такая: щелчок
+    /// «Разрешить»/«Отклонить» у ПЕРВОЙ заявки очереди (диспетчер нажатия сам
+    /// работает внутри `update_window`) → `answer_request` →
+    /// `note_question_on_screen` — и тогда она узнавала бы про ВТОРУЮ заявку,
+    /// опрашивая платформу ИЗНУТРИ обновления окна. `unwrap_or(false)`
+    /// превращал этот законный отказ в «окно не видно» — и вторая заявка
+    /// вставала бы БЕЗ часов, с риском ответить на невиданный вопрос (ровно
+    /// то, что чинила задача 5 прошлой ветки).
+    ///
+    /// Лечится не починкой опроса, а его снятием: видимость знает один
+    /// носитель (это поле), и пишет его только наблюдатель платформы — тот
+    /// же путь, что и раньше ставил часы. Второй меры того же факта больше
+    /// нет.
+    pub window_visible: bool,
 }
 
 impl Default for EnrollmentData {
@@ -305,6 +329,7 @@ impl Default for EnrollmentData {
             question_shown: None,
             agent_clicks: [None; crate::editors::AGENTS.len()],
             door_shown: None,
+            window_visible: false,
         }
     }
 }
@@ -399,8 +424,16 @@ impl EnrollmentData {
     /// новый случай для той самой защиты. Спрятали окно и открыли снова — та же
     /// опасность, те же часы заново.
     ///
-    /// `false` — вопроса нет вовсе, и пускать нечего.
+    /// **И пишет `window_visible = true` безусловно** — независимо от того,
+    /// есть ли сейчас вопрос. Это тот самый единственный носитель факта
+    /// «видно ли окно», которым позже читает `note_question_on_screen`, не
+    /// спрашивая платформу сама (находка ревью круга 1, докстрока
+    /// `window_visible`).
+    ///
+    /// `false` — вопроса нет вовсе, и пускать часы нечего (но видимость всё
+    /// равно отмечена).
     pub fn question_became_visible(&mut self, now: Instant) -> bool {
+        self.window_visible = true;
         match &mut self.question_shown {
             Some((_, _, at)) => {
                 *at = Some(now);
@@ -429,9 +462,15 @@ impl EnrollmentData {
     /// просто без идущих часов; следующий `question_became_visible` пустит их
     /// заново, с чистого листа.
     ///
+    /// **И пишет `window_visible = false` безусловно** — зеркало
+    /// [`EnrollmentData::question_became_visible`], тот же единственный
+    /// носитель.
+    ///
     /// `false` — часов и так не было (вопроса нет вовсе либо он пришёл при
-    /// уже свёрнутом окне) — тогда гасить нечего, и кадра звать незачем.
+    /// уже свёрнутом окне) — тогда гасить нечего, и кадра звать незачем (но
+    /// видимость всё равно отмечена).
     pub fn question_became_hidden(&mut self) -> bool {
+        self.window_visible = false;
         match &mut self.question_shown {
             Some((_, _, at @ Some(_))) => {
                 *at = None;

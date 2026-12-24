@@ -6380,20 +6380,46 @@ mod tests {
         out
     }
 
+    /// Тело `fn render` именно у `Panel`, а не у соседней `Entity`-обёртки
+    /// с такой же первой строкой подписи.
+    ///
+    /// Короткая `fn_body("fn render(&mut self")` здесь не годится вовсе:
+    /// в файле этой подписью начинаются ЧЕТЫРЕ функции — `Chrome`,
+    /// `Work`, `PanelContent` и `Panel`, — и `fn_body` берёт ПЕРВОЕ
+    /// вхождение. У `Work::render` подпись не просто похожая, а
+    /// БУКВАЛЬНО та же строка, что у `Panel::render` (`fn render(&mut
+    /// self, _window: &mut Window, _cx: &mut Context<Self>) -> impl
+    /// IntoElement {`), и `Work` стоит в файле РАНЬШЕ — проверка по
+    /// целиком выписанной подписи резала тело `Work` (`div()`), а не
+    /// `Panel` (находка ревью круга 1 на эту же пробу: докстрока здесь
+    /// прежде называла соседями по подписи только `Chrome` и
+    /// `PanelContent` и была неверна — `Work` в перечень не попал, хотя
+    /// подпись у него совпадает один в один).
+    ///
+    /// Якорь здесь — `impl Render for Panel {`: в файле он один, и первый
+    /// `fn render` ПОСЛЕ него — ровно тот, что ищем, какой бы подписью ни
+    /// обзавелись соседи.
+    fn panel_render_body() -> String {
+        const SRC: &str = include_str!("panel.rs");
+        let anchor = "impl Render for Panel {";
+        let after = SRC.split_once(anchor).unwrap_or_else(|| panic!("в panel.rs нет «{anchor}» — сторож остался без предмета")).1;
+        let sig = "fn render(&mut self";
+        let from = after.find(sig).unwrap_or_else(|| panic!("внутри `impl Render for Panel` нет «{sig}»"));
+        let rest = &after[from + sig.len()..];
+        let to = ["\n    fn ", "\nfn ", "\n}"].iter().filter_map(|edge| rest.find(edge)).min().unwrap_or(rest.len());
+        strip_comments(&rest[..to])
+    }
+
     /// Задача 3 плана «Окно в okta-ui», шаг 1: середину, запас под панель и
     /// высоту полосы заголовка считает раскладка ящика
     /// (`okta_ui::shell::layout_with`, внутри `Shell::render`), а не эта
-    /// функция. Сторож читает тело `fn render(&mut self` именно у
-    /// `Panel` — сигнатура дана ЦЕЛИКОМ: в файле есть ещё два `render` с
-    /// той же первой строкой, у `Chrome` и у `PanelContent`, и короткая
-    /// подпись нашла бы чужое тело, не панели. Запрещённый список — тот же,
-    /// что `okta-ui/tests/the_shell_reads_the_layout.rs` стережёт у самого
-    /// ящика (образец этого сторожа).
+    /// функция. Запрещённый список — тот же, что `okta-ui/tests/
+    /// the_shell_reads_the_layout.rs` стережёт у самого ящика (образец
+    /// этого сторожа); границу тела режет `panel_render_body` выше, не
+    /// общая `fn_body` — довод там же.
     #[test]
     fn the_render_does_not_recompute_what_the_shell_already_laid_out() {
-        let body = strip_comments(fn_body(
-            "fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {",
-        ));
+        let body = panel_render_body();
         for forbidden in ["viewport -", "- panel_w", "viewport.width -", "- rail_w"] {
             assert!(!body.contains(forbidden), "середину считает `Shell`, а не отрисовка: в render нашлось «{forbidden}»: {body}");
         }

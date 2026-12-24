@@ -36,10 +36,14 @@ use crate::gui::window::{hide_window, title_bar, Where, PANEL_WIDTH};
 use crate::gui::{
     self, conn, head_parts, Busy, Dot, EnrollmentData, Kind, Line, LinkData, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which,
 };
+// Род и правило исключения — чужие носители (задачи 4 и 5 плана «Окно в
+// okta-ui»): `Work` ниже их только зовёт, своего перечня родов и своего
+// правила включения не заводит.
+use crate::gui::{exclusive, kinds};
 use crate::journal;
 use crate::session::State;
 use common::check::{Check, Outcome};
-use okta_ui::{PanelMode, Shell};
+use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Shell, Srv};
 // `Button` из `gpui_kit` зовём `KitButton`: имя `Button` ниже занято чистым
 // результатом `main_button` (задача 8 плана «Интерфейс») — у кнопки подвала
 // теперь есть и предмет, и подпись, и объяснение запертости, а не только то,
@@ -185,9 +189,9 @@ pub struct Panel {
     /// не годится — зовом самой себя из собственного `render` она ушла бы
     /// в бесконечный пересбор.
     chrome: Entity<Chrome>,
-    /// Середина окна — пустая, пока дерево соединений не переехало сюда
-    /// отдельной задачей (замысел, раздел «Середина — дерево соединений»);
-    /// висячая панель (`PanelMode::Over`) лежит поверх неё целиком.
+    /// Середина окна — дерево соединений по роду (замысел, раздел
+    /// «Середина — дерево соединений», задача 4 плана «Окно в okta-ui»).
+    /// Висячая панель (`PanelMode::Over`) лежит поверх неё целиком.
     work: Entity<Work>,
     /// Содержимое плавающей панели — тем же доводом, что `chrome` выше.
     content: Entity<PanelContent>,
@@ -3815,12 +3819,12 @@ impl Panel {
         // тем же обычаем, что поля `Fields` выше, — а не заново на каждой
         // отрисовке (так же заведены `Chrome`/`Rail`/`Work`/`Side` в витрине
         // ящика, `okta-ui/examples/gallery.rs`). `WeakEntity`, а не
-        // `Entity`: сильную ссылку назад на панель держат `chrome`/`content`
-        // сами, и парой сильных ссылок друг на друга они не отпустили бы
-        // друг друга никогда.
+        // `Entity`: сильную ссылку назад на панель держат `chrome`/`work`/
+        // `content` сами, и парой сильных ссылок друг на друга они не
+        // отпустили бы друг друга никогда.
         let weak = cx.weak_entity();
         let chrome = cx.new(|_| Chrome(weak.clone()));
-        let work = cx.new(|_| Work);
+        let work = cx.new(|_| Work(weak.clone()));
         let content = cx.new(|_| PanelContent(weak));
         Self {
             focus,
@@ -4974,15 +4978,203 @@ impl Render for Chrome {
     }
 }
 
-/// Середина окна — пока пустая: дерево соединений (замысел, раздел
-/// «Середина — дерево соединений») ждёт отдельной задачи. Висячая панель
-/// (`PanelMode::Over`) лежит поверх неё целиком, и пустому виду нечего
-/// нести — фон и так даёт сам `Shell` (`cx.theme().background`).
-struct Work;
+/// Положение дел листа — тем же цветом, что уже красит точку строки
+/// (`parts::dot`): `Dot` остаётся ЕДИНСТВЕННЫМ носителем факта, а `Mark` —
+/// только словарь ящика для его показа (задача 4 плана «Окно в okta-ui»).
+/// Матч исчерпывающий: четвёртого положения дел не бывает, и забытый
+/// случай обязан не собраться, а не промолчать.
+fn mark_of(d: Dot) -> Mark {
+    match d {
+        Dot::Off => Mark::Off,
+        Dot::Busy => Mark::Busy,
+        Dot::Up => Mark::Ok,
+        Dot::Down => Mark::Bad,
+        Dot::Warn => Mark::Warn,
+    }
+}
+
+/// Выключить ли главную связь, когда закрылся диалог включения: сравнение
+/// по `id()`, а не по месту в списке (разбор задачи 5, «Твоё обязательство
+/// по ключам»). Список может сдвинуться между открытием диалога и нажатием
+/// «Включить» (фоновый `adopt_cfg`), индекс — устареть, а ключ карточки
+/// (`Connection::id()`, `cfg.rs:1923`) — нет.
+fn should_turn_off_current(current_id: &crate::cfg::CardId, off_ids: &[crate::cfg::CardId]) -> bool {
+    off_ids.contains(current_id)
+}
+
+/// Середина окна — дерево соединений по роду (замысел, раздел «Середина —
+/// дерево соединений», задача 4 плана «Окно в okta-ui»): узел —
+/// `okta_ui::Srv` на род (`kinds::group`, тот же носитель, которым подчиняется
+/// транспорт, — второго перечня родов здесь нет), лист — `okta_ui::Leaf` на
+/// карточку.
+///
+/// Держит слабую ссылку на `Panel` тем же приёмом, что `Chrome`/
+/// `PanelContent` выше: щелчок по листу выбирает строку (`Panel::select`,
+/// тот же вопрос про несохранённую правку, что у списка панели сегодня), а
+/// свич листа зовёт правило включения по роду
+/// (`exclusive::ask_before_turning_on`, задача 5).
+struct Work(WeakEntity<Panel>);
 
 impl Render for Work {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(panel) = self.0.upgrade() else { return div().into_any_element() };
+        let cfg = cx.global::<Ui>().cfg.clone();
+        let selected = panel.read(cx).selected.clone();
+
+        if cfg.connections.is_empty() {
+            // Пустоты без слов не бывает (шаг 5 брифа задачи 4). Факт — той
+            // же строкой, что и у онбординга (`ONBOARDING_ASK`, один
+            // носитель), приглашение зовёт ТОТ ЖЕ орган добавления, что
+            // стоит у заголовка раздела ниже, а не выдумывает второй.
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .child(div().text_color(cx.theme().muted_foreground).child(ONBOARDING_ASK))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Заведите первое плюсом у заголовка."),
+                )
+                .into_any_element();
+        }
+
+        let current_name = cfg.current().name.clone();
+        let state = conn(cx).link.clone();
+        let link_now = {
+            let current_name = current_name.clone();
+            let state = state.clone();
+            move |name: &str| link::transport_of(&current_name, &state, name)
+        };
+
+        let mut add_menu = Menu::new("add-link-menu")
+            .trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение"))
+            .right();
+        for (label, role) in link::topology_answers() {
+            add_menu = add_menu.item(label, move |window, cx| add_link(window, cx, role));
+        }
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(div().text_size(okta_ui::theme::size::SECTION).child("Соединения"))
+            .child(add_menu);
+
+        let mut col = v_flex().gap_2().child(header);
+        for (kind, members) in kinds::group(&cfg.connections) {
+            let (kind_name, _) = link::topology_answers()[kind];
+            let mut srv =
+                Srv::new(SharedString::from(format!("kind-{kind}")), kind_name).note(link::kind_note(members.len())).open(true);
+            for i in members {
+                let c = &cfg.connections[i];
+                let name = c.name.clone();
+                let l = link_now(&name);
+                let enroll = enroll_facts(cx.global::<Ui>(), conn(cx), gui::enrollment(cx), &name);
+                // Признак «текущее» — тем же сравнением УКАЗАТЕЛЕЙ, что у
+                // `link::list` (не по имени): две карточки с одним именем,
+                // правленные руками, не обязаны обе зваться текущей.
+                let row = link::row(&cfg, c, std::ptr::eq(c, cfg.current()), l.as_ref(), &enroll);
+                let is_on = l.is_some_and(|s| s.is_on());
+
+                let mut leaf = Leaf::new(SharedString::from(format!("leaf-{i}")), name.clone())
+                    .mark(mark_of(row.dot))
+                    .current(selected == name)
+                    .switch(is_on);
+                if let Some(base) = row.base.clone() {
+                    leaf = leaf.note(base);
+                }
+
+                leaf = leaf.on_click({
+                    let panel = panel.clone();
+                    let cfg = cfg.clone();
+                    let name = name.clone();
+                    move |_event, window, cx| {
+                        if panel.read(cx).selected == name {
+                            // Щелчок по уже выбранному листу — не переход:
+                            // переспрашивать несохранённую правку не о чем.
+                            return;
+                        }
+                        if let Some((message, detail)) = leave_question(panel.read(cx).dirty_now(cx)) {
+                            let panel = panel.clone();
+                            let cfg = cfg.clone();
+                            let name = name.clone();
+                            gui::ask_yes_no(window, cx, message, detail, "Да, перейти", "Остаться", true, move |window, cx| {
+                                panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
+                            });
+                        } else {
+                            panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
+                        }
+                    }
+                });
+
+                // Включение/выключение листа — правило задачи 5
+                // (`exclusive::would_turn_off`/`ask_before_turning_on`: кого
+                // коснётся). Этот модуль знает только механику переключения:
+                // «включить» — сделать карточку текущей и поднять связь
+                // (`gui::toggle_link`/`gui::tray::request_switch_current`,
+                // ровно то же, чем сегодня распоряжается подвал через
+                // `LinkAct::Toggle`/`LinkAct::MakeCurrent`); «выключить» —
+                // погасить связь. Второго транспорта это не заводит: не-цель
+                // замысла («Деловая логика, транспорт... не трогаются»).
+                leaf = leaf.on_switch({
+                    let cards = cfg.connections.clone();
+                    let current_name = current_name.clone();
+                    let state = state.clone();
+                    let name = name.clone();
+                    let turning_on = i;
+                    move |on, window, cx| {
+                        if !*on {
+                            // Выключение не спрашивает никогда (правило
+                            // задачи 4, раздел «Правило внутри узла
+                            // названо»): оно ничего не отнимает.
+                            gui::toggle_link(cx);
+                            return;
+                        }
+                        let link_now = {
+                            let current_name = current_name.clone();
+                            let state = state.clone();
+                            move |n: &str| link::transport_of(&current_name, &state, n)
+                        };
+                        // Снимок соседей — по `id()`, СРАЗУ после
+                        // `would_turn_off` и ДО открытия диалога (разбор
+                        // задачи 5, «Твоё обязательство по ключам»): список
+                        // может сдвинуться, пока человек отвечает.
+                        let off_ids: Vec<crate::cfg::CardId> =
+                            exclusive::would_turn_off(&cards, turning_on, &link_now).into_iter().map(|j| cards[j].id()).collect();
+                        let name_on = name.clone();
+                        exclusive::ask_before_turning_on(
+                            window,
+                            cx,
+                            &cards,
+                            turning_on,
+                            &link_now,
+                            move |cx| {
+                                let current = cx.global::<Ui>().cfg.current().name.clone();
+                                if name_on == current {
+                                    gui::toggle_link(cx);
+                                } else {
+                                    gui::tray::request_switch_current(cx, &name_on);
+                                }
+                            },
+                            move |_stale_indices, cx| {
+                                // Индекс, который отдаёт правило, может быть
+                                // устаревшим — свежую текущую ищем по id(),
+                                // не по месту в списке.
+                                if should_turn_off_current(&cx.global::<Ui>().cfg.current().id(), &off_ids) {
+                                    gui::toggle_link(cx);
+                                }
+                            },
+                        );
+                    }
+                });
+
+                srv = srv.child(leaf);
+            }
+            col = col.child(srv);
+        }
+        col.into_any_element()
     }
 }
 
@@ -6357,15 +6549,18 @@ mod tests {
     /// Короткая `fn_body("fn render(&mut self")` здесь не годится вовсе:
     /// в файле этой подписью начинаются ЧЕТЫРЕ функции — `Chrome`,
     /// `Work`, `PanelContent` и `Panel`, — и `fn_body` берёт ПЕРВОЕ
-    /// вхождение. У `Work::render` подпись не просто похожая, а
-    /// БУКВАЛЬНО та же строка, что у `Panel::render` (`fn render(&mut
-    /// self, _window: &mut Window, _cx: &mut Context<Self>) -> impl
-    /// IntoElement {`), и `Work` стоит в файле РАНЬШЕ — проверка по
+    /// вхождение. До задачи 4 у `Work::render` подпись была не просто
+    /// похожая, а БУКВАЛЬНО та же строка, что у `Panel::render` (`fn
+    /// render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) ->
+    /// impl IntoElement {`), и `Work` стоял в файле РАНЬШЕ — проверка по
     /// целиком выписанной подписи резала тело `Work` (`div()`), а не
     /// `Panel` (находка ревью круга 1 на эту же пробу: докстрока здесь
     /// прежде называла соседями по подписи только `Chrome` и
     /// `PanelContent` и была неверна — `Work` в перечень не попал, хотя
-    /// подпись у него совпадает один в один).
+    /// подпись у него совпадала один в один). Задача 4 отняла у `Work`
+    /// второе подчёркивание (`cx`, не `_cx`, — тело зовёт его), и строки
+    /// расходятся уже по первому отличию, но якорь ниже от этого не
+    /// слабее: он не зависит от того, совпали подписи или разошлись.
     ///
     /// Якорь здесь — `impl Render for Panel {`: в файле он один, и первый
     /// `fn render` ПОСЛЕ него — ровно тот, что ищем, какой бы подписью ни
@@ -6394,6 +6589,83 @@ mod tests {
         for forbidden in ["viewport -", "- panel_w", "viewport.width -", "- rail_w"] {
             assert!(!body.contains(forbidden), "середину считает `Shell`, а не отрисовка: в render нашлось «{forbidden}»: {body}");
         }
+    }
+
+    /// Тело `Work::render` из собственного исходника — тем же приёмом, что
+    /// `panel_render_body`: живого окна в прогоне нет (щелчки мимо окна не
+    /// доходят), и устройство читается текстом. Якорь — `impl Render for
+    /// Work {`, он в файле один.
+    fn work_render_body() -> String {
+        const SRC: &str = include_str!("panel.rs");
+        let anchor = "impl Render for Work {";
+        let after = SRC.split_once(anchor).unwrap_or_else(|| panic!("в panel.rs нет «{anchor}» — сторож остался без предмета")).1;
+        let sig = "fn render(&mut self";
+        let from = after.find(sig).unwrap_or_else(|| panic!("внутри `impl Render for Work` нет «{sig}»"));
+        let rest = &after[from + sig.len()..];
+        let to = ["\n    fn ", "\nfn ", "\n}"].iter().filter_map(|edge| rest.find(edge)).min().unwrap_or(rest.len());
+        strip_comments(&rest[..to])
+    }
+
+    /// Шаг 5 брифа задачи 4: пустоты без слов не бывает. Факт — ТОЙ ЖЕ
+    /// строкой, что у онбординга (`ONBOARDING_ASK`, один носитель, а не
+    /// вторая копия того же факта), приглашение адресует к тому же органу
+    /// добавления, что стоит у заголовка раздела, а не выдумывает другой.
+    #[test]
+    fn the_empty_tree_says_there_is_nothing_and_points_at_the_plus() {
+        let body = work_render_body();
+        assert!(body.contains("ONBOARDING_ASK"), "пустая середина обязана звать ту же строку, что онбординг, а не заводить вторую: {body}");
+        assert!(body.contains("плюсом у заголовка"), "пустота зовёт тем же органом добавления, а не выдумывает другой: {body}");
+    }
+
+    /// Своего перечня родов `Work` не заводит (брифа задачи 4: «своего
+    /// перечня родов не заводить»; та же находка — пятый носитель рода на
+    /// этой ветке, пойманный ревью задачи 4/5 Ruling 18). Дерево обязано
+    /// брать род у `kinds::group`, а не у своего чтения `mode`/`role()`.
+    #[test]
+    fn the_tree_groups_by_the_one_reader_of_kind() {
+        let body = work_render_body();
+        assert!(body.contains("kinds::group"), "дерево обязано брать род у `kinds::group`: {body}");
+        for forbidden in ["c.mode ==", ".role()", "match c.mode"] {
+            assert!(!body.contains(forbidden), "второе чтение рода нашлось прямо в `Work::render`: «{forbidden}»: {body}");
+        }
+    }
+
+    /// Матч `mark_of` исчерпывающий (нет `_`), и проба держит ровно то
+    /// сопоставление, которым уже красит точку строки `parts::dot` —
+    /// второго словаря цвета по тому же факту не заводим.
+    #[test]
+    fn mark_of_keeps_the_same_colour_dot_already_means() {
+        let pairs = [(Dot::Off, Mark::Off), (Dot::Busy, Mark::Busy), (Dot::Up, Mark::Ok), (Dot::Down, Mark::Bad), (Dot::Warn, Mark::Warn)];
+        for (d, m) in pairs {
+            assert_eq!(mark_of(d), m, "{d:?} обязан показываться как {m:?}");
+        }
+    }
+
+    /// Разбор задачи 5, «Твоё обязательство по ключам» — проба на сдвиг:
+    /// список сдвинулся МЕЖДУ открытием диалога включения и нажатием
+    /// «Включить» (фоновый `adopt_cfg`). Снимок по старому ИНДЕКСУ указал
+    /// бы теперь на чужую карточку; снимок по `id()` — нет, потому что
+    /// `id()` не зависит от места в списке.
+    #[test]
+    fn should_turn_off_current_tracks_the_card_by_id_through_a_reorder() {
+        let mut cfg = cfg_with(&["Сосед", "Другая"]);
+        // Диалог открылся, когда «Сосед» стояла первой и была текущей:
+        // снимок берёт её `id()` в этот самый момент.
+        let off_ids = vec![cfg.connections[0].id()];
+        assert!(
+            should_turn_off_current(&cfg.current().id(), &off_ids),
+            "пока список не сдвинулся, сравнение по id() верно и так"
+        );
+
+        // Пока человек отвечал на вопрос, список сдвинулся: «Сосед» встала
+        // на второе место, но осталась ТЕКУЩЕЙ — выбор человек не менял.
+        cfg.connections.swap(0, 1);
+        assert_eq!(cfg.current().name, "Сосед", "текущая всё ещё «Сосед»: сдвинулось место в списке, а не выбор");
+        assert_ne!(cfg.connections[0].id(), off_ids[0], "по месту 0 после сдвига стоит уже ДРУГАЯ карточка — старый индекс соврал бы");
+        assert!(
+            should_turn_off_current(&cfg.current().id(), &off_ids),
+            "по id() снимок всё ещё находит ТУ ЖЕ карточку, где бы она ни встала в списке — без этого защиты нет, есть только обещание"
+        );
     }
 
     /// Задача 2 плана «Интерфейс», Review Focus: соединение удалили в файле,

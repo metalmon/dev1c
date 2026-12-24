@@ -262,7 +262,10 @@ fn minutes(n: u64) -> &'static str {
     plural(n, "минуту", "минуты", "минут")
 }
 
-fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+/// `pub(crate)`, а не частной: задача 4 плана «Окно в okta-ui» склоняет тот
+/// же счёт у подписи узла дерева соединений (`link::kind_note`) — второй
+/// функции русского склонения рядом не заводим.
+pub(crate) fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     let (last, two) = (n % 10, n % 100);
     if (11..=14).contains(&two) {
         return many;

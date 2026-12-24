@@ -3140,7 +3140,16 @@ fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
                 (ui.cfg.clone(), ui.panel.clone())
             };
             if let Some(p) = panel {
-                p.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
+                p.update(cx, |this, cx| {
+                    this.select(&cfg, &name, window, cx);
+                    // Мелочь ревью задачи 6 (решено, не только названо):
+                    // свежая карточка — восемь пустых полей, и чтение
+                    // (`read_card`) предложило бы их прочитать, хотя читать
+                    // ещё нечего. Новая карточка открывается сразу в
+                    // правке — `expanded`, то самое поле, которым ЭТУ же
+                    // развилку решает `link_view`, второго не заводим.
+                    this.expanded = true;
+                });
             }
         }
         Err(e) => gui::note_line(cx, Line { kind: Kind::Fail, text: e }),
@@ -3623,13 +3632,19 @@ fn masked_password(password: &str) -> &'static str {
 /// Пары карточки связи ДЛЯ ЧТЕНИЯ — порядок замысла (раздел «Карточка
 /// связи»): «Это соединение», «База и агенты» (только если у соединения
 /// есть вторая сторона — `Combo::has_other_side`), «База», «Пользователь
-/// базы», «Пароль» (эти три — только когда база здесь, через `shown_fields`,
-/// тот же единственный читатель, что у формы правки), «Публикация базы»
-/// (только когда переключатель вообще есть — `publication_switch_label`),
-/// «Профиль», «Папка документов» (подпись зависит от набора инструментов —
-/// `folder_label`). Видимость каждой пары решает тот же читатель, что и у
-/// формы правки — здесь нет второго условия ни для одной из них (правило
-/// «один факт — один носитель»).
+/// базы», «Пароль», «Адрес публикации» (эти четыре — только когда
+/// соответствующее поле несёт `shown_fields`, тот же единственный читатель,
+/// что у формы правки, и ТОЛЬКО он — без своего условия рядом хоть для
+/// одного из четырёх), «Публикация базы» (только когда переключатель
+/// вообще есть — `publication_switch_label`), «Профиль», «Папка документов»
+/// (подпись зависит от набора инструментов — `folder_label`).
+///
+/// **«Адрес публикации» — находка Important 3 ревью: поле было в
+/// `shown_fields` (пятое из пяти), а здесь не читалось вовсе.** Значение —
+/// через `shown_base_url`, ту же функцию, что уже отвечает за него в форме
+/// правки (`field("http://localhost/Buh", shown_base_url(&host), …)`), а не
+/// сырой `c.base_url`: иначе читатель значения разошёлся бы с читателем
+/// видимости на той же оси «выведенный адрес не выдумываем».
 fn card_pairs(c: &Connection) -> Vec<CardPair> {
     let shown = shown_fields(c);
     let mut out = vec![CardPair::new("Это соединение", role_switch_label(c)).prose()];
@@ -3645,6 +3660,9 @@ fn card_pairs(c: &Connection) -> Vec<CardPair> {
     }
     if shown.contains(&"db_password") {
         out.push(CardPair::new("Пароль", masked_password(&c.db_password)));
+    }
+    if shown.contains(&"base_url") {
+        out.push(CardPair::new("Адрес публикации", shown_base_url(c)).wrap());
     }
     if let Some(label) = publication_switch_label(c) {
         out.push(CardPair::new("Публикация базы", label).prose());
@@ -3662,29 +3680,6 @@ fn card_pairs(c: &Connection) -> Vec<CardPair> {
     out
 }
 
-/// Высота одной строки `Rows` — не придумана заново здесь, а выведена из
-/// двух чисел замысла: «Чтение занимает ~440» (раздел «Панель не
-/// прокручивается») и восемь полей самой плотной карточки (раздел «Зачем»:
-/// «карточка на восемь полей») — это ДВЕ разные цитаты замысла, не одна, и
-/// их связь («те самые 440 — от тех самых восьми») — моя связка, а не
-/// второй отдельный замер.
-const ROW_HEIGHT: f32 = 440.0 / 8.0;
-
-/// Бюджет тела панели при окне 720 — то же число замысла («Телу панели при
-/// окне 720 достаётся около 501»).
-const PANEL_BODY_HEIGHT: f32 = 501.0;
-
-/// Оценка высоты, которую «Чтение» займёт в теле панели, — по числу пар.
-/// Не точный рендер (живого окна в пробе нет), а оценка тем же приёмом, что
-/// `window::height_on` считает высоту окна: число умножить на измеренную
-/// константу. Прокрутки у панели нет (замысел, «Панель не прокручивается»),
-/// поэтому перевес сверх [`PANEL_BODY_HEIGHT`] обрежет строки молча — это и
-/// стережёт проба `the_densest_card_reading_fits_the_panel_body`, а на
-/// живых данных — `debug_assert!` в `read_card`.
-fn estimated_card_height(c: &Connection) -> f32 {
-    card_pairs(c).len() as f32 * ROW_HEIGHT
-}
-
 /// Пары карточки связи для чтения — тонкая обёртка `card_pairs` над
 /// `okta_ui::Rows` (имя слева, значение справа; моноширинным — пути, ключи и
 /// числа, проза — обычным начертанием, `Row::prose`). Порядок и видимость
@@ -3696,15 +3691,27 @@ pub fn card_rows(c: &Connection) -> Rows {
         .fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
 }
 
-/// Меню «⋮» карточки связи в режиме чтения — править, открыть папку, сделать
-/// текущей, удалить (замысел, раздел «Панель»). «Сделать текущей» и «Удалить
-/// соединение» не заводят нового пути: оба идут через `run_link_act`, тем же
-/// кодом и теми же подтверждениями (вопрос перед удалением, отказ под идущей
-/// операцией), что и у сегодняшнего меню строки (`link_menu`,
-/// `LinkAct::MakeCurrent`/`LinkAct::Delete`). Решение владельца 24.12: понятие
-/// «текущего» уходит из замысла будущей задачей, а не заводится здесь заново
-/// — этот пункт уже есть в сегодняшнем коде, и новая панель лишь дотягивается
-/// до того же зовущего, не изобретая второго.
+/// Есть ли у карточки папка, которую вообще можно открыть. Закон окна
+/// («нечего предложить — слот пуст») требует не рисовать пункт меню «Открыть
+/// папку» вовсе, когда открывать нечего: пустой путь, переданный системе
+/// (`explorer ""`), не отказывает — он открывает человеку ПРОИЗВОЛЬНОЕ окно
+/// (находка мелочи ревью), то есть молчаливо врёт о том, что сделал.
+fn has_project_folder(c: &Connection) -> bool {
+    !c.project.trim().is_empty()
+}
+
+/// Меню «⋮» карточки связи в режиме чтения — править, открыть папку (только
+/// если она есть, `has_project_folder`), удалить. «Удалить соединение» не
+/// заводит нового пути: он идёт через `run_link_act`, тем же кодом и теми же
+/// подтверждениями (вопрос перед удалением, отказ под идущей операцией), что
+/// и у сегодняшнего меню строки (`link_menu`, `LinkAct::Delete`).
+///
+/// **«Сделать текущей» здесь НЕТ — Ruling 25.** Понятие «текущего» решено
+/// снимать из кода и файла целиком; заводить ему ВТОРОГО зовущего в НОВОМ
+/// органе (пусть и зовущего тот же `run_link_act`) значило бы расширять то,
+/// что завтра придётся сносить, да ещё и новыми словами («Сделать текущей»
+/// против «Сделать текущим» у `link_menu`) — старое меню строки это действие
+/// несёт и останется им, до задачи, которая снимает понятие целиком.
 ///
 /// Имя передаётся строкой, а не берётся по `id()`: панель читает/правит
 /// карточку, которую сейчас показывает, тем же способом, каким её сегодня
@@ -3713,27 +3720,36 @@ pub fn card_rows(c: &Connection) -> Rows {
 /// захваченный при сборке меню, — тем же доводом, каким `neighbours_to_
 /// turn_off`/`should_turn_off_current` (задача 4) ищут карточку по свежему
 /// состоянию, а не по снимку на момент открытия.
-pub fn card_menu(name: &str, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> Menu {
-    let folder_name = name.to_string();
-    let make_current_name = name.to_string();
-    let delete_name = name.to_string();
-    Menu::new("card-menu")
-        .right()
-        .item("Править", on_edit)
-        .item("Открыть папку", move |_window, cx| {
+pub fn card_menu(c: &Connection, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> Menu {
+    let folder_name = c.name.clone();
+    let delete_name = c.name.clone();
+    let mut menu = Menu::new("card-menu").right().item("Править", on_edit);
+    if has_project_folder(c) {
+        menu = menu.item("Открыть папку", move |_window, cx| {
             if let Some(path) = cx.global::<Ui>().cfg.by_name(&folder_name).map(|c| c.project.clone()) {
                 gui::open_path(cx, std::path::Path::new(&path));
             }
-        })
-        .item("Сделать текущей", move |window, cx| run_link_act(window, cx, LinkAct::MakeCurrent, &make_current_name))
-        // Необратимое — последним (тот же закон, что у `link_menu`).
-        .danger("Удалить соединение", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
+        });
+    }
+    // Необратимое — последним (тот же закон, что у `link_menu`).
+    menu.danger("Удалить соединение", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
 }
 
 /// Панель «Связь» в режиме чтения: шапка (имя, меню «⋮», крестик), тело —
-/// `card_rows`, подвал — только возврат. Кнопки действия в подвале у чтения
-/// нет: у таких панелей её и не бывает (`okta_ui/src/panel.rs`: «Кнопка
-/// внизу одна… у таких панелей её нет вовсе»).
+/// `card_rows`. Подвала нет вовсе — у чтения нет ни хода назад (панель
+/// висит всегда, `PanelMode::Over`, возвращаться некуда), ни значимого
+/// действия, а `okta_ui::Panel` рисует крестик и так, своей шапкой (не
+/// обещание этой функции, а закон ящика: «крестик есть всегда — кроме
+/// правки имени»).
+///
+/// **`on_close`/`on_back` здесь НЕ заводятся — Important 1 ревью.** Прежняя
+/// редакция заводила оба и тем самым включала `shows_foot()` у
+/// `okta_ui::Panel` (ящик: `action.is_some() || on_back.is_some()`) — второй
+/// подвал поверх прежнего (`Panel::body`, `foot_actions`), и оба крестика
+/// (этот и у полосы заголовка) звали один и тот же `hide_window`. У чтения
+/// подвала нет, и крестик карточки сегодня бездействует — ответ на «куда
+/// он ведёт» это не новая механика, а задача, которая решит, нужна ли она
+/// вообще отдельно от крестика полосы заголовка.
 ///
 /// **Правка имени в заголовке сюда не входит.** `on_rename`/`on_rename_
 /// start`/`on_rename_cancel`/`name_field` просят состояние, которое живёт
@@ -3747,29 +3763,77 @@ pub fn card_menu(name: &str, on_edit: impl Fn(&mut Window, &mut App) + 'static) 
 ///
 /// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
 /// докстроку импорта вверху).
+pub fn read_card(c: &Connection, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> okta_ui::Panel {
+    okta_ui::Panel::new(c.name.clone()).crumb("Соединение").menu(card_menu(c, on_edit)).child(card_rows(c))
+}
+
+/// Какой вид показывает тело вкладки «Связь» — чистая функция от того же,
+/// от чего он и правда зависит (Important 2 ревью: развилка видимо
+/// решалась внутри `match tab` и глазами не проверялась — тот же долг,
+/// который этот файл сам называет у `card_view` строкой выше: «иначе
+/// порядок списка… проверялись бы только глазами»).
 ///
-/// `debug_assert!` внизу — настоящая проверка на реальной карточке при
-/// каждой отрисовке (в отладочной сборке), не только проба: панель не
-/// прокручивается, и если когда-нибудь появится карточка с набором полей
-/// гуще, чем сегодняшние восемь, лист узнает об этом здесь, а не из
-/// молчаливо обрезанного экрана у владельца.
-pub fn read_card(
-    c: &Connection,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_edit: impl Fn(&mut Window, &mut App) + 'static,
-) -> okta_ui::Panel {
-    debug_assert!(
-        estimated_card_height(c) <= PANEL_BODY_HEIGHT,
-        "высота чтения карточки «{}» перевалила за тело панели — прокрутки у панели нет, новая пара обрежется молча",
-        c.name
-    );
-    okta_ui::Panel::new(c.name.clone())
-        .crumb("Соединение")
-        .menu(card_menu(&c.name, on_edit))
-        .on_close(on_close)
-        .on_back(on_back)
-        .child(card_rows(c))
+/// Список — не потому, что чтения не существует, а по ТРЁМ разным причинам
+/// разом, и каждая здесь своя ветвь, а не слитое условие:
+/// - список пуст (`link::onboarding_shown`, тот же читатель, которым уже
+///   решает это `link_body` — второй меры пустого списка здесь не заводим);
+/// - идёт правка (`expanded`);
+/// - в полях есть несохранённое (`dirty`, Important 4 ревью: чтение
+///   собрано из сохранённой карточки, `resolve_selected`/`cfg`, и ПОКАЗЫВАЕТ
+///   ЧУЖИЕ, старые значения, пока «Сохранить» горит над набранным — решение
+///   исполнителя: не пускать чтение на экран, пока карточка грязная, а не
+///   звать ЕЩЁ один диалог поверх уже решённого `leave_question` у перехода
+///   между строками).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkView {
+    /// Прежний инлайн-список, нетронутый.
+    List,
+    /// Одна открытая карточка, `read_card`.
+    Reading,
+}
+
+fn link_view(cfg: &cfg::Cfg, expanded: bool, dirty: bool) -> LinkView {
+    if link::onboarding_shown(cfg) || expanded || dirty {
+        LinkView::List
+    } else {
+        LinkView::Reading
+    }
+}
+
+/// Бюджет высоты «Чтения» — ТОЛЬКО для проб, `#[cfg(test)]` (находка
+/// ревью: в выпуске эта арифметика не звана никем, и `debug_assert!`,
+/// который раньше тут стоял, был вторым носителем того же факта, что уже
+/// стережёт проба `the_densest_card_reading_fits_the_panel_body`, — и к
+/// тому же единственным, кто исполнялся бы вообще: у владельца в комплекте
+/// `debug_assertions` нет, значит «сама себя стережёт» не исполнялась бы
+/// никогда, а в отладочной сборке уронила бы окно тому, кто и так увидел
+/// бы обрезанный экран).
+///
+/// Высота одной строки `Rows` — не придумана заново здесь, а выведена из
+/// двух чисел замысла: «Чтение занимает ~440» (раздел «Панель не
+/// прокручивается») и восемь полей самой плотной карточки ДО находки
+/// Important 3 (раздел «Зачем»: «карточка на восемь полей») — это ДВЕ
+/// разные цитаты замысла, не одна, и их связь («те самые 440 — от тех
+/// самых восьми») — моя связка, а не второй отдельный замер. После
+/// Important 3 плотная карточка несёт девятую пару («Адрес публикации»):
+/// оценка по этой же константе (9×55=495) всё ещё в бюджете, у которого
+/// запас сузился до 6 точек — названо прямо в отчёте, а не спрятано.
+#[cfg(test)]
+const ROW_HEIGHT: f32 = 440.0 / 8.0;
+
+/// Бюджет тела панели при окне 720 — то же число замысла («Телу панели при
+/// окне 720 достаётся около 501»). `#[cfg(test)]` — тем же доводом, что у
+/// `ROW_HEIGHT` выше.
+#[cfg(test)]
+const PANEL_BODY_HEIGHT: f32 = 501.0;
+
+/// Оценка высоты, которую «Чтение» займёт в теле панели, — по числу пар.
+/// Не точный рендер (живого окна в пробе нет), а оценка тем же приёмом, что
+/// `window::height_on` считает высоту окна: число умножить на измеренную
+/// константу. `#[cfg(test)]` — тем же доводом, что у `ROW_HEIGHT` выше.
+#[cfg(test)]
+fn estimated_card_height(c: &Connection) -> f32 {
+    card_pairs(c).len() as f32 * ROW_HEIGHT
 }
 
 // `card_title` и `NO_BASE_TITLE` сняты 10.11. Заголовок карточки выводился из каталога базы, пока имени у соединения не было негде
@@ -5615,10 +5679,21 @@ impl Panel {
         // соединение в продукте нет — связь одна и принадлежит текущему
         // (`link::transport_of`, одно выражение этого правила на отрисовку и
         // на снимок управляющей двери).
+        // Снимок настроек — один клон на весь разбор вкладки «Связь»: его
+        // читают и `items` (список), и `view` (развилка чтение/список), и
+        // сама отрисовка матча ниже. Второго `cfg.clone()` в этой функции
+        // больше нет (мелочь ревью задачи 6, круг починки 2).
+        let cfg = cx.global::<Ui>().cfg.clone();
+        // Какой вид показывает «Связь» — чистая функция, `link_view`
+        // (Important 2 ревью): пустой список, правка (`expanded`) или
+        // несохранённое (`dirty`, Important 4 ревью) ведут на прежний
+        // список, а не на `read_card`. Считается ОДИН раз и дальше только
+        // читается — и развилкой матча, и гашением старого подвала внизу
+        // этой же функции, чтобы не завести вторую меру одного вопроса.
+        let view = link_view(&cfg, self.expanded, dirty != Dirty::No);
         let items = {
-            let current = cx.global::<Ui>().cfg.current().name.clone();
+            let current = cfg.current().name.clone();
             let state = link.clone();
-            let cfg = cx.global::<Ui>().cfg.clone();
             // Факты зачисления, в отличие от состояния связи, заглушкой НЕ
             // приходят: они у каждой карточки свои (своя заявка, свой код,
             // свои зачисленные) и живут в `Ui`, а не в одном сеансе на
@@ -5705,30 +5780,18 @@ impl Panel {
             // `self.expanded = true`) — возможностей, которых у `card_rows`
             // сегодня нет (код подключения, агентский ключ, разрешения,
             // «+ Новое соединение»), терять нельзя, а форма правки (задача
-            // 7) ещё не начата. Пустой список — тоже старый путь: там живёт
-            // экран онбординга (`Body::Ask`/`Body::Answer`), и у `read_card`
-            // нет карточки, которую можно было бы показать вместо него.
-            gui::Tab::Link if !cx.global::<Ui>().cfg.connections.is_empty() && !self.expanded => {
-                let cfg = cx.global::<Ui>().cfg.clone();
+            // 7) ещё не начата. Развилка — чистая `link_view` (Important 2
+            // ревью), посчитана один раз выше и здесь только читается.
+            gui::Tab::Link if view == LinkView::Reading => {
                 let selected = resolve_selected(&cfg, &self.selected).clone();
-                read_card(
-                    &selected,
-                    // Крестик и возврат — оба «выход» из чтения. Своей
-                    // истории ходов у карточки нет (она живёт в полосе
-                    // заголовка, `Panel::go_back`/`go_forward`), и пока
-                    // самый честный ответ — спрятать окно, тем же путём,
-                    // что и `Esc` вне правки имени.
-                    |_, window, cx| hide_window(window, cx),
-                    |_, window, cx| hide_window(window, cx),
-                    |_window, cx| {
-                        if let Some(panel) = cx.global::<Ui>().panel.clone() {
-                            panel.update(cx, |this, cx| {
-                                this.expanded = true;
-                                cx.notify();
-                            });
-                        }
-                    },
-                )
+                read_card(&selected, |_window, cx| {
+                    if let Some(panel) = cx.global::<Ui>().panel.clone() {
+                        panel.update(cx, |this, cx| {
+                            this.expanded = true;
+                            cx.notify();
+                        });
+                    }
+                })
                 .into_any_element()
             }
             gui::Tab::Link => Self::scrolled("link", &self.link_scroll, {
@@ -6123,6 +6186,14 @@ impl Panel {
             }
         };
 
+        // Важно: тот же `view`, что решил развилку матча выше — второй
+        // меры этого вопроса здесь не заводим (Important 1 ревью: прежняя
+        // редакция строила у `read_card` СВОЙ подвал поверх старого
+        // `foot_actions` и СВОЙ крестик поверх крестика полосы заголовка —
+        // у чтения нет ни того, ни другого, и полоса состояния с ним
+        // рядом тоже лишняя: имя карточки уже в шапке `read_card`).
+        let reading_now = tab == gui::Tab::Link && view == LinkView::Reading;
+
         // Подвал: ровно одна акцентная кнопка главного действия, остальное —
         // в меню «Ещё» (как в 1С и в Fluent): значок — три линии (Lucide
         // `menu`, лежит в icons/, ISC). Трём кнопкам в 348 px места не было.
@@ -6395,7 +6466,12 @@ impl Panel {
                         }),
                 )
             })
-            .when(asking.is_none(), |d| d.child(status))
+            // Карточка состояния — про МАШИНУ (включено ли обслуживание), а
+            // у чтения своя шапка уже называет СОЕДИНЕНИЕ (`read_card`,
+            // `okta_ui::Panel::new(c.name…)`) — два разных предмета рядом
+            // читались бы одним (Important 1 ревью), и здесь это снято тем
+            // же `reading_now`, что гасит и старый подвал ниже.
+            .when(asking.is_none() && !reading_now, |d| d.child(status))
             .when(asking.is_none(), |d| {
                 d.child(
                     // Тело вкладки забирает остаток высоты окна и прокручивается
@@ -6406,7 +6482,7 @@ impl Panel {
                     div().flex_1().min_h_0().child(body),
                 )
             })
-            .when(asking.is_none(), |d| {
+            .when(asking.is_none() && !reading_now, |d| {
                 d.child(if working {
                     // Работа: дорожка акцентом темы, бегунок въезжает слева и
                     // уезжает справа по кругу. Возврат в линию — мгновенный,
@@ -6442,7 +6518,12 @@ impl Panel {
             // каким текстом рядом, многоточие лечило симптом, а не причину.
             // Подвал теперь — только `foot_actions`: предмет и кнопки, своей
             // неизменной ширины, без соседа, с которым делить место.
-            .when(asking.is_none(), |d| d.child(h_flex().items_center().justify_end().gap_2().pt_3().child(foot_actions)))
+            //
+            // У чтения своего подвала нет вовсе (`read_card`, закон окна
+            // «у таких панелей её нет вовсе»), и прежний `foot_actions`
+            // здесь был бы ВТОРЫМ подвалом рядом с тем, что несёт сама
+            // карточка — снято тем же `reading_now` (Important 1 ревью).
+            .when(asking.is_none() && !reading_now, |d| d.child(h_flex().items_center().justify_end().gap_2().pt_3().child(foot_actions)))
     }
 
     /// Шаг назад по памяти хода полосы заголовка — тем же путём, что и
@@ -6617,13 +6698,15 @@ mod tests {
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, card_menu, card_pairs, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
         enroll_facts, estimated_card_height, fact_rows, fields_differ,
-        folder_label, found_text, is_the_current_card, issue_code, leave_question, link_menu, live_code, local_access, main_button,
+        folder_label, found_text, has_project_folder, is_the_current_card, issue_code, leave_question, link_menu, link_view, live_code,
+        local_access, main_button,
         mark_of, masked_password, neighbours_to_turn_off, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url,
         shown_fields,
         skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
-        Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING,
+        Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, LinkView, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE,
+        COPY_NOTHING,
         DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK,
         PANEL_BODY_HEIGHT, REISSUE,
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
@@ -6640,18 +6723,22 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     /// Самая плотная карточка связи для чтения: у соединения есть вторая
-    /// сторона (`mode` не `local`) И база здесь (`base_here: true`) — ровно
-    /// то сочетание, при котором показаны ВСЕ восемь пар замысла
-    /// («Карточка связи»). Другие сочетания ту же пару прячут (нет второй
-    /// стороны) или прячут все поля базы (база не здесь) — и дают пар
-    /// меньше, не больше.
+    /// сторона (`mode` не `local`), база здесь (`base_here: true`) И
+    /// публикация — веб-сервером (`publication: "webserver"`) — ровно то
+    /// сочетание, при котором показаны ВСЕ девять пар замысла («Карточка
+    /// связи»), девятая — «Адрес публикации» (Important 3 ревью: пятое
+    /// поле `shown_fields`, которое чтение раньше молча теряло). Другие
+    /// сочетания ту же пару прячут (нет второй стороны), прячут все поля
+    /// базы (база не здесь) или прячут только адрес (`publication: "auto"`)
+    /// — и дают пар меньше, не больше.
     fn dense_card() -> Connection {
         Connection {
             name: "Ромашка".into(),
             mode: "tunnel".into(),
             role: "accept".into(),
             base_here: true,
-            publication: "auto".into(),
+            publication: "webserver".into(),
+            base_url: "http://buh.local/Buh".into(),
             ..Connection::default()
         }
     }
@@ -6661,7 +6748,7 @@ mod tests {
     /// любых двух соседних пар местами — `assert_eq!` на `Vec` сравнивает
     /// позиционно, не по множеству.
     #[test]
-    fn the_dense_card_has_eight_pairs_in_the_designs_order() {
+    fn the_dense_card_has_nine_pairs_in_the_designs_order() {
         let names: Vec<&str> = card_pairs(&dense_card()).iter().map(|p| p.what).collect();
         assert_eq!(
             names,
@@ -6671,12 +6758,29 @@ mod tests {
                 "База",
                 "Пользователь базы",
                 "Пароль",
+                "Адрес публикации",
                 "Публикация базы",
                 "Профиль",
                 "Папка документов",
             ],
             "порядок пар — из замысла, раздел «Карточка связи»"
         );
+    }
+
+    /// Important 3 ревью: «Адрес публикации» появляется ровно там, где
+    /// `shown_fields` несёт `base_url` (`publication == "webserver"`), и не
+    /// раньше — у «auto»-публикации своего адреса показывать нечего
+    /// (`shown_base_url` для выведенного адреса отдаёт пусто, а поля в
+    /// чтении тогда и вовсе нет).
+    #[test]
+    fn the_address_row_only_shows_up_for_a_webserver_publication() {
+        let auto = Connection { publication: "auto".into(), ..dense_card() };
+        let names: Vec<&str> = card_pairs(&auto).iter().map(|p| p.what).collect();
+        assert!(!names.contains(&"Адрес публикации"), "публикация «auto» — своего адреса не несёт: {names:?}");
+
+        let webserver = dense_card();
+        let names: Vec<&str> = card_pairs(&webserver).iter().map(|p| p.what).collect();
+        assert!(names.contains(&"Адрес публикации"), "публикация «webserver» обязана показать адрес: {names:?}");
     }
 
     /// Шаг 1 брифа задачи 6, дословно: прозаическое значение не
@@ -6703,13 +6807,21 @@ mod tests {
     }
 
     /// База на той стороне — своих полей базы у этой карточки нет вовсе: ни
-    /// пути, ни пользователя с паролем, ни публикации (та же граница, что у
-    /// `shown_fields`/`publication_switch_label` в форме правки).
+    /// пути, ни пользователя с паролем, ни публикации, ни адреса (та же
+    /// граница, что у `shown_fields`/`publication_switch_label` в форме
+    /// правки).
     #[test]
     fn a_connection_without_a_base_here_only_shows_the_project_row() {
-        let there = Connection { name: "Чужая база".into(), mode: "tunnel".into(), role: "dial".into(), base_here: false, ..Connection::default() };
+        let there = Connection {
+            name: "Чужая база".into(),
+            mode: "tunnel".into(),
+            role: "dial".into(),
+            base_here: false,
+            publication: "webserver".into(),
+            ..Connection::default()
+        };
         let names: Vec<&str> = card_pairs(&there).iter().map(|p| p.what).collect();
-        for hidden in ["База", "Пользователь базы", "Пароль", "Публикация базы"] {
+        for hidden in ["База", "Пользователь базы", "Пароль", "Адрес публикации", "Публикация базы"] {
             assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
         }
         assert!(names.contains(&"Это соединение"));
@@ -6731,20 +6843,20 @@ mod tests {
     }
 
     /// Шаг 4 брифа задачи 6: высота по числу пар, и граница — бюджет тела
-    /// панели. Сегодня (восемь пар) обязана укладываться; встречный ход —
-    /// добавить в `card_pairs` достаточно новых пар (от трёх и больше),
-    /// чтобы `estimated_card_height` перевалила за `PANEL_BODY_HEIGHT`, —
-    /// и этот сторож его ловит, потому что считает НАСТОЯЩУЮ длину
-    /// `card_pairs`, а не отдельно хранимое число восемь: расхождение числа
-    /// пар и ROW_HEIGHT тем самым исключено — они считаются одной и той же
-    /// функцией.
+    /// панели. Сегодня (девять пар, после находки Important 3) обязана
+    /// укладываться; встречный ход — добавить в `card_pairs` достаточно
+    /// новых пар (от двух и больше: 9×55=495, запас всего 6 точек), чтобы
+    /// `estimated_card_height` перевалила за `PANEL_BODY_HEIGHT`, — и этот
+    /// сторож его ловит, потому что считает НАСТОЯЩУЮ длину `card_pairs`, а
+    /// не отдельно хранимое число: расхождение числа пар и `ROW_HEIGHT` тем
+    /// самым исключено — они считаются одной и той же функцией.
     #[test]
     fn the_densest_card_reading_fits_the_panel_body() {
         let dense = dense_card();
         assert_eq!(
             card_pairs(&dense).len(),
-            8,
-            "оценка высоты построена на восьми полях замысла — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
+            9,
+            "оценка высоты построена на девяти полях замысла (после Important 3) — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
         );
         let height = estimated_card_height(&dense);
         assert!(
@@ -6753,26 +6865,65 @@ mod tests {
         );
     }
 
-    /// Шаг 3 брифа задачи 6: шапка, тело и подвал собираются без живого
-    /// окна. `okta_ui::Panel`/`okta_ui::Menu` не дают заглянуть внутрь себя
-    /// (ни полей, ни `Debug`), поэтому проба читает то немногое, что у них
-    /// есть публичным методом, — не пассажир: `shows_foot`/`shows_pencil`
+    /// Закон окна «нечего предложить — слот пуст»: папки нет — предлагать
+    /// нечего, и пункт меню не рисуется вовсе, а не остаётся запертым или
+    /// молча открывает произвольное окно (`explorer ""`).
+    #[test]
+    fn has_project_folder_tells_an_empty_path_from_a_real_one() {
+        assert!(!has_project_folder(&Connection { project: String::new(), ..Connection::default() }));
+        assert!(!has_project_folder(&Connection { project: "   ".into(), ..Connection::default() }), "одни пробелы — тоже пусто");
+        assert!(has_project_folder(&Connection { project: "C:\\Projects\\Buh".into(), ..Connection::default() }));
+    }
+
+    /// Шаг 3 брифа задачи 6: шапка и тело собираются без живого окна.
+    /// `okta_ui::Panel`/`okta_ui::Menu` не дают заглянуть внутрь себя (ни
+    /// полей, ни `Debug`), поэтому проба читает то немногое, что у них есть
+    /// публичным методом, — не пассажир: `shows_foot`/`shows_pencil`
     /// настоящие методы `okta_ui::Panel`, а не текст, который можно
     /// переписать без изменения смысла.
+    ///
+    /// **`!shows_foot()` — Important 1 ревью, встречный ход назван в
+    /// докстроке `read_card`.** Прежняя редакция заводила `on_back`, и
+    /// `shows_foot()` была `true` — второй подвал поверх прежнего. Теперь
+    /// `read_card` не задаёт ни `on_back`, ни `action` вовсе, и подвала у
+    /// ящика для такой карточки не бывает: подмени — верни `on_back` —
+    /// и это утверждение покраснеет первым, раньше, чем кто-то заметит два
+    /// подвала на экране глазами.
     #[test]
     fn card_menu_and_read_card_assemble_without_a_live_window() {
-        let menu = card_menu("Ромашка", |_, _| {});
+        let with_folder = dense_card();
+        let menu = card_menu(&with_folder, |_, _| {});
         assert!(
             !menu.is_empty(),
-            "меню карточки не пустое — три пункта идут всегда (править, открыть папку, удалить), и «сделать текущей» тоже"
+            "меню карточки не пустое — два пункта идут всегда (править, удалить), а папка у этой карточки пуста, третий (открыть папку) не в счёт"
         );
 
-        let panel = read_card(&dense_card(), |_, _, _| {}, |_, _, _| {}, |_, _| {});
-        assert!(panel.shows_foot(), "подвал есть — в нём стрелка возврата (`on_back` задан)");
+        let panel = read_card(&with_folder, |_, _| {});
+        assert!(
+            !panel.shows_foot(),
+            "подвала у чтения нет вовсе — ни хода назад, ни действия (`on_back`/`action` не заданы), иначе получили бы второй подвал поверх `foot_actions`"
+        );
         assert!(
             !panel.shows_pencil(),
             "карандаш правки имени не рисуется — эта сборка не настраивает on_rename/on_rename_start (см. докстроку read_card)"
         );
+    }
+
+    /// Important 2 ревью: развилка «чтение или список» — чистая функция, и
+    /// три разные причины списка проверяются порознь, а не одним условием.
+    #[test]
+    fn link_view_picks_the_list_for_three_separate_reasons_and_reading_otherwise() {
+        let empty = cfg_with(&[]);
+        assert_eq!(link_view(&empty, false, false), LinkView::List, "пустой список — всегда список, читать нечего");
+
+        let one = cfg_with(&["Ромашка"]);
+        assert_eq!(link_view(&one, true, false), LinkView::List, "идёт правка — список, а не чтение поверх правки");
+        assert_eq!(
+            link_view(&one, false, true),
+            LinkView::List,
+            "Important 4: несохранённое в полях — список, иначе чтение соврало бы сохранённым поверх набранного"
+        );
+        assert_eq!(link_view(&one, false, false), LinkView::Reading, "не пусто, не правка, не грязно — читаем карточку");
     }
 
     /// **Журнал и готовность читаются на КАЖДОМ кадре, до разбора вкладки —

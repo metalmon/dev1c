@@ -3679,7 +3679,8 @@ const PANEL_BODY_HEIGHT: f32 = 501.0;
 /// `window::height_on` считает высоту окна: число умножить на измеренную
 /// константу. Прокрутки у панели нет (замысел, «Панель не прокручивается»),
 /// поэтому перевес сверх [`PANEL_BODY_HEIGHT`] обрежет строки молча — это и
-/// стережёт проба `the_densest_card_reading_fits_the_panel_body`.
+/// стережёт проба `the_densest_card_reading_fits_the_panel_body`, а на
+/// живых данных — `debug_assert!` в `read_card`.
 fn estimated_card_height(c: &Connection) -> f32 {
     card_pairs(c).len() as f32 * ROW_HEIGHT
 }
@@ -3746,12 +3747,23 @@ pub fn card_menu(name: &str, on_edit: impl Fn(&mut Window, &mut App) + 'static) 
 ///
 /// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
 /// докстроку импорта вверху).
+///
+/// `debug_assert!` внизу — настоящая проверка на реальной карточке при
+/// каждой отрисовке (в отладочной сборке), не только проба: панель не
+/// прокручивается, и если когда-нибудь появится карточка с набором полей
+/// гуще, чем сегодняшние восемь, лист узнает об этом здесь, а не из
+/// молчаливо обрезанного экрана у владельца.
 pub fn read_card(
     c: &Connection,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_edit: impl Fn(&mut Window, &mut App) + 'static,
 ) -> okta_ui::Panel {
+    debug_assert!(
+        estimated_card_height(c) <= PANEL_BODY_HEIGHT,
+        "высота чтения карточки «{}» перевалила за тело панели — прокрутки у панели нет, новая пара обрежется молча",
+        c.name
+    );
     okta_ui::Panel::new(c.name.clone())
         .crumb("Соединение")
         .menu(card_menu(&c.name, on_edit))
@@ -5686,6 +5698,39 @@ impl Panel {
             // Вкладка целиком — в прокрутку (решение владельца 9.11: «что не
             // лезет, то в прокрутку»). Высоту окна она больше не решает:
             // та считается от экрана при открытии (`window::height_on`).
+            // Задача 6 плана «Окно в okta-ui»: открытая карточка связи по
+            // умолчанию читается через okta_ui (`read_card`/`card_rows`), а
+            // не рисуется старым инлайн-списком ниже. Старый путь остаётся
+            // ДОСТИЖИМ ЦЕЛИКОМ через «Править» (`on_edit` ставит
+            // `self.expanded = true`) — возможностей, которых у `card_rows`
+            // сегодня нет (код подключения, агентский ключ, разрешения,
+            // «+ Новое соединение»), терять нельзя, а форма правки (задача
+            // 7) ещё не начата. Пустой список — тоже старый путь: там живёт
+            // экран онбординга (`Body::Ask`/`Body::Answer`), и у `read_card`
+            // нет карточки, которую можно было бы показать вместо него.
+            gui::Tab::Link if !cx.global::<Ui>().cfg.connections.is_empty() && !self.expanded => {
+                let cfg = cx.global::<Ui>().cfg.clone();
+                let selected = resolve_selected(&cfg, &self.selected).clone();
+                read_card(
+                    &selected,
+                    // Крестик и возврат — оба «выход» из чтения. Своей
+                    // истории ходов у карточки нет (она живёт в полосе
+                    // заголовка, `Panel::go_back`/`go_forward`), и пока
+                    // самый честный ответ — спрятать окно, тем же путём,
+                    // что и `Esc` вне правки имени.
+                    |_, window, cx| hide_window(window, cx),
+                    |_, window, cx| hide_window(window, cx),
+                    |_window, cx| {
+                        if let Some(panel) = cx.global::<Ui>().panel.clone() {
+                            panel.update(cx, |this, cx| {
+                                this.expanded = true;
+                                cx.notify();
+                            });
+                        }
+                    },
+                )
+                .into_any_element()
+            }
             gui::Tab::Link => Self::scrolled("link", &self.link_scroll, {
                 // Список соединений, а не одна карточка: порядок, группы
                 // и место раскрытой карточки решены в `link_body` — здесь
@@ -6570,7 +6615,7 @@ mod tests {
     }
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
-        can_save, card, card_menu, card_pairs, card_rows, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
+        can_save, card, card_menu, card_pairs, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
         enroll_facts, estimated_card_height, fact_rows, fields_differ,
         folder_label, found_text, is_the_current_card, issue_code, leave_question, link_menu, live_code, local_access, main_button,
         mark_of, masked_password, neighbours_to_turn_off, new_agent_key,

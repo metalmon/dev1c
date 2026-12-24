@@ -170,7 +170,7 @@ async fn a_settings_edit_on_disk_reaches_the_open_window_only_when_it_changed(cx
         state::View::install(cx);
         gpui_kit::init(cx);
     });
-    let handle = cx.add_window(|window, cx| panel::Panel::new(window, cx));
+    let handle = cx.add_window(panel::Panel::new);
     cx.update(|cx| {
         let entity = handle.root(cx).expect("панель открытого окна");
         ui_of(cx).panel = Some(entity.clone());

@@ -43,7 +43,9 @@ use crate::gui::{exclusive, kinds};
 use crate::journal;
 use crate::session::State;
 use common::check::{Check, Outcome};
-use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Shell, Srv};
+// `okta_ui::Panel` остаётся за полным путём везде, где встречается (`read_card` ниже): это имя уже занято собственным `pub struct
+// Panel` этого файла (сущность флайаута), и `use` их развёл бы столкновением.
+use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Row, Rows, Shell, Srv};
 // `Button` из `gpui_kit` зовём `KitButton`: имя `Button` ниже занято чистым
 // результатом `main_button` (задача 8 плана «Интерфейс») — у кнопки подвала
 // теперь есть и предмет, и подпись, и объяснение запертости, а не только то,
@@ -3572,6 +3574,192 @@ pub fn publication_switch_label(c: &Connection) -> Option<&'static str> {
     c.base_is_here().then(|| link::publication_label(&c.publication))
 }
 
+/// Одна пара карточки связи для ЧТЕНИЯ: подпись слева, значение справа, и
+/// моноширинно ли оно. Отдельно от `okta_ui::Row` нарочно — у него снаружи
+/// крейта нет ни одного читателя поля (орган умеет СОБРАТЬ строку, но не
+/// отдать то, из чего она собрана), и саму пару можно проверить только на
+/// этом слое, до того как `card_rows` завернёт её в `Row` — тем же приёмом,
+/// что `accepted_name` у `okta_ui::Panel` (`okta-ui/src/panel.rs`): читается
+/// напрямую в своей пробе, а не через заново собранный `RenderOnce`.
+struct CardPair {
+    what: &'static str,
+    value: String,
+    /// Путь, ключ, число — моноширинным (умолчание `false`); иначе — проза
+    /// (`okta_ui::Row::prose`).
+    prose: bool,
+    /// Длинное значение переносится, а не обрезается (`okta_ui::Row::wrap`):
+    /// путь, который может не влезть в строку целиком.
+    wrap: bool,
+}
+
+impl CardPair {
+    fn new(what: &'static str, value: impl Into<String>) -> Self {
+        Self { what, value: value.into(), prose: false, wrap: false }
+    }
+
+    fn prose(mut self) -> Self {
+        self.prose = true;
+        self
+    }
+
+    fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+}
+
+/// Пароль — маской ФИКСИРОВАННОЙ длины, а не содержимым и не его длиной:
+/// панель читает карточку, и чужой взгляд через плечо не должен прочесть ни
+/// секрет, ни даже то, сколько в нём знаков (в отличие от маски по одной
+/// точке на каждый символ).
+fn masked_password(password: &str) -> &'static str {
+    if password.is_empty() {
+        ""
+    } else {
+        "••••••••"
+    }
+}
+
+/// Пары карточки связи ДЛЯ ЧТЕНИЯ — порядок замысла (раздел «Карточка
+/// связи»): «Это соединение», «База и агенты» (только если у соединения
+/// есть вторая сторона — `Combo::has_other_side`), «База», «Пользователь
+/// базы», «Пароль» (эти три — только когда база здесь, через `shown_fields`,
+/// тот же единственный читатель, что у формы правки), «Публикация базы»
+/// (только когда переключатель вообще есть — `publication_switch_label`),
+/// «Профиль», «Папка документов» (подпись зависит от набора инструментов —
+/// `folder_label`). Видимость каждой пары решает тот же читатель, что и у
+/// формы правки — здесь нет второго условия ни для одной из них (правило
+/// «один факт — один носитель»).
+fn card_pairs(c: &Connection) -> Vec<CardPair> {
+    let shown = shown_fields(c);
+    let mut out = vec![CardPair::new("Это соединение", role_switch_label(c)).prose()];
+
+    if cfg::Combo::of(c).has_other_side() {
+        out.push(CardPair::new("База и агенты", base_here_label(c.base_here)).prose());
+    }
+    if shown.contains(&"base_path") {
+        out.push(CardPair::new("База", c.base_path.clone()).wrap());
+    }
+    if shown.contains(&"db_user") {
+        out.push(CardPair::new("Пользователь базы", c.db_user.clone()));
+    }
+    if shown.contains(&"db_password") {
+        out.push(CardPair::new("Пароль", masked_password(&c.db_password)));
+    }
+    if let Some(label) = publication_switch_label(c) {
+        out.push(CardPair::new("Публикация базы", label).prose());
+    }
+    // Опечатка в `profile` — умолчание «business», тем же приёмом, что у
+    // `role()`/`toolset()` выше: неизвестное значение читается как
+    // умолчание, а не роняет чтение карточки. Одно значение на обе пары
+    // (`Профиль` и подпись «Папки документов» ниже) — `toolset()` не читают
+    // здесь дважды.
+    let toolset = c.toolset().unwrap_or("business");
+    out.push(CardPair::new("Профиль", profile_label(toolset)).prose());
+    if shown.contains(&"project") {
+        out.push(CardPair::new(folder_label(toolset), c.project.clone()).wrap());
+    }
+    out
+}
+
+/// Высота одной строки `Rows` — не придумана заново здесь, а выведена из
+/// двух чисел замысла: «Чтение занимает ~440» (раздел «Панель не
+/// прокручивается») и восемь полей самой плотной карточки (раздел «Зачем»:
+/// «карточка на восемь полей») — это ДВЕ разные цитаты замысла, не одна, и
+/// их связь («те самые 440 — от тех самых восьми») — моя связка, а не
+/// второй отдельный замер.
+const ROW_HEIGHT: f32 = 440.0 / 8.0;
+
+/// Бюджет тела панели при окне 720 — то же число замысла («Телу панели при
+/// окне 720 достаётся около 501»).
+const PANEL_BODY_HEIGHT: f32 = 501.0;
+
+/// Оценка высоты, которую «Чтение» займёт в теле панели, — по числу пар.
+/// Не точный рендер (живого окна в пробе нет), а оценка тем же приёмом, что
+/// `window::height_on` считает высоту окна: число умножить на измеренную
+/// константу. Прокрутки у панели нет (замысел, «Панель не прокручивается»),
+/// поэтому перевес сверх [`PANEL_BODY_HEIGHT`] обрежет строки молча — это и
+/// стережёт проба `the_densest_card_reading_fits_the_panel_body`.
+fn estimated_card_height(c: &Connection) -> f32 {
+    card_pairs(c).len() as f32 * ROW_HEIGHT
+}
+
+/// Пары карточки связи для чтения — тонкая обёртка `card_pairs` над
+/// `okta_ui::Rows` (имя слева, значение справа; моноширинным — пути, ключи и
+/// числа, проза — обычным начертанием, `Row::prose`). Порядок и видимость
+/// пар решает только `card_pairs` — здесь нет второго условия ни для одной
+/// из них.
+pub fn card_rows(c: &Connection) -> Rows {
+    card_pairs(c)
+        .into_iter()
+        .fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
+}
+
+/// Меню «⋮» карточки связи в режиме чтения — править, открыть папку, сделать
+/// текущей, удалить (замысел, раздел «Панель»). «Сделать текущей» и «Удалить
+/// соединение» не заводят нового пути: оба идут через `run_link_act`, тем же
+/// кодом и теми же подтверждениями (вопрос перед удалением, отказ под идущей
+/// операцией), что и у сегодняшнего меню строки (`link_menu`,
+/// `LinkAct::MakeCurrent`/`LinkAct::Delete`). Решение владельца 24.12: понятие
+/// «текущего» уходит из замысла будущей задачей, а не заводится здесь заново
+/// — этот пункт уже есть в сегодняшнем коде, и новая панель лишь дотягивается
+/// до того же зовущего, не изобретая второго.
+///
+/// Имя передаётся строкой, а не берётся по `id()`: панель читает/правит
+/// карточку, которую сейчас показывает, тем же способом, каким её сегодня
+/// находит `link_menu` (по имени). «Открыть папку» ищет путь ЗАНОВО в
+/// свежем `cx.global::<Ui>().cfg` в момент щелчка, а не несёт путь,
+/// захваченный при сборке меню, — тем же доводом, каким `neighbours_to_
+/// turn_off`/`should_turn_off_current` (задача 4) ищут карточку по свежему
+/// состоянию, а не по снимку на момент открытия.
+pub fn card_menu(name: &str, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> Menu {
+    let folder_name = name.to_string();
+    let make_current_name = name.to_string();
+    let delete_name = name.to_string();
+    Menu::new("card-menu")
+        .right()
+        .item("Править", on_edit)
+        .item("Открыть папку", move |_window, cx| {
+            if let Some(path) = cx.global::<Ui>().cfg.by_name(&folder_name).map(|c| c.project.clone()) {
+                gui::open_path(cx, std::path::Path::new(&path));
+            }
+        })
+        .item("Сделать текущей", move |window, cx| run_link_act(window, cx, LinkAct::MakeCurrent, &make_current_name))
+        // Необратимое — последним (тот же закон, что у `link_menu`).
+        .danger("Удалить соединение", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
+}
+
+/// Панель «Связь» в режиме чтения: шапка (имя, меню «⋮», крестик), тело —
+/// `card_rows`, подвал — только возврат. Кнопки действия в подвале у чтения
+/// нет: у таких панелей её и не бывает (`okta_ui/src/panel.rs`: «Кнопка
+/// внизу одна… у таких панелей её нет вовсе»).
+///
+/// **Правка имени в заголовке сюда не входит.** `on_rename`/`on_rename_
+/// start`/`on_rename_cancel`/`name_field` просят состояние, которое живёт
+/// между кадрами (идёт ли правка, что набрано), а эта функция — чистая
+/// сборка от одной карточки и не хранит ничего сама. Заводить его здесь
+/// значило бы завести ВТОРОЕ поле `renaming` рядом с тем, что уже есть у
+/// сущности `Panel` этого файла (и которое сегодня правит ДРУГОЕ поле ввода
+/// — `fields.name` внутри старой карточки, не это); куда переедет правка
+/// имени заголовка панели — решает задача, которая эту сборку подключает к
+/// живому окну.
+///
+/// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
+/// докстроку импорта вверху).
+pub fn read_card(
+    c: &Connection,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_edit: impl Fn(&mut Window, &mut App) + 'static,
+) -> okta_ui::Panel {
+    okta_ui::Panel::new(c.name.clone())
+        .crumb("Соединение")
+        .menu(card_menu(&c.name, on_edit))
+        .on_close(on_close)
+        .on_back(on_back)
+        .child(card_rows(c))
+}
+
 // `card_title` и `NO_BASE_TITLE` сняты 10.11. Заголовок карточки выводился из каталога базы, пока имени у соединения не было негде
 // хранить; имя у карточки давно своё, им она и названа в строке списка, а второй заголовок рядом только повторял путь из поля «База» —
 // либо докладывал словами «База не указана», то есть ставил СОСТОЯНИЕ пустого поля на место названия предмета (повод владельца: «Поле для
@@ -6382,14 +6570,17 @@ mod tests {
     }
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
-        can_save, card, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
+        can_save, card, card_menu, card_pairs, card_rows, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
+        enroll_facts, estimated_card_height, fact_rows, fields_differ,
         folder_label, found_text, is_the_current_card, issue_code, leave_question, link_menu, live_code, local_access, main_button,
-        mark_of, neighbours_to_turn_off, new_agent_key,
+        mark_of, masked_password, neighbours_to_turn_off, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
-        publication_switch_label, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url, shown_fields,
+        publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url,
+        shown_fields,
         skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
         Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING,
-        DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE,
+        DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK,
+        PANEL_BODY_HEIGHT, REISSUE,
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
@@ -6402,6 +6593,142 @@ mod tests {
     use common::check::Check;
     use common::Phase;
     use std::time::{Duration, Instant, SystemTime};
+
+    /// Самая плотная карточка связи для чтения: у соединения есть вторая
+    /// сторона (`mode` не `local`) И база здесь (`base_here: true`) — ровно
+    /// то сочетание, при котором показаны ВСЕ восемь пар замысла
+    /// («Карточка связи»). Другие сочетания ту же пару прячут (нет второй
+    /// стороны) или прячут все поля базы (база не здесь) — и дают пар
+    /// меньше, не больше.
+    fn dense_card() -> Connection {
+        Connection {
+            name: "Ромашка".into(),
+            mode: "tunnel".into(),
+            role: "accept".into(),
+            base_here: true,
+            publication: "auto".into(),
+            ..Connection::default()
+        }
+    }
+
+    /// Порядок и состав пар самой плотной карточки — дословно по замыслу
+    /// (раздел «Карточка связи»). Падает, подмени `card_pairs` порядок
+    /// любых двух соседних пар местами — `assert_eq!` на `Vec` сравнивает
+    /// позиционно, не по множеству.
+    #[test]
+    fn the_dense_card_has_eight_pairs_in_the_designs_order() {
+        let names: Vec<&str> = card_pairs(&dense_card()).iter().map(|p| p.what).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Это соединение",
+                "База и агенты",
+                "База",
+                "Пользователь базы",
+                "Пароль",
+                "Публикация базы",
+                "Профиль",
+                "Папка документов",
+            ],
+            "порядок пар — из замысла, раздел «Карточка связи»"
+        );
+    }
+
+    /// Шаг 1 брифа задачи 6, дословно: прозаическое значение не
+    /// моноширинное, а путь — моноширинный.
+    #[test]
+    fn prose_values_are_not_monospaced_and_a_path_is() {
+        let pairs = card_pairs(&dense_card());
+        let topology = pairs.iter().find(|p| p.what == "Это соединение").expect("вопрос про топологию есть у любой карточки");
+        assert!(topology.prose, "ответ про топологию — проза, а не моноширинный технический текст");
+
+        let base = pairs.iter().find(|p| p.what == "База").expect("база здесь — поле пути показано");
+        assert!(!base.prose, "путь к базе — моноширинным (замысел: «моноширинным идут пути, ключи и числа»)");
+        assert!(base.wrap, "длинный путь переносится, а не обрезается многоточием");
+    }
+
+    /// «Всё на одной машине» — второй стороны нет, и вопрос про неё
+    /// карточка не задаёт: `Combo::Alone` не имеет `has_other_side()`.
+    #[test]
+    fn a_lone_connection_has_no_second_side_row() {
+        let alone = Connection { name: "Соло".into(), mode: "local".into(), ..Connection::default() };
+        let names: Vec<&str> = card_pairs(&alone).iter().map(|p| p.what).collect();
+        assert!(!names.contains(&"База и агенты"), "у «всё на одной машине» второй стороны нет, и вопрос про неё не задаётся");
+        assert!(names.contains(&"Публикация базы"), "база здесь и у одиночной карточки — переключатель публикации остаётся");
+    }
+
+    /// База на той стороне — своих полей базы у этой карточки нет вовсе: ни
+    /// пути, ни пользователя с паролем, ни публикации (та же граница, что у
+    /// `shown_fields`/`publication_switch_label` в форме правки).
+    #[test]
+    fn a_connection_without_a_base_here_only_shows_the_project_row() {
+        let there = Connection { name: "Чужая база".into(), mode: "tunnel".into(), role: "dial".into(), base_here: false, ..Connection::default() };
+        let names: Vec<&str> = card_pairs(&there).iter().map(|p| p.what).collect();
+        for hidden in ["База", "Пользователь базы", "Пароль", "Публикация базы"] {
+            assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
+        }
+        assert!(names.contains(&"Это соединение"));
+        assert!(names.contains(&"Профиль"), "профиль — свойство агентов этой машины, не базы, и виден независимо от того, где база");
+    }
+
+    /// Маска пароля — по длине строки-маски, а не по длине самого пароля:
+    /// два разных пароля дают одну и ту же маску, и пустой пароль — пустую
+    /// строку, а не маску из нуля точек.
+    #[test]
+    fn a_password_is_masked_by_a_fixed_string_not_by_its_own_length() {
+        assert_eq!(masked_password(""), "", "пустой пароль — пустая строка, а не маска того, чего нет");
+        assert_eq!(
+            masked_password("секрет"),
+            masked_password("другой-секрет-гораздо-длиннее"),
+            "маска не выдаёт даже число знаков пароля"
+        );
+        assert_ne!(masked_password("секрет"), "секрет", "пароль на экране чтения не показывается содержимым");
+    }
+
+    /// Шаг 4 брифа задачи 6: высота по числу пар, и граница — бюджет тела
+    /// панели. Сегодня (восемь пар) обязана укладываться; встречный ход —
+    /// добавить в `card_pairs` достаточно новых пар (от трёх и больше),
+    /// чтобы `estimated_card_height` перевалила за `PANEL_BODY_HEIGHT`, —
+    /// и этот сторож его ловит, потому что считает НАСТОЯЩУЮ длину
+    /// `card_pairs`, а не отдельно хранимое число восемь: расхождение числа
+    /// пар и ROW_HEIGHT тем самым исключено — они считаются одной и той же
+    /// функцией.
+    #[test]
+    fn the_densest_card_reading_fits_the_panel_body() {
+        let dense = dense_card();
+        assert_eq!(
+            card_pairs(&dense).len(),
+            8,
+            "оценка высоты построена на восьми полях замысла — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
+        );
+        let height = estimated_card_height(&dense);
+        assert!(
+            height <= PANEL_BODY_HEIGHT,
+            "высота чтения {height} перевалила за тело панели {PANEL_BODY_HEIGHT} — прокрутки у панели нет, и новая пара обрежется молча"
+        );
+    }
+
+    /// Шаг 3 брифа задачи 6: шапка, тело и подвал собираются без живого
+    /// окна. `okta_ui::Panel`/`okta_ui::Menu` не дают заглянуть внутрь себя
+    /// (ни полей, ни `Debug`), поэтому проба читает то немногое, что у них
+    /// есть публичным методом, — не пассажир: `shows_foot`/`shows_pencil`
+    /// настоящие методы `okta_ui::Panel`, а не текст, который можно
+    /// переписать без изменения смысла.
+    #[test]
+    fn card_menu_and_read_card_assemble_without_a_live_window() {
+        let menu = card_menu("Ромашка", |_, _| {});
+        assert!(
+            !menu.is_empty(),
+            "меню карточки не пустое — три пункта идут всегда (править, открыть папку, удалить), и «сделать текущей» тоже"
+        );
+
+        let panel = read_card(&dense_card(), |_, _, _| {}, |_, _, _| {}, |_, _| {});
+        assert!(panel.shows_foot(), "подвал есть — в нём стрелка возврата (`on_back` задан)");
+        assert!(
+            !panel.shows_pencil(),
+            "карандаш правки имени не рисуется — эта сборка не настраивает on_rename/on_rename_start (см. докстроку read_card)"
+        );
+    }
 
     /// **Журнал и готовность читаются на КАЖДОМ кадре, до разбора вкладки —
     /// не ради того, что рисуют (бейджа ни у того, ни у другого больше нет,

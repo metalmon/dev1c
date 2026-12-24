@@ -25,6 +25,21 @@ use gpui_kit::{App, Window};
 use okta_ui::{Button, Dialog};
 use std::rc::Rc;
 
+/// `okta_ui::Handler` сюда не годится — он под `&ClickEvent` И `&mut Window`
+/// разом (`okta_ui::button::Button`/`Dialog::on_close`), а включению карточки
+/// ни то, ни другое не нужно: диалог к этому моменту уже закрыт сам
+/// (`window.close_dialog` зовётся раньше, в теле кнопки), второй раз окно
+/// сюда тащить незачем. Свой алиас — тем же приёмом, что у `SwitchHandler` в
+/// `chip.rs`/`ToggleHandler` в `find.rs`: без него поле на функции ловит
+/// `clippy::type_complexity`.
+type OnHandler = Rc<dyn Fn(&mut App)>;
+
+/// `okta_ui::Handler` не годится и здесь — по тому же доводу, что у
+/// `OnHandler` (`&mut Window` не нужен), и вдобавок payload другой: вместо
+/// `&ClickEvent` выключению нужен СПИСОК карточек, которых оно коснётся
+/// (`would_turn_off`), а не событие щелчка.
+type OffHandler = Rc<dyn Fn(&[usize], &mut App)>;
+
 /// Кого выключит включение карточки `turning_on`: ВСЕ остальные карточки
 /// того же рода (`kinds::group`), в порядке `cards`. Сама карточка в
 /// список не входит; пустой список значит «спрашивать не о чем» — свич
@@ -76,9 +91,14 @@ pub fn ask_before_turning_on(
     }
     let names: Vec<String> = neighbours.iter().map(|&i| cards[i].name.clone()).collect();
     let says = format!("Это действие отключит другие соединения этой группы: {}", names.join(", "));
-    let on: Rc<dyn Fn(&mut App)> = Rc::new(on);
-    let off: Rc<dyn Fn(&[usize], &mut App)> = Rc::new(off);
-    window.open_dialog(cx, move |dialog, _window, cx| {
+    let on: OnHandler = Rc::new(on);
+    let off: OffHandler = Rc::new(off);
+    // `_window`/`_cx` — позиционные параметры, которых требует сигнатура
+    // `WindowExt::open_dialog`, а не что-то забытое: `Dialog::apply` им не
+    // пользуется вовсе («cx и window ему тоже не нужны: содержимое красит
+    // себя само, при своей собственной отрисовке позже» — докстрока
+    // `okta_ui::Dialog::apply`), и строить контент из них здесь нечем.
+    window.open_dialog(cx, move |dialog, _window, _cx| {
         let (on, off, neighbours, says) = (on.clone(), off.clone(), neighbours.clone(), says.clone());
         Dialog::new("exclusive-switch", "Включить соединение")
             .says(says)

@@ -3753,43 +3753,6 @@ fn resolve_selected<'a>(cfg: &'a cfg::Cfg, selected: &str) -> &'a Connection {
     cfg.by_name(selected).unwrap_or_else(|| cfg.current())
 }
 
-/// Радиус скругления корня окна коннектора: всегда пусто — углы прямые
-/// у панели в любом случае, форму окна режет (или нет) система, а не она.
-///
-/// **До 22.12.2026 здесь стояло `Some(8px)` на Windows.** Радиус показывала
-/// прозрачность окна (`WindowBackgroundAppearance::Transparent`): вне дуги
-/// панели лежала прозрачность, а не квадратный угол, и опиралась эта
-/// докстрока именно на неё. Прозрачность убрали (задача 1 плана «Окно
-/// уезжает в сущности»: тот же системный вызов, что её включал, приносил и
-/// тень, перерисовывавшуюся на каждое движение окна), и довод ушёл вместе с
-/// ней — не тихо: ревью нашло ложь в этом самом месте и в стороже ниже.
-/// Форму окна теперь режет DWM напрямую (`corners::round_corners`,
-/// `DWMWA_WINDOW_CORNER_PREFERENCE`). Его радиус системный, числом не
-/// задаётся и 8 px панели не обязан равняться: если бы панель по-прежнему
-/// красила свой угол отдельной дугой, а подложка окна при этом стала
-/// непрозрачной (белой — DirectX при `Opaque` чистит цель `[1.0; 4]`), то
-/// между дугой DWM и дугой панели, не совпади они день в день, проступила
-/// бы белая кромка — ровно то пятно, которого боялась старая докстрока, но
-/// уже от своего же второго радиуса, а не от чужой прозрачности. Один угол
-/// не меряют двое: режет DWM, панель — нет.
-///
-/// На Linux было и остаётся пусто по той же причине, что раньше: композитора
-/// в сеансе xrdp нет (замеры 2026-10-21), а вырезание формы окна (`SHAPE`)
-/// живьём давало не скругление, а артефакт — светлая квадратная подложка в
-/// углу и дуга панели внутри неё (решение заказчика после трёх заходов).
-///
-/// DWM окно не возьмёт (старая Windows, нет дескриптора) — углы останутся
-/// прямыми и там, и здесь: владелец на это согласен прямо («Готовы на
-/// прямые углы? — да»). Второй радиус в панели это не починил бы, только
-/// спрятал бы несовпадение под другим швом.
-///
-/// Радиус снимается только здесь, у корня панели: общую тему трогать нельзя,
-/// её носит и окно `dev1c-setup`. Бледная рамка по краю (`border_1`)
-/// остаётся при любых углах: на тёмных обоях она и отделяет окно от фона.
-pub fn window_radius() -> Option<Pixels> {
-    None
-}
-
 /// Лицо кнопок выбора каталога: подпись и подсказка. Подписи нет — слово
 /// «Выбрать…» съедало половину строки пути (заказчик 2026-10-20), его место
 /// занял значок папки. Но без слова квадратную кнопку не опознать, поэтому оно
@@ -6161,7 +6124,7 @@ mod tests {
         folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, reason, resolve_selected, row_marks, save_hint, shown_base_url, shown_fields, skill_found_text,
-        switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, window_radius, AgentRow, Agents, Body,
+        switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents, Body,
         Button, Code, DeleteOnConfirm, Dirty, LinkAct, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING,
         DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, REISSUE,
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
@@ -6692,14 +6655,6 @@ mod tests {
         let c = card(None, &State::Off, "local", &Verdict::NotReady(fail.clone()), None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Off, OFF_WORD));
         assert_eq!(reason(&State::Off, &Verdict::NotReady(fail), None, None), None);
-    }
-
-    #[test]
-    fn the_window_radius_is_always_none_the_system_cuts_the_corner_now() {
-        // Один угол не меряют двое (находка ревью задачи 1, круг 1):
-        // форму окна режет DWM на Windows (`corners::round_corners`) или
-        // никто — на Linux, а панель радиуса не держит ни там, ни там.
-        assert_eq!(window_radius(), None);
     }
 
     #[test]

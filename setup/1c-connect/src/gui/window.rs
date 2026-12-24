@@ -930,4 +930,77 @@ mod tests {
         forget_window(&mut ui);
         assert!(!ui.dialog_open, "вопрос жил в этом окне, окна больше нет");
     }
+
+    /// Снимает код, не комментарий: без этого строка с тем же словом внутри
+    /// `//` или `/* */` читалась бы как доказательство, хотя сама строка
+    /// давно никого не зовёт. Тот же приём, что `strip_comments` в
+    /// `panel.rs` (`panel_render_body`), скопирован сюда, а не вынесен
+    /// общим: у каждого файла свой сторож на своё тело.
+    fn strip_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while !rest.is_empty() {
+            if rest.starts_with("//") {
+                match rest.find('\n') {
+                    Some(nl) => rest = &rest[nl..],
+                    None => rest = "",
+                }
+            } else if rest.starts_with("/*") {
+                match rest.find("*/") {
+                    Some(end) => rest = &rest[end + 2..],
+                    None => rest = "",
+                }
+            } else {
+                let ch = rest.chars().next().unwrap();
+                out.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        out
+    }
+
+    /// Тело ИМЕННО `title_bar` — якорь на подпись, а не на родовую
+    /// `fn title_bar` (в файле она не повторяется, но приём тот же, что у
+    /// `panel_render_body`: резать тело той функции, о которой идёт речь, а
+    /// не первую попавшуюся).
+    fn title_bar_body() -> String {
+        const SRC: &str = include_str!("window.rs");
+        let anchor = "pub fn title_bar(";
+        let after = SRC.split_once(anchor).unwrap_or_else(|| panic!("в window.rs нет «{anchor}» — сторож остался без предмета")).1;
+        let sig_end = "-> impl IntoElement {";
+        let body_start = after.find(sig_end).expect("подпись `title_bar` обязана кончаться телом") + sig_end.len();
+        let rest = &after[body_start..];
+        let end = rest.find("\n}").expect("конец функции на уровне модуля — «\\n}»");
+        strip_comments(&rest[..end])
+    }
+
+    /// Задача 3 плана «Окно в okta-ui»: полосу, зазор и кнопки окна собирает
+    /// `okta_ui::Chrome`, а не ручная раскладка. Сторож ловит смысл, а не
+    /// написание конкретных строк: без доступного `on_close` крестик
+    /// закрывал бы окно по-настоящему вместо `hide_window`, без
+    /// `maximize(false)` — рисовал бы разворот, которого замысел не велит, а
+    /// возврат к ручной сборке (свой `div().window_control_area(Drag)`,
+    /// свои `IconButton` под «minimize»/«close») — тот самый откат, который
+    /// эта задача и устраняла.
+    #[test]
+    fn the_title_bar_is_assembled_by_the_chrome_organ_not_by_hand() {
+        let body = title_bar_body();
+        assert!(body.contains("Chrome::new("), "полосу обязан собирать `okta_ui::Chrome`: {body}");
+        assert!(body.contains(".standard(false)"), "своя полоса набора, а не стандартная — выбор обязан быть виден в коде: {body}");
+        assert!(body.contains(".maximize(false)"), "разворота у набора выключателя нет — кнопка не положена: {body}");
+        assert!(body.contains(".on_close("), "крестик обязан получить свой обработчик, иначе орган отдаст кнопку системе и она закроет окно по-настоящему: {body}");
+        assert!(body.contains("hide_window"), "обработчик крестика обязан прятать окно в трей, а не закрывать его: {body}");
+        assert!(
+            body.contains(".close_tip(\"Скрыть (Esc). Программа остаётся в трее\")"),
+            "подпись крестика обязана остаться слово в слово: {body}"
+        );
+        assert!(
+            !body.contains("window_control_area(WindowControlArea::Drag)"),
+            "зазор перетаскивания теперь держит орган — свой `div` с `Drag` здесь означал бы откат к ручной сборке: {body}"
+        );
+        assert!(
+            !body.contains("IconButton::bare(\"minimize\"") && !body.contains("IconButton::bare(\"close\""),
+            "кнопки окна рисует орган, а не свои `IconButton` под «minimize»/«close» — их возврат означал бы тот же откат: {body}"
+        );
+    }
 }

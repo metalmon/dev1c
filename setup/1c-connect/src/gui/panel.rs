@@ -3824,7 +3824,7 @@ impl Panel {
         // отпустили бы друг друга никогда.
         let weak = cx.weak_entity();
         let chrome = cx.new(|_| Chrome(weak.clone()));
-        let work = cx.new(|_| Work(weak.clone()));
+        let work = cx.new(|_| Work(weak.clone(), ScrollHandle::new()));
         let content = cx.new(|_| PanelContent(weak));
         Self {
             focus,
@@ -3905,7 +3905,11 @@ impl Panel {
     /// режим показа — из темы. «Связь» зовёт это с 9.11: высота окна считается
     /// от экрана (`window::height_on`) и под вкладку больше не растёт, так что
     /// длинный список прокручивается здесь, как «Проект» и «Журнал».
-    fn scrolled(id: &'static str, handle: &ScrollHandle, content: impl IntoElement) -> impl IntoElement {
+    /// Возвращает `Div`, а не `impl IntoElement` (мелочь ревью задачи 4):
+    /// `Work` зовёт её снаружи `impl Panel` и достраивает результат
+    /// (`.flex_1()`) — opaque-тип `impl IntoElement` эту возможность
+    /// стирал бы, а конкретный тип у тела всё равно был `Div`.
+    fn scrolled(id: &'static str, handle: &ScrollHandle, content: impl IntoElement) -> Div {
         div()
             .id(id)
             .size_full()
@@ -5002,6 +5006,16 @@ fn should_turn_off_current(current_id: &crate::cfg::CardId, off_ids: &[crate::cf
     off_ids.contains(current_id)
 }
 
+/// Та ЖЕ карточка, что сейчас связана, — по `id()`, а не по имени
+/// (Important 3 ревью задачи 4). Решение владельца записано рядом с полем:
+/// «имя — надпись для глаз, внутри программы на карточку ссылается `id()`»
+/// (`cfg.rs:918`). Две карточки с одним именем (правка руками) не делят
+/// один ключ, и сравнение по имени включило бы чужую одноимённую карточку
+/// вместо той, по которой щёлкнули.
+fn is_the_current_card(card_id: &crate::cfg::CardId, current_id: &crate::cfg::CardId) -> bool {
+    card_id == current_id
+}
+
 /// Середина окна — дерево соединений по роду (замысел, раздел «Середина —
 /// дерево соединений», задача 4 плана «Окно в okta-ui»): узел —
 /// `okta_ui::Srv` на род (`kinds::group`, тот же носитель, которым подчиняется
@@ -5013,7 +5027,12 @@ fn should_turn_off_current(current_id: &crate::cfg::CardId, off_ids: &[crate::cf
 /// тот же вопрос про несохранённую правку, что у списка панели сегодня), а
 /// свич листа зовёт правило включения по роду
 /// (`exclusive::ask_before_turning_on`, задача 5).
-struct Work(WeakEntity<Panel>);
+///
+/// Своя `ScrollHandle` (мелочь ревью задачи 4): прокрутка легальна именно
+/// в середине («Панель не прокручивается» — закон о панели, не о ней), и
+/// без неё хвост дерева на десятке соединений недостижим — тем же приёмом,
+/// что `Panel::scrolled`/`link_scroll` у старого списка.
+struct Work(WeakEntity<Panel>, ScrollHandle);
 
 impl Render for Work {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5021,34 +5040,10 @@ impl Render for Work {
         let cfg = cx.global::<Ui>().cfg.clone();
         let selected = panel.read(cx).selected.clone();
 
-        if cfg.connections.is_empty() {
-            // Пустоты без слов не бывает (шаг 5 брифа задачи 4). Факт — той
-            // же строкой, что и у онбординга (`ONBOARDING_ASK`, один
-            // носитель), приглашение зовёт ТОТ ЖЕ орган добавления, что
-            // стоит у заголовка раздела ниже, а не выдумывает второй.
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child(div().text_color(cx.theme().muted_foreground).child(ONBOARDING_ASK))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Заведите первое плюсом у заголовка."),
-                )
-                .into_any_element();
-        }
-
-        let current_name = cfg.current().name.clone();
-        let state = conn(cx).link.clone();
-        let link_now = {
-            let current_name = current_name.clone();
-            let state = state.clone();
-            move |name: &str| link::transport_of(&current_name, &state, name)
-        };
-
+        // Заголовок раздела (и его плюс) строится ПЕРВЫМ, до ветки на
+        // пустой список (Important 1 ревью задачи 4): иначе ранний
+        // `return` на пустом списке оставлял бы середину вовсе без органа
+        // добавления — единственного на экране.
         let mut add_menu = Menu::new("add-link-menu")
             .trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение"))
             .right();
@@ -5062,7 +5057,46 @@ impl Render for Work {
             .child(div().text_size(okta_ui::theme::size::SECTION).child("Соединения"))
             .child(add_menu);
 
-        let mut col = v_flex().gap_2().child(header);
+        if cfg.connections.is_empty() {
+            // Пустоты без слов не бывает (шаг 5 брифа задачи 4). Факт — той
+            // же строкой, что и у онбординга (`ONBOARDING_ASK`, один
+            // носитель), приглашение зовёт ТОТ ЖЕ орган добавления, что
+            // стоит у заголовка раздела ВЫШЕ (построен раньше проверки —
+            // Important 1 ревью задачи 4), а не выдумывает второй.
+            return v_flex()
+                .size_full()
+                .gap_2()
+                .child(header)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .child(div().text_color(cx.theme().muted_foreground).child(ONBOARDING_ASK))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Заведите первое плюсом у заголовка."),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let current_name = cfg.current().name.clone();
+        let state = conn(cx).link.clone();
+        let link_now = {
+            let current_name = current_name.clone();
+            let state = state.clone();
+            move |name: &str| link::transport_of(&current_name, &state, name)
+        };
+
+        // Заголовок остаётся НЕПОДВИЖНЫМ, прокручивается только само
+        // дерево (мелочь ревью задачи 4, `self.1`): закон «Панель не
+        // прокручивается» — про плавающую панель, не про середину, и
+        // десяток соединений без прокрутки недостижим хвостом.
+        let mut tree = v_flex().gap_2();
         for (kind, members) in kinds::group(&cfg.connections) {
             let (kind_name, _) = link::topology_answers()[kind];
             let mut srv =
@@ -5143,6 +5177,13 @@ impl Render for Work {
                         // может сдвинуться, пока человек отвечает.
                         let off_ids: Vec<crate::cfg::CardId> =
                             exclusive::would_turn_off(&cards, turning_on, &link_now).into_iter().map(|j| cards[j].id()).collect();
+                        // Опознание ТОЙ ЖЕ карточки — снимком её `id()`,
+                        // взятым сейчас, рядом со снимком соседей выше, а не
+                        // именем (Important 3 ревью задачи 4): две карточки
+                        // с одним именем (правка руками) не делят один ключ
+                        // (решение владельца, `cfg.rs:918`), и сравнение по
+                        // имени включило бы ЧУЖУЮ одноимённую карточку.
+                        let card_id = cards[turning_on].id();
                         let name_on = name.clone();
                         exclusive::ask_before_turning_on(
                             window,
@@ -5151,8 +5192,7 @@ impl Render for Work {
                             turning_on,
                             &link_now,
                             move |cx| {
-                                let current = cx.global::<Ui>().cfg.current().name.clone();
-                                if name_on == current {
+                                if is_the_current_card(&card_id, &cx.global::<Ui>().cfg.current().id()) {
                                     gui::toggle_link(cx);
                                 } else {
                                     gui::tray::request_switch_current(cx, &name_on);
@@ -5172,9 +5212,14 @@ impl Render for Work {
 
                 srv = srv.child(leaf);
             }
-            col = col.child(srv);
+            tree = tree.child(srv);
         }
-        col.into_any_element()
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(header)
+            .child(Panel::scrolled("work-tree", &self.1, tree).flex_1())
+            .into_any_element()
     }
 }
 
@@ -6318,7 +6363,8 @@ mod tests {
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block, enroll_facts, fact_rows, fields_differ,
-        folder_label, found_text, issue_code, leave_question, link_menu, live_code, local_access, main_button, mark_of, new_agent_key,
+        folder_label, found_text, is_the_current_card, issue_code, leave_question, link_menu, live_code, local_access, main_button,
+        mark_of, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url, shown_fields,
         skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
@@ -6327,7 +6373,7 @@ mod tests {
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
-    use crate::cfg::{cfg_with, Connection};
+    use crate::cfg::{cfg_with, CardId, Connection};
     use crate::editors;
     use crate::gui::link;
     use crate::gui::{capitalized, Busy, Dot, EnrollmentData, Kind, LinkData, ProjectView, Running, Ui, Verdict, Which};
@@ -6608,8 +6654,14 @@ mod tests {
 
     /// Шаг 5 брифа задачи 4: пустоты без слов не бывает. Факт — ТОЙ ЖЕ
     /// строкой, что у онбординга (`ONBOARDING_ASK`, один носитель, а не
-    /// вторая копия того же факта), приглашение адресует к тому же органу
-    /// добавления, что стоит у заголовка раздела, а не выдумывает другой.
+    /// вторая копия того же факта), приглашение называет тот же орган
+    /// добавления, что стоит у заголовка раздела.
+    ///
+    /// Это проба на СЛОВА пустой ветки, и только на них — она не читает,
+    /// рисуется ли сам орган добавления на экране: это утверждает соседняя
+    /// `the_plus_is_built_before_the_empty_branch_can_return_without_it`
+    /// (Important 1 ревью задачи 4: прежде эта проба одна считалась
+    /// защитой и пропустила ранний `return` до сборки заголовка).
     #[test]
     fn the_empty_tree_says_there_is_nothing_and_points_at_the_plus() {
         let body = work_render_body();
@@ -6665,6 +6717,67 @@ mod tests {
         assert!(
             should_turn_off_current(&cfg.current().id(), &off_ids),
             "по id() снимок всё ещё находит ТУ ЖЕ карточку, где бы она ни встала в списке — без этого защиты нет, есть только обещание"
+        );
+    }
+
+    /// Important 2 ревью задачи 4: прошлая проба щупала только
+    /// `should_turn_off_current` саму по себе и не читала ни
+    /// `Work::render`, ни тело `off`-замыкания — подмена, переносящая
+    /// вычисление `off_ids` ВНУТРЬ `off`-замыкания (гонка с `adopt_cfg`
+    /// вернулась бы), эту пробу не роняла. Утверждение — ПОРЯДОК текста:
+    /// `off_ids` обязан стоять РАНЬШЕ открытия диалога
+    /// (`ask_before_turning_on(`), а тело `off`-замыкания не вправе звать
+    /// `would_turn_off` заново — иначе снимок «до диалога» был бы вторым
+    /// носителем рядом с настоящим пересчётом внутри.
+    ///
+    /// Проверено подменой текстом (cargo недоступен): перенос строки
+    /// `let off_ids = ...` после `move |_stale_indices` сдвигает её индекс
+    /// за индекс `ask_before_turning_on(` — первое `assert!` красит
+    /// красным; возврат строки на место и добавление `would_turn_off(&cards,
+    /// turning_on, &link_now)` внутрь тела `off`-замыкания красит красным
+    /// второе. Оба довода держат ровно то, что обещано, и ничего сверх.
+    #[test]
+    fn the_off_ids_snapshot_stays_ahead_of_the_dialog_and_the_closure_does_not_recompute_it() {
+        let body = work_render_body();
+        let off_ids_at = body.find("let off_ids").unwrap_or_else(|| panic!("нет «let off_ids» в Work::render: {body}"));
+        let call_at = body.find("ask_before_turning_on(").unwrap_or_else(|| panic!("нет вызова диалога в Work::render: {body}"));
+        assert!(off_ids_at < call_at, "снимок соседей обязан стоять РАНЬШЕ открытия диалога, а не наоборот: {body}");
+
+        let off_at = body.find("move |_stale_indices").unwrap_or_else(|| panic!("нет тела `off`-замыкания в Work::render: {body}"));
+        assert!(off_at > call_at, "тело `off`-замыкания стоит внутри вызова диалога, а не до него");
+        let off_end = body[off_at..].find("\n                        );").map(|p| off_at + p).unwrap_or(body.len());
+        let off_body = &body[off_at..off_end];
+        assert!(!off_body.contains("would_turn_off"), "тело `off`-замыкания не вправе пересчитывать снимок заново: {off_body}");
+    }
+
+    /// Important 3 ревью задачи 4: опознание ПО ИМЕНИ путает одноимённые
+    /// карточки, заведённые правкой руками, — решение владельца записано
+    /// рядом с полем имени (`cfg.rs:918`: «имя — надпись для глаз, внутри
+    /// программы на карточку ссылается ключ `id()`»). По `id()` — нет, у
+    /// каждой свой ключ в файле.
+    #[test]
+    fn is_the_current_card_tells_apart_two_cards_that_share_a_name() {
+        let a = Connection { name: "Ромашка".into(), id_in_file: CardId::from("card-a"), ..Connection::default() };
+        let b = Connection { name: "Ромашка".into(), id_in_file: CardId::from("card-b"), ..Connection::default() };
+        assert_eq!(a.name, b.name, "сценарий — одноимённые карточки, иначе довод не о том случае");
+        assert_ne!(a.id(), b.id(), "а ключи в файле у них разные — ровно то, чем их обязан различать switch");
+        assert!(is_the_current_card(&a.id(), &a.id()), "своя карточка опознаётся своей");
+        assert!(!is_the_current_card(&b.id(), &a.id()), "чужая одноимённая карточка не обязана сойти за текущую");
+    }
+
+    /// Important 1 ревью задачи 4: прошлая проба щупала только ЛИТЕРАЛ
+    /// слов пустой ветки, а не наличие органа добавления — ранний `return`
+    /// ДО сборки заголовка (`add-link-trigger`) этот текст не ронял, хотя
+    /// плюс при этом не рисовался вовсе. Утверждение — ПОРЯДОК: заголовок
+    /// с плюсом обязан строиться РАНЬШЕ проверки на пустой список.
+    #[test]
+    fn the_plus_is_built_before_the_empty_branch_can_return_without_it() {
+        let body = work_render_body();
+        let header_at = body.find("add-link-trigger").unwrap_or_else(|| panic!("нет заголовка с плюсом в Work::render: {body}"));
+        let empty_at = body.find("is_empty()").unwrap_or_else(|| panic!("нет ветки на пустой список в Work::render: {body}"));
+        assert!(
+            header_at < empty_at,
+            "плюс заголовка обязан строиться РАНЬШЕ проверки на пустоту — иначе пустая середина осталась бы без органа добавления: {body}"
         );
     }
 

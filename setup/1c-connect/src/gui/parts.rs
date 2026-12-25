@@ -6,18 +6,24 @@
 //! и на те же грабли наступать, а из конструктора потом собирать».
 //!
 //! **Правило каждого примитива живёт ВНУТРИ него.** Не в договорённости и не в докстроке соседа: `button_wide` не умеет иной ширины,
-//! `menu_item` не умеет неотложенного действия, `field_select` с одним вариантом рисует строку, а не список. Неверное становится
-//! невыразимым — тот же приём, которым на этой ветке семь раз лечили «две меры на один вопрос».
+//! `menu_item` не умеет неотложенного действия. Неверное становится невыразимым — тот же приём, которым на этой ветке семь раз лечили
+//! «две меры на один вопрос».
 //!
 //! **Имена начинаются с семьи** (решение владельца 10.11: «начинай все с button, тоже за правило хорошего тона возьми»): `button_wide`,
-//! `button_icon`, `field_select`, `field_icon`, `menu_item`. Семья первым словом собирает родню рядом в любом списке.
+//! `button_icon`, `menu_item`. Семья первым словом собирает родню рядом в любом списке.
+//!
+//! **Этот конструктор ДОЖИВАЕТ.** 25.12.2026 поля карточки (`field_select`,
+//! `field_icon`, `field_label`) сняты: у ящика okta-ui для них есть органы
+//! (`Field`, `Field::action`, `Sel`), и второй конструктор поверх органа —
+//! это ровно то, за что владелец назвал окно бедовым. Остальные примитивы
+//! уедут туда же, экран за экраном; новых здесь не заводят.
 //!
 //! Размеры и цвета — только постоянными и из темы: литералов цвета здесь нет.
 
 use crate::gui::facts::Dot;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, Theme};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, Sizable, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -116,74 +122,6 @@ pub fn menu(slot: Slot, menu: PopupMenu) -> PopupMenu {
     menu.min_w(min).max_w(max)
 }
 
-/// Подпись поля или группы: называет ПРЕДМЕТ, а не состояние («База», не «База не указана») — закон окна, правило 4.
-/// Закрыт нарочно: окно подписей само не ставит — они приходят вместе с полем (`field_select`, `field_icon`). Публичным он был
-/// приглашением собрать ряд руками, а ровно этим здесь уже трижды кончалось.
-fn field_label(caption: Hsla, text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.)).text_color(caption).child(text.into())
-}
-
-/// Поле-селектор карточки: подпись и ответ человека.
-///
-/// **При ОДНОМ варианте рисуется строкой, а не списком** (владелец 10.11, снимок «Где база» с единственным ответом «Здесь»): список, в
-/// котором нечего выбрать, обещает выбор, которого нет. Когда вариантов снова станет два, селектор вернётся сам.
-///
-/// `items` — пары «слово ответа» и что сделать по выбору. Ширина списка — ширина поля (`Slot::Field`).
-pub fn field_select(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    value: SharedString,
-    caption: Hsla,
-    fg: Hsla,
-    items: Vec<(SharedString, Act)>,
-) -> AnyElement {
-    let body = if items.len() < 2 {
-        // Выбора нет — и органа выбора нет: ответ стоит строкой того же вида, что значение поля.
-        //
-        // Рамка здесь СВОЯ, а не от `card`: это место значения, и выглядеть оно обязано полем в обоих видах окна. Плоский вид снимает
-        // обводку с групп, но не с того, во что смотрят как в поле, — иначе ответ повиснет на полотне без признака поля.
-        div()
-            .rounded_md()
-            .border_1()
-            .border_color(caption.opacity(0.35))
-            .px_3()
-            .py_1p5()
-            .child(div().min_w_0().text_color(fg).child(value))
-            .into_any_element()
-    } else {
-        KitButton::new(id)
-            .outline()
-            .w_full()
-            .text_color(fg)
-            .label(value)
-            .dropdown_caret(true)
-            .dropdown_menu(move |m, _, _| {
-                let mut m = menu(Slot::Field, m);
-                for (word, act) in items.iter() {
-                    let act = act.clone();
-                    // Слово ответа приходит из настроек карточки и живёт столько же, сколько окно: `menu_item` берёт `&'static str`,
-                    // и здесь мы отдаём ему именно такую строку.
-                    let word: &'static str = Box::leak(word.to_string().into_boxed_str());
-                    m = m.item(menu_item(word, move |window, cx| act(window, cx)));
-                }
-                m
-            })
-            .into_any_element()
-    };
-    v_flex().gap_1().child(field_label(caption, label)).child(body).into_any_element()
-}
-
-/// Ряд с полем и значком справа — вторая и последняя законная форма кнопки в карточке: выбор папки, копирование.
-pub fn field_icon(caption: Hsla, label: impl Into<SharedString>, input: impl IntoElement, button: KitButton) -> Div {
-    v_flex()
-        .gap_1()
-        .child(field_label(caption, label.into()))
-        // **Вплотную** — буквально, без отступа (закон окна, «место — вплотную справа»; выбор владельца 6.12 «срастить с полем»).
-        // Отступ в 8, а потом в 4 оставлял два отдельных предмета рядом; теперь поле и кнопка читаются одним органом, как адресная
-        // строка с кнопкой у браузера. Левое скругление кнопке снято (`rounded_l_none`) — иначе на стыке видна лишняя дуга, а две
-        // рамки по 1px и без того лежат впритык.
-        .child(h_flex().items_center().child(div().flex_1().min_w_0().child(input)).child(button.rounded_l_none()))
-}
 
 #[cfg(test)]
 mod tests {
@@ -211,7 +149,15 @@ mod tests {
     #[test]
     fn every_primitive_has_a_caller() {
         let parts = include_str!("parts.rs");
-        let panel = include_str!("panel.rs");
+        // Комментарии вычищаются: упоминание примитива в докстроке зачлось бы
+        // за зовущего, и снятый примитив остался бы «живым». Поймано
+        // 25.12.2026 на `field_select` — его зовы ушли, а комментарий остался.
+        let panel: String = include_str!("panel.rs")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("
+");
         let mut dead: Vec<&str> = Vec::new();
         for line in parts.lines().filter(|l| l.starts_with("pub fn ")) {
             let name = line.trim_start_matches("pub fn ").split(['(', '<']).next().unwrap_or_default();

@@ -64,13 +64,6 @@ use std::time::{Duration, Instant, SystemTime};
 /// Значок меню «Ещё»: три линии (Lucide `menu`).
 const MENU_SVG: &[u8] = include_bytes!("../../icons/menu.svg");
 
-/// Значок кнопок выбора каталога: папка с уголком, в том же весе и тех же
-/// габаритах (4..20 по обеим осям), что `menu.svg` рядом.
-const FOLDER_SVG: &[u8] = include_bytes!("../../icons/folder.svg");
-/// Значок копирования — у поля выданного кода, тем же приёмом и того же вида, что `FOLDER_SVG` у полей с путём (решение владельца 10.11:
-/// «справа от поля иконка копировать, как открыть диалог выбора папки, у нас уже есть»). Своего рисования кнопки это не заводит: образец
-/// берётся готовый, меняется только глиф.
-const COPY_SVG: &[u8] = include_bytes!("../../icons/copy.svg");
 /// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
 /// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
 const ARROW_RIGHT_SVG: &[u8] = include_bytes!("../../icons/arrow-right.svg");
@@ -4952,20 +4945,47 @@ impl Panel {
         // Кнопка выбора — значок без подписи: такая кнопка сама становится
         // квадратом своей высоты (`h_8`), и вся сэкономленная ширина уходит
         // полю пути рядом. Область нажатия — весь квадрат, а не сам значок.
+        // **Поле — ОРГАН ящика, а не своя сборка.** До 25.12.2026 карточка
+        // звала `parts::field_icon`/`field_select` — второй конструктор поля
+        // поверх `okta_ui::Field`, заведённый, когда органа ещё не было.
+        // Владелец увидел это на снимке: «поля выбора пути тоже свои
+        // отрисовал».
+        //
+        // Кнопка выбора — слитный значок справа от поля, первая из двух
+        // законных форм (закон окна). Окно даёт ей своё нажатие, а не
+        // `Field::pick`: у нашего выбора папки есть замок от второго диалога
+        // (`dialog_open`), возврат окна на передний план и возврат
+        // клавиатуры панели — `Field::pick` ничего этого не знает. Вид
+        // берём у ящика, поведение — своё.
         let pick = |id: &'static str, target: Entity<InputState>, cx: &mut Context<Self>| {
-            let (label, tooltip) = pick_face();
-            KitButton::new(id)
-                .outline()
-                .when_some(label, |b, l| b.label(l))
-                .icon(Icon::default().data(FOLDER_SVG))
+            let (_, tooltip) = pick_face();
+            okta_ui::IconButton::bare(id, "icons/folder.svg")
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_dir(target.clone(), cx)))
         };
-        // Ряд «поле плюс значок» собирается КОНСТРУКТОРОМ, а не здесь. Своя копия жила тут до 6.12 и ровно это и доказала: правку
-        // «кнопку сростить с полем» приняла `parts::field_icon`, а на экране ничего не изменилось — экран собирала копия. Примитив
-        // остался без единого вызова, и его правило перестало что-либо значить.
-        let path_row = |label: String, caption: Hsla, state: &Entity<InputState>, pick: KitButton, window: &Window, cx: &App| {
-            parts::field_icon(caption, label, Self::input(state, accent, window, cx), pick)
+        let path_row = |label: String, state: &Entity<InputState>, pick: okta_ui::IconButton| {
+            okta_ui::Field::new(label, state).mono(true).action(pick)
+        };
+        // Выбор из списка — тоже орган: коробка со значением и список за
+        // ней. Ответ один — списка НЕТ ВОВСЕ: список, в котором нечего
+        // выбрать, обещает выбор, которого нет (владелец 10.11). Такой ответ
+        // стоит парой «что — значение», то есть тем, что его и читают.
+        let sel_row = |id: &'static str, label: &'static str, value: SharedString, items: Vec<(SharedString, parts::Act)>| {
+            if items.len() < 2 {
+                return Rows::new().row(Row::new(label).value(value)).into_any_element();
+            }
+            let current = items.iter().position(|(l, _)| *l == value);
+            let labels: Vec<SharedString> = items.iter().map(|(l, _)| l.clone()).collect();
+            let acts: Vec<parts::Act> = items.into_iter().map(|(_, a)| a).collect();
+            okta_ui::Field::holding(
+                label,
+                okta_ui::Sel::new(id, labels, current).on_pick(move |at: &usize, window, cx| {
+                    if let Some(act) = acts.get(*at) {
+                        act(window, cx);
+                    }
+                }),
+            )
+            .into_any_element()
         };
         let name = c.name.clone();
         // Профиль — поле КАРТОЧКИ (решение владельца 7 плана «Модель
@@ -5086,12 +5106,10 @@ impl Panel {
                     //
                     // Слова берутся из того же `base_here_label`, что стоит и на самой кнопке: два списка одних и тех же ответов разошлись бы
                     // на первой правке слова.
-                    col = col.child(parts::field_select(
+                    col = col.child(sel_row(
                         "base-here",
                         "База и агенты",
                         base_here_label(c.base_here).into(),
-                        caption,
-                        fg,
                         answers
                             .iter()
                             .copied()
@@ -5123,7 +5141,7 @@ impl Panel {
                     // Отдельного предупреждения карточка не заводит и не теряет: пустое обязательное поле говорит это само, а что без базы не
                     // работает обслуживание — говорит замок своими словами (`gui::gate`), там, где живут состояния карточки.
                     let button = pick("pick-base", f.base_path.clone(), cx);
-                    col = col.child(path_row("База".to_string(), mark("base_path"), &f.base_path, button, window, cx));
+                    col = col.child(path_row("База".to_string(), &f.base_path, button));
                 }
                 Group::DbCredentials => {
                     col = col.child(
@@ -5141,12 +5159,10 @@ impl Panel {
                 // (`answer_card`).
                 Group::Publication(label) => {
                     let name = c.name.clone();
-                    col = col.child(parts::field_select(
+                    col = col.child(sel_row(
                         "publication",
                         "Публикация базы",
                         label.into(),
-                        caption,
-                        fg,
                         link::publication_answers()
                             .into_iter()
                             .map(|(words, publication)| {
@@ -5171,12 +5187,10 @@ impl Panel {
                     // человека (находка 28).
                     // Строится ЗДЕСЬ, а не заранее: обход групп не доказывает компилятору, что эта ветвь одна, и значение,
                     // собранное выше, считалось бы перемещаемым дважды. Содержание прежнее, слово в слово.
-                    let profile_field = parts::field_select(
+                    let profile_field = sel_row(
                         "profile",
                         "Профиль",
                         profile_label(&toolset).into(),
-                        caption,
-                        fg,
                         ["business", "developer"]
                             .into_iter()
                             .map(|profile| {
@@ -5190,7 +5204,7 @@ impl Panel {
                     );
                     col = col.child(profile_field);
                     let button = pick("pick-project", f.project.clone(), cx);
-                    col = col.child(path_row(folder_label(&toolset).to_string(), mark("project"), &f.project, button, window, cx));
+                    col = col.child(path_row(folder_label(&toolset).to_string(), &f.project, button));
                 }
                 // Код для той стороны и кто уже зачислен — последним блоком карточки:
                 // поля человек правит, а это он читает и передаёт. Что показывать,
@@ -5215,7 +5229,7 @@ impl Panel {
                         // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
                         // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
                         // ровно до снимка.
-                        col = col.child(parts::field_icon(caption, label, Self::input(&self.fields.issued, accent, window, cx), copy));
+                        col = col.child(okta_ui::Field::new(label, &self.fields.issued).mono(true).action(copy));
                     }
                     if let Some(why) = block.code_note {
                         col = col.child(div().text_size(px(12.)).text_color(caption).child(why));
@@ -5251,18 +5265,12 @@ impl Panel {
                     if block.local.is_some() {
                         let address =
                             Self::copy_icon("copy-agent-address", &self.fields.agent_address, "Скопировать адрес", "Адрес скопирован", cx);
-                        col = col.child(parts::field_icon(
-                            caption,
-                            AGENT_ADDRESS,
-                            Self::input(&self.fields.agent_address, accent, window, cx),
-                            address,
-                        ));
+                        col = col.child(okta_ui::Field::new(AGENT_ADDRESS, &self.fields.agent_address).mono(true).action(address));
                         // Поле ключа стоит и ПУСТЫМ: все выданные приглашения предъявлены и одобрены, и клиенты стоят в списке
                         // рядом (спека, 2.3), а пустое поле говорит о себе само (закон окна 5) — слов об этом здесь не бывает,
                         // у группы кода пояснений нет.
                         let key = Self::copy_icon("copy-agent-key", &self.fields.agent_key, "Скопировать ключ", "Ключ скопирован", cx);
-                        col =
-                            col.child(parts::field_icon(caption, AGENT_KEY, Self::input(&self.fields.agent_key, accent, window, cx), key));
+                        col = col.child(okta_ui::Field::new(AGENT_KEY, &self.fields.agent_key).mono(true).action(key));
                         let card = card_name.clone();
                         // Кнопка во всю ширину под полями — та же законная форма, что у «Выдать новый код» выше (закон окна,
                         // «Кнопки в карточке: ровно две формы»; спека, 2.1). Правый слот подвала она не занимает: он занят
@@ -5463,24 +5471,33 @@ impl Panel {
 
         if creating {
             let cancel_name = c.name.clone();
-            panel = panel.child(content).child(
-                h_flex().w_full().pt(px(18.)).gap_2().items_center().justify_end()
-                    .child(KitButton::new("create-cancel").outline().label("Отмена").on_click(cx.listener(
-                        move |_, _, window, cx| {
-                            // «Удалить соединение?» здесь звучало бы неверно — человек ничего не удаляет, он передумал
-                            // создавать (поправка владельца через координатора, задача 7). Исполнение то же самое
-                            // (`delete_with_question`), слова — свои (`cancel_creation_question_text`).
-                            let (message, detail) = cancel_creation_question_text(&cancel_name);
-                            delete_with_question(window, cx, &cancel_name, &message, &detail, "Да, отменить");
-                        },
-                    )))
-                    .child(KitButton::new("create-save").primary().label("Создать").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.save_card(window, cx);
-                            this.creating = false;
-                        },
-                    ))),
-            );
+            // **Подвал — органа, а не свой.** До 25.12.2026 этот ряд стоял
+            // последним РЕБЁНКОМ содержимого и выглядел подвалом только
+            // потому, что настоящий подвал был пуст: у `okta_ui::Panel` не
+            // было второй именованной кнопки, и обойти это было нечем.
+            // Теперь она есть (`Panel::second`), а свой ряд уехал вслед за
+            // причиной, по которой появился.
+            //
+            // Разница видна глазом: подвал органа прибит к низу панели, а
+            // ряд-ребёнок ехал под последним полем — и на короткой форме
+            // кнопки висели посреди пустоты. Поймал владелец на снимке.
+            panel = panel
+                .second(okta_ui::Button::new("create-cancel", "Отмена").foot().on_click(cx.listener(
+                    move |_, _, window, cx| {
+                        // «Удалить соединение?» здесь звучало бы неверно — человек ничего не удаляет, он передумал
+                        // создавать (поправка владельца через координатора, задача 7). Исполнение то же самое
+                        // (`delete_with_question`), слова — свои (`cancel_creation_question_text`).
+                        let (message, detail) = cancel_creation_question_text(&cancel_name);
+                        delete_with_question(window, cx, &cancel_name, &message, &detail, "Да, отменить");
+                    },
+                )))
+                .action(okta_ui::Button::new("create-save", "Создать").primary().foot().on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.save_card(window, cx);
+                        this.creating = false;
+                    },
+                )))
+                .child(content);
         } else {
             let dirty = self.dirty_now(cx);
             let busy_now = conn(cx).busy.is_some();
@@ -5589,14 +5606,10 @@ impl Panel {
         tooltip: &'static str,
         said: &'static str,
         cx: &mut Context<Self>,
-    ) -> KitButton {
-        let (label, _) = pick_face();
+    ) -> okta_ui::IconButton {
         let nothing = copied(&from.read(cx).value()).is_none();
         let from = from.clone();
-        KitButton::new(id)
-            .outline()
-            .when_some(label, |b, l| b.label(l))
-            .icon(Icon::default().data(COPY_SVG))
+        okta_ui::IconButton::bare(id, "icons/copy.svg")
             .tooltip(if nothing { COPY_NOTHING } else { tooltip })
             .on_click(cx.listener(move |_, _, _, cx| {
                 let value = from.read(cx).value().to_string();

@@ -2492,6 +2492,23 @@ pub fn note_question_on_screen(cx: &mut App) {
     gui::state::enroll::note_question(cx, asking, visible);
 }
 
+/// Стоит ли на экране вопрос о разрешении — ОДНА мера на всех, кто спрашивает.
+///
+/// **Закон окна: вопрос занимает ВСЁ окно.** Пока он не решён, на экране нет
+/// ни вкладок, ни списка, ни карточки, ни заголовка раздела с плюсом — и
+/// второго органа ответа тоже нет. Спрашивают это трое: середина
+/// (`Work::render` — показать вопрос вместо вкладки), слот панели
+/// (`Panel::card_open` — не класть карточку поверх вопроса) и слот заголовка
+/// (`Panel::render` — не оставлять над вопросом имя раздела и плюс, которым
+/// заводят соединение).
+///
+/// Отдельных условий у них быть не должно: первое я написал, второе забыл, и
+/// ревью безопасности нашло это дважды подряд. Три написания одного правила
+/// разошлись бы и в третий раз.
+fn question_waits(cx: &App) -> bool {
+    asking_now(cx.global::<Ui>(), gui::enrollment(cx)).is_some()
+}
+
 /// **Какой вопрос стоит на экране прямо сейчас — и он ровно один** (закон окна, «Экран запроса разрешения»).
 ///
 /// Вопрос занимает всё окно, поэтому второй такой закрыл бы собою первый: человек прочитал бы «сначала ответьте на первый
@@ -5727,9 +5744,7 @@ impl Render for Work {
         // ответы у невидимого экрана. Найдено ревью безопасности сразу после
         // первой редакции этой развилки: я развёл отрисовку по вкладкам и не
         // заметил, что вопрос живёт в `body`.
-        if asking_now(cx.global::<Ui>(), gui::enrollment(cx)).is_some()
-            || gui::view(cx).tab != gui::Tab::Link
-        {
+        if question_waits(cx) || gui::view(cx).tab != gui::Tab::Link {
             return panel.update(cx, |panel, cx| panel.body(window, cx).into_any_element());
         }
         let cfg = cx.global::<Ui>().cfg.clone();
@@ -5990,9 +6005,14 @@ impl Render for Panel {
         // — закрыть её было нечем (жалоба владельца 24.12.2026: «панель,
         // которую невозможно закрыть»). Мера одна — `card_open`, её же
         // читает `PanelContent`.
+        let asking = question_waits(cx);
         Shell::new(self.work.clone())
             .chrome(self.chrome.clone())
-            .work_head(self.head.clone())
+            // Над вопросом заголовка раздела нет: вопрос занимает всё окно.
+            // Слот гасится ЦЕЛИКОМ, а не пустым видом внутри: ящик отводит
+            // заголовку отбивку сверху, и пустой вид оставил бы над вопросом
+            // полосу пустоты.
+            .when(!asking, |shell| shell.work_head(self.head.clone()))
             .when(self.card_open(cx), |shell| shell.panel(self.content.clone()))
             .panel_mode(PanelMode::Over)
             .panel_width(PANEL_WIDTH)
@@ -6012,10 +6032,7 @@ impl Panel {
         gui::view(cx).tab == gui::Tab::Link
             && self.card_shown
             && !link::onboarding_shown(&cx.global::<Ui>().cfg)
-            // Пока на экране вопрос о разрешении, карточки нет: вопрос
-            // занимает ВСЁ окно (закон окна), и висячая панель поверх него
-            // закрыла бы собой и сам вопрос, и кнопки ответа.
-            && asking_now(cx.global::<Ui>(), gui::enrollment(cx)).is_none()
+            && !question_waits(cx)
     }
 
     /// Карточка выбранного соединения — содержимое висячей панели.
@@ -7625,7 +7642,7 @@ mod tests {
     #[test]
     fn the_permission_question_is_checked_before_any_tab() {
         let body = work_render_body();
-        let question = body.find("asking_now").unwrap_or_else(|| {
+        let question = body.find("question_waits").unwrap_or_else(|| {
             panic!("`Work::render` не спрашивает про вопрос вовсе — заявка не нарисуется на «Связи»: {body}")
         });
         let tab = body
@@ -7645,7 +7662,7 @@ mod tests {
         let from = SRC.find("fn card_open(").expect("мера «открыта ли карточка» на месте");
         let body = strip_comments(&SRC[from..from + SRC[from..].find("\n    }").expect("конец `card_open`")]);
         assert!(
-            body.contains("asking_now"),
+            body.contains("question_waits"),
             "`card_open` не спрашивает про вопрос — карточка ляжет поверх экрана заявки: {body}"
         );
     }
@@ -7781,6 +7798,77 @@ mod tests {
         assert!(
             !body.contains("add-link-trigger"),
             "середина снова рисует плюс сама — он встанет не на той высоте и уедет под висячую панель: {body}"
+        );
+    }
+
+    /// **Пока на экране вопрос, окно не показывает ничего своего.**
+    ///
+    /// Закон окна: вопрос о разрешении занимает ВСЁ окно. Спрашивают это
+    /// трое — середина, слот панели и слот заголовка, — и мера у них обязана
+    /// быть одна (`question_waits`). Три написания одного правила расходятся:
+    /// первое я написал, второе забыл, и ревью безопасности нашло это дважды
+    /// подряд. Во второй раз над вопросом оставались имя раздела и плюс,
+    /// которым заводят соединение.
+    ///
+    /// Сторож следит не за словами, а за тем, что отдельных условий нет:
+    /// `asking_now` зовут только сама мера и её докстроки.
+    #[test]
+    fn the_question_on_screen_is_one_measure_for_everyone() {
+        const SRC: &str = include_str!("panel.rs");
+        let code: String = SRC
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("
+");
+        assert!(
+            code.contains("fn question_waits("),
+            "общей меры «на экране вопрос» нет вовсе — спрашивающие снова напишут по своему условию"
+        );
+        // Три места отрисовки спрашивают МЕРУ, а не `asking_now` напрямую:
+        // прямой зов — это своё написание правила, и оно разойдётся с
+        // соседними. Сама мера и учёт вопроса (`note_question_on_screen`)
+        // зовут `asking_now` законно — они и есть его читатели.
+        let cut = |from: &str, to: &str| {
+            let at = code.find(from).unwrap_or_else(|| panic!("сторож остался без предмета: нет «{from}»"));
+            let tail = &code[at..];
+            tail[..tail.find(to).unwrap_or(tail.len())].to_string()
+        };
+        for (what, from, to) in [
+            ("середина", "let Some(panel) = self.0.upgrade() else { return div().into_any_element() };", "let cfg = cx.global::<Ui>().cfg.clone();"),
+            ("слот карточки", "fn card_open(", "
+    }"),
+            ("слот заголовка", "Shell::new(self.work.clone())", "
+    }"),
+        ] {
+            let body = cut(from, to);
+            assert!(
+                !body.contains("asking_now("),
+                "{what} спрашивает `asking_now` напрямую вместо общей меры `question_waits`: {body}"
+            );
+            assert!(
+                body.contains("question_waits(") || body.contains("asking"),
+                "{what} не спрашивает про вопрос вовсе: {body}"
+            );
+        }
+    }
+
+    /// Заголовок раздела гаснет вместе со всем прочим, пока стоит вопрос.
+    #[test]
+    fn the_section_head_hides_while_a_question_waits() {
+        const SRC: &str = include_str!("panel.rs");
+        let from = SRC.find("Shell::new(self.work.clone())").expect("сборка оболочки на месте");
+        let body = &SRC[from..from + SRC[from..].find("
+    }").expect("конец сборки оболочки")];
+        let body: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("
+");
+        assert!(
+            body.contains(".when(!asking, |shell| shell.work_head("),
+            "слот заголовка заполняется безусловно: над вопросом останутся имя раздела и плюс, которым заводят соединение: {body}"
         );
     }
 

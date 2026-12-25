@@ -689,7 +689,10 @@ pub fn title_bar(
                 .child(IconButton::bare("nav-back", "icons/arrow-left.svg").tooltip("Назад").enabled(can_back).on_click(on_back))
                 .child(IconButton::bare("nav-forward", "icons/arrow-right.svg").tooltip("Вперёд").enabled(can_forward).on_click(on_forward))
                 .child(
-                    div().pl(px(8.)).child(
+                    // `self_stretch` — вкладка тянется во всю высоту полосы.
+                    // Без него ряд центрирует её, и над трапецией остаётся
+                    // зазор: на витрине его нет, и владелец увидел разницу.
+                    div().pl(px(8.)).self_stretch().child(
                         // Порядок `.tab()`/`.more()` — `Tab::ALL`: номер,
                         // который орган отдаёт `on_select`, это место
                         // вкладки в ЭТОМ порядке (докстрока `Tabs`), и

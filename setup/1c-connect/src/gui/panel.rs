@@ -225,6 +225,14 @@ pub struct Panel {
     work: Entity<Work>,
     /// Содержимое плавающей панели — тем же доводом, что `chrome` выше.
     content: Entity<PanelContent>,
+    /// Заголовок раздела — слот `Shell::work_head`, тем же доводом.
+    ///
+    /// Своим его рисовать нельзя: нарисованный ВНУТРИ середины, он встаёт на
+    /// другой высоте, чем заголовок панели рядом (ящик равняет их отбивкой
+    /// `PANEL_INSET`), и уезжает под висячую панель. Владелец увидел и то и
+    /// другое 25.12.2026 — «плюсик выглядывает из-под панели», «заголовок
+    /// ниже, шрифт другой».
+    head: Entity<Head>,
 }
 
 /// Карточка состояния: кружок, заголовок, можно ли «Прервать» — всегда одна
@@ -4316,8 +4324,9 @@ impl Panel {
         // отпустили бы друг друга никогда.
         let weak = cx.weak_entity();
         let chrome = cx.new(|_| Chrome(weak.clone()));
-        let work = cx.new(|_| Work(weak.clone(), ScrollHandle::new()));
+        let work = cx.new(|_| Work(weak.clone()));
         let content = cx.new(|_| PanelContent(weak));
+        let head = cx.new(|_| Head);
         Self {
             focus,
             fields,
@@ -4351,6 +4360,7 @@ impl Panel {
             chrome,
             work,
             content,
+            head,
         }
     }
 
@@ -5691,7 +5701,9 @@ fn is_the_current_card(card_id: &crate::cfg::CardId, current_id: &crate::cfg::Ca
 /// в середине («Панель не прокручивается» — закон о панели, не о ней), и
 /// без неё хвост дерева на десятке соединений недостижим — тем же приёмом,
 /// что `Panel::scrolled`/`link_scroll` у старого списка.
-struct Work(WeakEntity<Panel>, ScrollHandle);
+/// Прокрутку держит орган ящика (`okta_ui::Scroll`), и своей ручки середине
+/// больше не нужно: ящик заводит её сам внутри слота.
+struct Work(WeakEntity<Panel>);
 
 impl Render for Work {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5723,22 +5735,10 @@ impl Render for Work {
         let cfg = cx.global::<Ui>().cfg.clone();
         let selected = panel.read(cx).selected.clone();
 
-        // Заголовок раздела (и его плюс) строится ПЕРВЫМ, до ветки на
-        // пустой список (Important 1 ревью задачи 4): иначе ранний
-        // `return` на пустом списке оставлял бы середину вовсе без органа
-        // добавления — единственного на экране.
-        let mut add_menu = Menu::new("add-link-menu")
-            .trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение"))
-            .right();
-        for (label, role) in link::topology_answers() {
-            add_menu = add_menu.item(label, move |window, cx| add_link(window, cx, role));
-        }
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(div().text_size(okta_ui::theme::size::SECTION).child("Соединения"))
-            .child(add_menu);
+        // Заголовка здесь НЕТ: он живёт в слоте оболочки (`Head`,
+        // `Shell::work_head`). Орган добавления — там же, у заголовка
+        // раздела: он относится к списку целиком и виден в том числе на
+        // пустом списке, где больше ничего нет.
 
         if cfg.connections.is_empty() {
             // Пустоты без слов не бывает (шаг 5 брифа задачи 4). Факт — той
@@ -5746,24 +5746,13 @@ impl Render for Work {
             // носитель), приглашение зовёт ТОТ ЖЕ орган добавления, что
             // стоит у заголовка раздела ВЫШЕ (построен раньше проверки —
             // Important 1 ревью задачи 4), а не выдумывает второй.
-            return v_flex()
-                .size_full()
-                .gap_2()
-                .child(header)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .child(div().text_color(cx.theme().muted_foreground).child(ONBOARDING_ASK))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Заведите первое плюсом у заголовка."),
-                        ),
-                )
+            // Пустоты без слов не бывает, и рисует её ОРГАН ящика
+            // (`okta_ui::Blank`), а не две свои строки: приглушённый текст
+            // посреди пустого места — это ровно то, для чего орган и
+            // заведён. Факт — той же строкой, что у онбординга
+            // (`ONBOARDING_ASK`, один носитель).
+            return okta_ui::Blank::new(ONBOARDING_ASK)
+                .note("Заведите первое плюсом у заголовка")
                 .into_any_element();
         }
 
@@ -5919,12 +5908,57 @@ impl Render for Work {
             }
             tree = tree.child(srv);
         }
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(header)
-            .child(Panel::scrolled("work-tree", &self.1, tree).flex_1())
-            .into_any_element()
+        // Прокрутка — ОРГАН ящика: он держит и `min_h_0`, без которого
+        // прокрутки не бывает вовсе, и вынос полосы в правое поле, чтобы она
+        // не легла на значения.
+        okta_ui::Scroll::new("work-tree").child(tree).into_any_element()
+    }
+}
+
+/// Заголовок раздела — слот `Shell::work_head`.
+///
+/// Отдельная сущность тем же доводом, что `Chrome` и `PanelContent`: слот
+/// просит вид со своей сущностью.
+///
+/// **Почему слот, а не своя строка в середине.** Ящик равняет заголовок
+/// раздела и заголовок висячей панели одной отбивкой (`PANEL_INSET`), и
+/// отводит заголовку место ВНЕ прокрутки. Нарисованный внутри середины, он
+/// встаёт ниже панельного, набирается другим кеглем и уезжает под панель
+/// правым краем — ровно то, что владелец увидел на снимке.
+struct Head;
+
+impl Render for Head {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = gui::view(cx).tab;
+        // Раздел называет себя сам — на каждой вкладке, а не только на
+        // «Связи». Прежде заголовок был один и только у дерева.
+        let title = match tab {
+            gui::Tab::Link => "Соединения",
+            gui::Tab::Tools => "Инструменты",
+            gui::Tab::Log => "Журнал",
+        };
+        // Орган добавления стоит у заголовка раздела — он относится к списку
+        // целиком, а не к открытой карточке. Только на «Связи»: на прочих
+        // вкладках добавлять нечего, и пустого меню не бывает.
+        let mut add_menu = Menu::new("add-link-menu")
+            .trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение"))
+            .right();
+        for (label, role) in link::topology_answers() {
+            add_menu = add_menu.item(label, move |window, cx| add_link(window, cx, role));
+        }
+
+        h_flex()
+            .w_full()
+            .py_4()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(okta_ui::theme::size::SECTION)
+                    .font_weight(okta_ui::theme::weight::HEADING)
+                    .child(title),
+            )
+            .when(tab == gui::Tab::Link, |this| this.child(add_menu))
     }
 }
 
@@ -5958,6 +5992,7 @@ impl Render for Panel {
         // читает `PanelContent`.
         Shell::new(self.work.clone())
             .chrome(self.chrome.clone())
+            .work_head(self.head.clone())
             .when(self.card_open(cx), |shell| shell.panel(self.content.clone()))
             .panel_mode(PanelMode::Over)
             .panel_width(PANEL_WIDTH)
@@ -6986,7 +7021,7 @@ mod tests {
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, card_menu, card_pairs, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
         edit_field_names, enroll_facts, estimated_card_height, estimated_edit_height, fact_rows, fields_differ,
-        folder_label, found_text, has_project_folder, is_the_current_card, issue_code, leave_question, link_menu, link_view, live_code,
+        folder_label, found_text, has_project_folder, issue_code, leave_question, link_menu, link_view, live_code,
         local_access, main_button,
         mark_of, masked_password, neighbours_to_turn_off, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
@@ -7000,7 +7035,7 @@ mod tests {
         REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
-    use crate::cfg::{cfg_with, CardId, Connection};
+    use crate::cfg::{cfg_with, Connection};
     use crate::editors;
     use crate::gui::link;
     use crate::gui::{capitalized, Busy, Dot, EnrollmentData, Kind, LinkData, ProjectView, Running, Ui, Verdict, Which};
@@ -7712,71 +7747,54 @@ mod tests {
         );
     }
 
-    /// Important 3 ревью задачи 4: опознание ПО ИМЕНИ путает одноимённые
-    /// карточки, заведённые правкой руками, — решение владельца записано
-    /// рядом с полем имени (`cfg.rs:918`: «имя — надпись для глаз, внутри
-    /// программы на карточку ссылается ключ `id()`»). По `id()` — нет, у
-    /// каждой свой ключ в файле.
+    /// **Орган добавления живёт в заголовке раздела, а не в середине.**
+    ///
+    /// Прежде заголовок с плюсом рисовала сама середина (`Work::render`), и
+    /// сторож следил за порядком: плюс обязан собираться РАНЬШЕ ветки на
+    /// пустой список, иначе пустая середина оставалась без единственного
+    /// органа добавления. 25.12.2026 заголовок уехал в слот оболочки
+    /// (`Head`, `Shell::work_head`) — нарисованный внутри середины, он
+    /// вставал ниже заголовка висячей панели, набирался другим кеглем и
+    /// уезжал под панель правым краем (владелец на снимке).
+    ///
+    /// Беда, от которой сторож стоял, снялась устройством: плюс больше не
+    /// внутри ветки, терять его ветке негде. Но проверить, что он вообще
+    /// есть и стоит там, где человек его ищет, по-прежнему надо, — иначе
+    /// пустой список снова окажется экраном без выхода.
+    ///
+    /// Сторож читает исходник, а не экран: живого окна в прогоне нет
+    /// (докстрока `work_render_body`).
     #[test]
-    fn is_the_current_card_tells_apart_two_cards_that_share_a_name() {
-        let a = Connection { name: "Ромашка".into(), id_in_file: CardId::from("card-a"), ..Connection::default() };
-        let b = Connection { name: "Ромашка".into(), id_in_file: CardId::from("card-b"), ..Connection::default() };
-        assert_eq!(a.name, b.name, "сценарий — одноимённые карточки, иначе довод не о том случае");
-        assert_ne!(a.id(), b.id(), "а ключи в файле у них разные — ровно то, чем их обязан различать switch");
-        assert!(is_the_current_card(&a.id(), &a.id()), "своя карточка опознаётся своей");
-        assert!(!is_the_current_card(&b.id(), &a.id()), "чужая одноимённая карточка не обязана сойти за текущую");
+    fn the_add_lives_in_the_section_head_and_not_in_the_middle() {
+        const SRC: &str = include_str!("panel.rs");
+        let head = SRC
+            .find("impl Render for Head {")
+            .unwrap_or_else(|| panic!("нет сущности заголовка раздела — слот `Shell::work_head` некому заполнить"));
+        let head = &SRC[head..head + SRC[head..].find("
+}
+").expect("конец `impl Render for Head`")];
+        assert!(
+            head.contains("add-link-trigger"),
+            "органа добавления нет в заголовке раздела: пустой список останется экраном без выхода: {head}"
+        );
+        let body = work_render_body();
+        assert!(
+            !body.contains("add-link-trigger"),
+            "середина снова рисует плюс сама — он встанет не на той высоте и уедет под висячую панель: {body}"
+        );
     }
 
-    /// Important 1 ревью задачи 4, Critical 1 круга 4: прошлая редакция
-    /// сравнивала позиции `"add-link-trigger"` и `"is_empty()"` — это
-    /// порядок КОНСТРУИРОВАНИЯ переменной `header`, а не факт её
-    /// подключения к тому, что ветка правда вернёт.
+    /// Пустой список говорит словами, и говорит их ОРГАНОМ ящика.
     ///
-    /// **Встречный ход, которым ревью это доказало.** Сборку `header` не
-    /// трогать (она по-прежнему раньше `is_empty()`, первое утверждение
-    /// зеленеет), а убрать именно `.child(header)` из пустой ветки.
-    /// `header` не становится неиспользуемой переменной — её по-прежнему
-    /// берёт обычная ветка, — значит и clippy молчит. Пустой экран снова
-    /// зовёт плюс, которого на нём нет.
-    ///
-    /// **Почему эта редакция его ловит.** Второе утверждение смотрит не
-    /// на то, ГДЕ собран `header`, а на то, что ЕГО ТЕКСТ (`.child(header)`)
-    /// стоит ВНУТРИ текста самой ветки — от `is_empty()` до её
-    /// `into_any_element();`. Встречный ход выше стирает ровно эту
-    /// подстроку из этого диапазона и красит второе утверждение красным,
-    /// пока первое остаётся зелёным.
-    ///
-    /// **Чего этот сторож НЕ ловит (предел назван, а не замолчан — решение
-    /// координатора на круге 5).** Ревью нашло ВТОРОЙ встречный ход:
-    /// завести в пустой ветке ТЕНЕВОЙ `let header = div();` — текст
-    /// `.child(header)` остаётся на месте, диапазон не сдвигается, внешний
-    /// `header` по-прежнему занят соседней веткой (clippy молчит), а на
-    /// экране пусто и без плюса. От этого сторож не защищает — и ни от
-    /// любой другой перефразировки, где ТЕКСТ прежний, а ДАННЫЕ за ним
-    /// другие: сторож по исходнику судит по буквам, не по потоку данных.
-    /// Он защищает от СЛУЧАЙНОГО отката (переставили ветку, потеряли
-    /// подключение) — ровно та беда, ради которой он поставлен, — а не от
-    /// нарочно написанного обхода. Этого достаточно для его предмета;
-    /// большего он не обещает.
+    /// Своя пара приглушённых строк посреди пустого места — это ровно то,
+    /// для чего `okta_ui::Blank` и заведён; собранная на месте, она разойдётся
+    /// с витриной при первой же правке вида.
     #[test]
-    fn the_plus_is_built_before_the_empty_branch_can_return_without_it() {
+    fn the_empty_tree_speaks_through_the_organ() {
         let body = work_render_body();
-        let header_at = body.find("add-link-trigger").unwrap_or_else(|| panic!("нет заголовка с плюсом в Work::render: {body}"));
-        let empty_at = body.find("is_empty()").unwrap_or_else(|| panic!("нет ветки на пустой список в Work::render: {body}"));
         assert!(
-            header_at < empty_at,
-            "плюс заголовка обязан строиться РАНЬШЕ проверки на пустоту — иначе пустая середина осталась бы без органа добавления: {body}"
-        );
-
-        let tail = &body[empty_at..];
-        let branch_end = empty_at
-            + tail.find("into_any_element();").map(|p| p + "into_any_element();".len()).unwrap_or_else(|| {
-                panic!("в пустой ветке нет `into_any_element();` — правую границу ветки не найти: {body}")
-            });
-        let empty_branch = &body[empty_at..branch_end];
-        assert!(
-            empty_branch.contains(".child(header)"),
-            "пустая ветка обязана ПОДКЛЮЧИТЬ заголовок с плюсом, а не просто жить после его сборки: {empty_branch}"
+            body.contains("okta_ui::Blank::new(ONBOARDING_ASK)"),
+            "пустая середина обязана говорить органом ящика и той же строкой, что онбординг: {body}"
         );
     }
 

@@ -2719,7 +2719,13 @@ fn launched(kit: Kit, start: Start) -> anyhow::Result<()> {
     // Замок взят ВЫШЕ нарочно: вторая копия обязана услышать «уже запущен», а не «ключ не открывается» — у живой первой копии ключ
     // в порядке, и его беда здесь ни при чём.
     let secret = crate::node::key(kit.state()).map_err(|e| anyhow::anyhow!(e))?;
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    // **Полный набор значков, а не подмножество.** `Assets` — это набор «по
+    // умолчанию», собираемый сборочным скриптом набора, и `icons/x.svg` в
+    // него не входит. Крестик панели ящика (`okta_ui::Panel`) рисовался
+    // пустой кнопкой: место занято, значка нет, закрыть нечем. Владелец
+    // поймал это глазом трижды подряд — «крестика опять нет», — а я трижды
+    // искал причину в коде панели.
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         // До `tray::build`: `install` красит и меню трея (`apply_menu_theme`),
         // а Win32 берёт режим в момент создания меню.

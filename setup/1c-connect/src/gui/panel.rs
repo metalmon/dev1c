@@ -31,7 +31,6 @@ use crate::gui::theme;
 // переэкспорт `gui::*`: `list` там сталкивается с `gpui_kit::list`
 // (элемент-список GPUI), и глобальное имя стало бы неоднозначным.
 use crate::gui::link;
-use crate::gui::parts;
 use crate::gui::window::{hide_window, title_bar, Where, PANEL_WIDTH};
 use crate::gui::{
     self, conn, head_parts, Busy, Dot, EnrollmentData, Kind, Line, LinkData, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which,
@@ -53,12 +52,11 @@ use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Row, Rows, Shell, Srv};
 // виджет; сам виджет зовётся своим полным именем.
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, FocusableExt, Theme};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 
 
@@ -3642,7 +3640,7 @@ pub fn base_here_answers(_c: &Connection) -> Vec<bool> {
 /// («База и агенты») и значение («Здесь, агенты приходят сюда») человек читает ПОРОЗНЬ — на кнопке стоит одно слово «Здесь», и само
 /// по себе оно не говорит, ЧТО здесь. Теперь ответ — целое предложение и читается без подписи над ним.
 ///
-/// Длина — не вкус: ответ стоит на кнопке шириной `parts::FIELD_W` (314 px), и в неё входит около тридцати шести знаков. В эти
+/// Длина — не вкус: ответ стоит на кнопке постоянной ширины (314 px), и в неё входит около тридцати шести знаков. В эти
 /// тридцать шесть второй ответ влез ровно одной уступкой: «агенты туда» без глагола (35 знаков против 39 у «агенты идут туда»).
 /// Слова «на том компьютере» при этом целы — их держит словарь закона окна, и менять их на «там» нельзя; направление «туда» в ответе
 /// осталось, а глагол из него человек достраивает сам по первому ответу, где он есть.
@@ -4028,8 +4026,8 @@ fn edit_field_names(c: &Connection) -> Vec<&'static str> {
             Group::Publication(_) => out.push("Публикация базы"),
             Group::BaseUrl => out.push("Адрес публикации"),
             // «Профиль» — буквальная подпись поля, та же строка, что
-            // ставит сама отрисовка (`parts::field_select("profile",
-            // "Профиль", …)` в `link_card`) — не второй словарь имён.
+            // ставит сама отрисовка (`okta_ui::Sel` с этой подписью в
+            // `link_card`) — не второй словарь имён.
             Group::Project => {
                 out.push("Профиль");
                 out.push(folder_label(c.toolset().unwrap_or("business")));
@@ -4393,8 +4391,8 @@ impl Panel {
         // паника внутри оконной процедуры не разматывается, а кончается `abort`: человек видит, что окно замерло, и следом процесс
         // пропадает (обвал 12.11 на home-gpu по нажатию «Подключиться»: BEX64, `c0000409`, подкод 7).
         //
-        // Поэтому действие исполняется СЛЕДУЮЩИМ кадром — тем же приёмом и по той же причине, что пункт меню (`parts::menu_item`,
-        // где это уже сделано, отчего из меню те же действия и работали). Одним местом на все ветви, а не починкой каждой: иначе на
+        // Поэтому действие исполняется СЛЕДУЮЩИМ кадром — тем же приёмом и по той же причине, что пункт меню ящика
+        // (`okta_ui::Menu`, где это сделано внутри органа, отчего из меню те же действия и работали). Одним местом на все ветви, а не починкой каждой: иначе на
         // вопрос «занята ли панель» отвечали бы в четырёх местах по-разному.
         let subject = subject.to_string();
         window.defer(cx, move |window, cx| run_link_act(window, cx, act, &subject));
@@ -4964,8 +4962,9 @@ impl Panel {
         // квадратом своей высоты (`h_8`), и вся сэкономленная ширина уходит
         // полю пути рядом. Область нажатия — весь квадрат, а не сам значок.
         // **Поле — ОРГАН ящика, а не своя сборка.** До 25.12.2026 карточка
-        // звала `parts::field_icon`/`field_select` — второй конструктор поля
-        // поверх `okta_ui::Field`, заведённый, когда органа ещё не было.
+        // звала свой конструктор поля (`gui/parts.rs`, снят 26.12.2026) —
+        // второй конструктор поверх `okta_ui::Field`, заведённый, когда
+        // органа ещё не было.
         // Владелец увидел это на снимке: «поля выбора пути тоже свои
         // отрисовал».
         //
@@ -4992,13 +4991,13 @@ impl Panel {
         // ней. Ответ один — списка НЕТ ВОВСЕ: список, в котором нечего
         // выбрать, обещает выбор, которого нет (владелец 10.11). Такой ответ
         // стоит парой «что — значение», то есть тем, что его и читают.
-        let sel_row = |id: &'static str, label: &'static str, value: SharedString, items: Vec<(SharedString, parts::Act)>| {
+        let sel_row = |id: &'static str, label: &'static str, value: SharedString, items: Vec<(SharedString, Act)>| {
             if items.len() < 2 {
                 return Rows::new().row(Row::new(label).value(value)).into_any_element();
             }
             let current = items.iter().position(|(l, _)| *l == value);
             let labels: Vec<SharedString> = items.iter().map(|(l, _)| l.clone()).collect();
-            let acts: Vec<parts::Act> = items.into_iter().map(|(_, a)| a).collect();
+            let acts: Vec<Act> = items.into_iter().map(|(_, a)| a).collect();
             okta_ui::Field::holding(
                 label,
                 okta_ui::Sel::new(id, labels, current).on_pick(move |at: &usize, window, cx| {
@@ -5055,7 +5054,7 @@ impl Panel {
                     .into_iter()
                     .map(|(label, answer)| {
                         let name = name.clone();
-                        let act: parts::Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                        let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                             answer_card(cx, &name, Question::Topology, answer)
                         });
                         (SharedString::from(label), act)
@@ -5124,7 +5123,7 @@ impl Panel {
                             .copied()
                             .map(|here| {
                                 let name = name.clone();
-                                let act: parts::Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                                let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                                     answer_card(cx, &name, Question::BaseHere, if here { "true" } else { "false" })
                                 });
                                 (SharedString::from(base_here_label(here)), act)
@@ -5187,7 +5186,7 @@ impl Panel {
                             .into_iter()
                             .map(|(words, publication)| {
                                 let name = name.clone();
-                                let act: parts::Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                                let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                                     answer_card(cx, &name, Question::Publication, publication)
                                 });
                                 (SharedString::from(words), act)
@@ -5215,7 +5214,7 @@ impl Panel {
                             .into_iter()
                             .map(|profile| {
                                 let name = name.clone();
-                                let act: parts::Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                                let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                                     answer_card(cx, &name, Question::Profile, profile)
                                 });
                                 (SharedString::from(profile_label(profile)), act)
@@ -5245,7 +5244,7 @@ impl Panel {
                         // простыня, и место под неё отнимало ширину у самого кода.
                         col = col.child(Self::scroll_anchor(&self.link_scroll));
                         let copy = Self::copy_icon("copy-code", &self.fields.issued, "Скопировать код", "Код скопирован", cx);
-                        // Ряд собирает КОНСТРУКТОР — тот же, что ряды «База» и «Папка» (`parts::field_icon`). Своя сборка жила здесь и
+                        // Ряд собирает ОРГАН — тот же, что ряды «База» и «Папка» (`okta_ui::Field::action`). Своя сборка жила здесь и
                         // разошлась с ним: после сращивания кнопки с полем 6.12 у папки зазора не осталось, а у кода остался
                         // (владелец: «разные зазоры между кнопкой и полем ввода»). Третья такая копия за день — и каждая молчала
                         // ровно до снимка.
@@ -5607,7 +5606,7 @@ impl Panel {
     /// чистоты: копия этого ряда уже трижды расходилась с конструктором за один
     /// день 6.12 (зазор между полем и кнопкой у кода остался, у папки ушёл), и
     /// каждая молчала ровно до снимка. Вид, подпись и место решены здесь, а
-    /// рядом с полем его ставит `parts::field_icon`.
+    /// рядом с полем его ставит `okta_ui::Field::action`.
     ///
     /// Копируется то, что в ПОЛЕ (`from`), а не второй экземпляр строки рядом:
     /// поле и значок говорят об одном, и разойтись им негде. `said` — строка
@@ -5681,11 +5680,18 @@ impl Render for Chrome {
     }
 }
 
-/// Положение дел листа — тем же цветом, что уже красит точку строки
-/// (`parts::dot`): `Dot` остаётся ЕДИНСТВЕННЫМ носителем факта, а `Mark` —
-/// только словарь ящика для его показа (задача 4 плана «Окно в okta-ui»).
+/// Положение дел листа — отметкой ящика: `Dot` остаётся ЕДИНСТВЕННЫМ
+/// носителем факта, а `Mark` — только словарь ящика для его показа (задача 4
+/// плана «Окно в okta-ui»). Цвет выводит сам орган, и своего словаря цвета
+/// в окне не осталось ни одного — последний (`gui::parts::dot`) снят
+/// 26.12.2026 вместе с файлом.
 /// Матч исчерпывающий: четвёртого положения дел не бывает, и забытый
 /// случай обязан не собраться, а не промолчать.
+/// Что сделать по выбору ответа в списке: живёт в перечне и копируется в
+/// каждый пункт, поэтому отдельным именем. Переехал сюда 26.12.2026 вместе
+/// со сносом `gui/parts.rs` — больше там ничего не оставалось.
+pub type Act = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 fn mark_of(d: Dot) -> Mark {
     match d {
         Dot::Off => Mark::Off,
@@ -5693,6 +5699,23 @@ fn mark_of(d: Dot) -> Mark {
         Dot::Up => Mark::Ok,
         Dot::Down => Mark::Bad,
         Dot::Warn => Mark::Warn,
+    }
+}
+
+/// Род строки журнала — отметкой ящика. Второй меры к `mark_of` не заводит:
+/// там факт о состоянии (`Dot`), здесь — приговор записи (`Kind`), и это
+/// разные вопросы к разным данным.
+///
+/// `Kind::Say` — служебная запись, перечисление без приговора: `Mark::None`.
+/// `Kind::Head` сюда не доходит — заголовок дела рисуется своей формой
+/// органа (`LogLine::head`), у которой отметки нет вовсе; на всякий случай
+/// он отдаёт ту же «обычную запись», а не выдуманный приговор.
+fn mark_of_kind(k: Kind) -> Mark {
+    match k {
+        Kind::Ok => Mark::Ok,
+        Kind::Warn => Mark::Warn,
+        Kind::Fail => Mark::Bad,
+        Kind::Say | Kind::Head => Mark::None,
     }
 }
 
@@ -6195,15 +6218,13 @@ impl Panel {
         // Код выданный — в поле карточки. Здесь, а не в обработчике кнопки: обработчик карточки держит панель занятой, и правка полей
         // оттуда роняет окно.
         self.sync_issued(window, cx);
-        let t = cx.theme();
-        let (border, fg, accent) = (t.border, t.foreground, t.primary);
-        let (success, warning, danger) = (t.success, t.warning, t.danger);
-        let theme = t.clone();
-        // `muted_foreground` отдан подсказкам в полях (его берёт placeholder
-        // из темы) и в окне больше нигде не встречается: осветлённый, он не
-        // добирал контраста для настоящего текста. Подписи, подробности
-        // строк и подстрока карточки — основной текст вполсилы.
-        let caption = fg.opacity(0.75);
+        // **Цвета здесь остался ОДИН — волосяная линия.** Успех, тревога,
+        // провал, акцент и приглушённый текст уехали внутрь органов вместе с
+        // полосой состояния, фактами «Инструментов» и строками журнала
+        // (26.12.2026): цвет там выводится из отметки (`Mark`), а не
+        // назначается на месте. Линия — граница между слоями оболочки, а не
+        // приговор о состоянии, и своего органа у неё нет.
+        let border = cx.theme().border;
 
         // Файл параметров мог смениться под открытым окном (человек правит
         // toml руками — мы сами это предлагаем, и `window::show_window`
@@ -6323,45 +6344,36 @@ impl Panel {
         // Значка приложения и имени в полосе заголовка нет вовсе (решение
         // владельца 24.12.2026) — они и не повторяются где-то ещё.
 
-        // Карточка состояния — слой, всегда одна строка (заказчик 2026-10-19:
-        // прыгающая высота окна из-за переменного числа строк). Акцент здесь
-        // только у переключателя. На ходу операции переключатель заблокирован
-        // (`Switch::disabled`): дёргать туннель посреди git-обмена незачем.
-        let status = parts::band(border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .child(div().size_3().flex_shrink_0().rounded_full().bg(parts::dot(c.dot, &theme)))
-            .child({
-                // Имя базы дописывается в тот же заголовок через « · », как
-                // уже фаза с часами выше: у карточки один слот под текст,
-                // второй строки это не прибавляет (заказчик 2026-10-19).
-                // Базу здесь не пишем: длинное имя сюда не влезет, а человек
-                // видит её в поле «База» на «Связи» (заказчик 2026-10-20).
-                div()
-                    .id("status-title")
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(c.title.clone())
-            })
-            // «Прервать» — перед переключателем, только пока можно отменить
-            // (git-обмен; cf_decompile/cf_load не прерываются).
-            .when(c.cancel, |d| d.child(okta_ui::Button::new("cancel", "Прервать").on_click(|_, _, cx| gui::cancel_op(cx))))
-            .child(
-                Switch::new("link")
-                    .focus_ring(false)
-                    .checked(link.is_on())
-                    .disabled(switch_locked(gate.as_deref(), link.is_on(), has_progress))
-                    .tooltip(switch_tooltip(gate.as_deref(), why.as_deref()))
-                    .on_change(|_, _, cx| gui::toggle_link(cx)),
-            );
+        // Карточка состояния — ОРГАН ящика (`okta_ui::Chip`): отметка,
+        // заголовок, действие «Прервать» и полоз. Всегда одна строка
+        // (заказчик 2026-10-19: прыгающая высота окна из-за переменного числа
+        // строк); имя базы дописывается в тот же заголовок через « · », и
+        // второй строки это не прибавляет.
+        //
+        // Своя сборка «полоса, кружок, заголовок, чужой Switch» жила здесь до
+        // 26.12.2026 и держала ВТОРОЙ словарь цвета по тому же факту
+        // (`gui::parts::dot` рядом с `mark_of`). У чипа цвет выводится из `Mark`, и
+        // второго словаря не осталось; цветного кружка — тоже: отметка у чипа
+        // знак, а не пятно.
+        //
+        // Волосяная линия под строкой — не часть органа, а граница между
+        // слоями оболочки: карточка состояния отбивается ею от тела вкладки.
+        let status = div().border_b_1().border_color(border).child(
+            okta_ui::Chip::new("status", c.title.clone())
+                .mark(mark_of(c.dot))
+                // «Прервать» — перед полозом, только пока можно отменить
+                // (git-обмен; cf_decompile/cf_load не прерываются).
+                .when(c.cancel, |chip| {
+                    chip.action(okta_ui::Button::new("cancel", "Прервать").on_click(|_, _, cx| gui::cancel_op(cx)))
+                })
+                .switch(link.is_on())
+                .on_switch(|_, _, cx| gui::toggle_link(cx))
+                // Причина замка словами — у самого полоза, и она же стоит,
+                // когда замка нет: подпись чипа говорит о состоянии, а не о
+                // том, чем полоз управляет.
+                .switch_hint(switch_tooltip(gate.as_deref(), why.as_deref()))
+                .switch_locked(switch_locked(gate.as_deref(), link.is_on(), has_progress)),
+        );
 
         // Полоса вкладок больше не отрисовывается здесь: важные и
         // спрятанные вкладки рисует `okta_ui::Tabs` в `window::title_bar`
@@ -6407,38 +6419,69 @@ impl Panel {
                 // Каталог проекта — у сущности вида, и читается он тут же,
                 // прямо в отрисовке: кадр от неё теперь зависит, и `notify`
                 // из `Ev::Project` перерисует вкладку сам.
-                let mut rows = if developer { project_rows(gui::view(cx).project.as_ref()) } else { Vec::new() };
+                let rows = if developer { project_rows(gui::view(cx).project.as_ref()) } else { Vec::new() };
                 // Пустая вкладка — всегда наша вина, а не состояние человека
                 // (заказчик 31.10: «почему пока не включили эта вкладка
                 // пуста? зачем включать, если нет инструментов?»). Оба списка
                 // молчат законно — набор ещё не считали, раскладка проекта не
                 // разобрана, — но вместе это даёт пустой лист, из которого
                 // человек делает вывод «инструментов нет», а не «я их ещё не
-                // называл».
-                if let Some(say) = nothing_to_show(facts.is_empty(), rows.is_empty()) {
-                    rows.push((None, say, String::new()));
-                }
-                let row = || parts::band(border).flex().flex_row().gap_3().items_center().px_3().py_2();
-                let fact = |d: Dot, title: String, detail: String| {
-                    row().child(div().size_2().flex_shrink_0().rounded_full().bg(parts::dot(d, &theme))).child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_size(px(13.)).child(title))
-                            .child(div().text_size(px(12.)).text_color(caption).child(detail)),
-                    )
+                // называл». Говорит об этом ОРГАН пустоты
+                // (`okta_ui::Blank` — его докстрока эту самую функцию и
+                // называет), а не строка-муляж, подсунутая в список фактов.
+                let empty = nothing_to_show(facts.is_empty(), rows.is_empty());
+                // Строка факта — ЧИП ящика: отметка знаком, заголовок, причина
+                // второй строкой. Своя сборка «полоса, кружок, две строки»
+                // жила здесь до 26.12.2026 — с цветным кружком, которого в
+                // этом окне нет нигде больше, и со вторым словарём цвета
+                // (`gui::parts::dot`). У чипа цвет выводится из `Mark`, перенос
+                // длинной подсказки орган держит сам (`min_w_0` внутри него),
+                // а волосяные линии между соседями ставит группа
+                // (`okta_ui::Block`).
+                let fact = |id: SharedString, d: Option<Dot>, title: String, detail: String| {
+                    okta_ui::Chip::new(id, title)
+                        .when_some(d, |chip, d| chip.mark(mark_of(d)))
+                        .when(!detail.is_empty(), |chip| chip.note(detail))
+                        .into_any_element()
                 };
+                // Пустую группу не ставим вовсе: у `Block` своя линия сверху и
+                // свой отступ, и пустая нарисовала бы черту, под которой
+                // ничего нет.
+                let facts_block = (!facts.is_empty()).then(|| {
+                    okta_ui::Block::bare().children(
+                        facts
+                            .into_iter()
+                            .enumerate()
+                            .map(|(at, (d, title, detail))| fact(SharedString::from(format!("fact-{at}")), d, title, detail)),
+                    )
+                });
+                // Вторая группа — строки проекта: линия сверху отбивает её от
+                // фактов набора, и это два разных списка, а не один (прежде то
+                // же говорили 12 px зазора).
+                let rows_block = (!rows.is_empty()).then(|| {
+                    okta_ui::Block::bare().first(facts_block.is_none()).children(
+                        rows.into_iter()
+                            .enumerate()
+                            .map(|(at, (d, title, detail))| fact(SharedString::from(format!("proj-{at}")), d, title, detail)),
+                    )
+                });
                 Self::scrolled(
                     "project",
                     &self.project_scroll,
                     v_flex()
-                        // 12 px между фактами набора и строками проекта: два разных списка, а не один.
                         .gap_3()
                         // **Предмет — одной строкой, а не тремя строками прозы** (находка 10 осмотра 10.11). Прежде здесь стояло
                         // «Инструменты работают с соединением „Соединение 1“: база не указана, папка документов не указана. Сменить
                         // соединение — на „Связи“» — три строки, из которых две говорили состояние полей чужой вкладки, а третья звала
                         // туда же. Состояние полей человек видит там, где поля; здесь ему нужно одно: с чем он работает.
-                        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(subject))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(okta_ui::theme::size::ITEM)
+                                .font_weight(okta_ui::theme::weight::NAME)
+                                .child(subject),
+                        )
                         // **Действия — здесь, на вкладке, кнопками во всю ширину** (закон окна, «Кнопки в карточке: ровно две формы»).
                         .child(v_flex().gap_2().children(actions.into_iter().map(|w| {
                             okta_ui::Button::new(
@@ -6449,24 +6492,9 @@ impl Panel {
                             .enabled(!busy_now)
                             .on_click(move |_, window, cx| run_project_op(window, cx, w))
                         })))
-                        // `flex_1().min_w_0()` у строки без кружка — ровно по той же
-                        // причине, что у строк журнала этажом ниже: flex-ребёнок не
-                        // уже своего текста, и длинная подсказка не переносится, а
-                        // ОБРЕЗАЕТСЯ по краю карточки (заказчик 31.10 прислал снимок
-                        // с обрывом «…укажите базу в «Параметрах», з»). Объяснение
-                        // уже стояло в этом файле — применить его к новой строке я
-                        // забыл.
-                        .child(v_flex().gap_2().children(facts.into_iter().map(|(d, title, detail)| match d {
-                            Some(d) => fact(d, title, detail),
-                            None => row().child(div().flex_1().min_w_0().text_size(px(12.)).text_color(caption).child(title)),
-                        })))
-                        .child(v_flex().gap_2().children(rows.into_iter().map(|(d, title, detail)| {
-                            // Подсказка — не факт о проекте: мелкий текст без кружка.
-                            match d {
-                                Some(d) => fact(d, title, detail),
-                                None => row().child(div().flex_1().min_w_0().text_size(px(12.)).text_color(caption).child(title)),
-                            }
-                        }))),
+                        .when_some(empty, |this, say| this.child(okta_ui::Blank::new(say)))
+                        .when_some(facts_block, |this, block| this.child(block))
+                        .when_some(rows_block, |this, block| this.child(block)),
                 )
                 .into_any_element()
             }
@@ -6493,77 +6521,32 @@ impl Panel {
                     // что зацепиться, где кончилась одна и началась другая.
                     // Отступ сверху у заголовка раздела остаётся больше
                     // (`mt_2`), чтобы разделы были заметнее записей внутри.
-                    v_flex().text_size(px(13.)).children(entries.into_iter().map(|e| match e {
-                        LogEntry::Caption(label) => {
-                            // Подпись дня — по центру, между тонкими чертами,
-                            // которыми строки уже разделены (владелец 9.11,
-                            // философия Fluent): не слева полужирным, как
-                            // заголовок операции (`Kind::Head`) ниже, а
-                            // отдельной приглушённой строкой.
-                            h_flex()
-                                .mt_2()
-                                .pb_1()
-                                .border_b_1()
-                                .border_color(border.opacity(0.4))
-                                .justify_center()
-                                .child(div().text_size(px(12.)).text_color(caption).child(label))
-                                .into_any_element()
-                        }
+                    v_flex().children(entries.into_iter().map(|e| match e {
+                        // Подпись дня — форма органа (`LogLine::day`): по
+                        // центру, приглушённой, между теми же чертами, которыми
+                        // разделены записи (владелец 9.11, философия Fluent).
+                        LogEntry::Caption(label) => okta_ui::LogLine::day(label),
                         LogEntry::Row(entry, count) => {
                             let Stamped { line: l, stamp } = entry;
                             if l.kind == Kind::Head {
-                                // Заголовок раздела: «{операция} · {HH:MM}» из `head_line`;
-                                // на экране операция слева полужирным, время справа
-                                // мелким приглушённым (заказчик 2026-10-18). Разбор и
-                                // счётчик повтора — в чистой `head_parts`: здесь только
-                                // отрисовка, своего она не решает.
+                                // Заголовок дела: «{операция} · {HH:MM}» из
+                                // `head_line`. Разбор и счётчик повтора — в
+                                // чистой `head_parts`, место слова и часа — в
+                                // органе (`LogLine::head`): здесь не остаётся
+                                // ни того, ни другого решения.
                                 let (title, time) = head_parts(&l.text, count);
-                                h_flex()
-                                    .mt_2()
-                                    .items_baseline()
-                                    .justify_between()
-                                    .gap_2()
-                                    .pb_1()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
-                                    .child(div().text_size(px(12.)).text_color(caption).child(time))
-                                    .into_any_element()
+                                okta_ui::LogLine::head(title, time)
                             } else {
-                                // Цвет — только у значка: строки, окрашенные целиком,
-                                // на тёмном сливаются в пёстрый лист (заказчик
-                                // 2026-10-18). Служебные строки — приглушённые.
-                                // `min_w_0` — иначе flex-ребёнок не уже своего
-                                // текста и строка не переносится, а обрезается.
-                                let mark_color = match l.kind {
-                                    Kind::Ok => success,
-                                    Kind::Warn => warning,
-                                    Kind::Fail => danger,
-                                    Kind::Say | Kind::Head => caption,
-                                };
-                                let text_color = if l.kind == Kind::Say { caption } else { fg };
                                 // Повтор — в хвосте строки («×2»), не новой
                                 // строкой: склейка владельца 9.11 вместе с
                                 // датами («Режим работы: Локально…» дважды
                                 // подряд, `base_path` дважды подряд).
                                 let text = if count > 1 { format!("{} ×{count}", l.text) } else { l.text };
-                                h_flex()
-                                    .items_start()
-                                    .py_1()
-                                    .gap_2()
-                                    .border_b_1()
-                                    .border_color(border.opacity(0.4))
-                                    .child(div().w(px(18.)).flex_shrink_0().text_color(mark_color).child(l.kind.mark()))
-                                    .child(div().flex_1().min_w_0().text_color(text_color).child(text))
-                                    // Время строки — справа мелким приглушённым, ТЕМ ЖЕ
-                                    // приёмом, что час у заголовка операции выше:
-                                    // второго начертания часа на одном экране быть не
-                                    // должно. Без него (Important 1 ревью всей ветки)
-                                    // за день работы все строки стояли под одной
-                                    // подписью «Сегодня» и не отличались ничем —
-                                    // отметка собиралась и не доходила до читателя.
-                                    // `flex_shrink_0` — чтобы длинный текст слева не
-                                    // съедал пять знаков часа.
-                                    .child(div().flex_shrink_0().text_size(px(12.)).text_color(caption).child(stamp.hhmm()))
-                                    .into_any_element()
+                                // Цвет — только у знака, и выводится он из
+                                // отметки внутри органа: своего словаря цвета
+                                // («успех зелёный, провал красный») в окне
+                                // больше нет ни одного.
+                                okta_ui::LogLine::new(stamp.hhmm(), mark_of_kind(l.kind), text)
                             }
                         }
                     })),
@@ -6713,7 +6696,7 @@ impl Panel {
                 _ => {}
             }))
             .size_full()
-            .text_color(fg)
+            .text_color(cx.theme().foreground)
             .text_size(px(13.))
             // Рамку, фон и скругление левого угла рисует сама висячая панель
             // ящика (`Shell::render`): второй раз красить их здесь значило
@@ -6780,34 +6763,12 @@ impl Panel {
                 )
             })
             .when(asking.is_none() && !own_panel_now, |d| {
-                d.child(if working {
-                    // Работа: дорожка акцентом темы, бегунок въезжает слева и
-                    // уезжает справа по кругу. Возврат в линию — мгновенный,
-                    // затухания нет (решение контролёра 2026-10-18).
-                    // `overflow_hidden`: бегунок едет от −25 % до 100 % ширины и
-                    // без обрезки высовывался бы за концы линии в поля окна.
-                    div().w_full().h(px(2.)).relative().overflow_hidden().bg(border.opacity(0.6)).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .h(px(2.))
-                            // Как у установщика (app.css `.progress`): бегунок 40 %,
-                            // 1.4 с, плавный разгон и торможение — обе программы
-                            // дышат одинаково (заказчик 2026-10-19).
-                            .w(relative(0.4))
-                            .rounded_full()
-                            .bg(accent)
-                            .with_animation(
-                                "progress-thumb",
-                                Animation::new(Duration::from_millis(1400)).repeat().with_easing(ease_in_out),
-                                |d, t| d.left(relative(-0.4 + 1.4 * t)),
-                            ),
-                    )
-                } else {
-                    // Покой: та же линия 1 px, прижата к низу 2 px полосы —
-                    // высота разделителя не меняется между состояниями.
-                    div().w_full().h(px(2.)).child(div().w_full().h(px(1.)).mt(px(1.)).bg(border.opacity(0.6)))
-                })
+                // Полоса хода — ОРГАН ящика (`okta_ui::Pace`): бегунок на
+                // ходу, волосяная линия в покое, высота между состояниями не
+                // меняется. Своя сборка с анимацией жила здесь до 26.12.2026;
+                // доля (`Share`) сюда не годится — git-обмен и подъём туннеля
+                // своего «сколько из сколького» не знают.
+                d.child(okta_ui::Pace::new(working))
             })
             // Левого текстового слота здесь больше нет (решение владельца
             // 9.11, второй снимок релизной сборки): предмет, кнопка меню и
@@ -6999,7 +6960,7 @@ mod tests {
         edit_field_names, enroll_facts, estimated_card_height, estimated_edit_height, fact_rows, fields_differ,
         folder_label, found_text, has_project_folder, issue_code, leave_question, link_menu, link_view, live_code,
         local_access, main_button,
-        mark_of, masked_password, neighbours_to_turn_off, new_agent_key,
+        mark_of, mark_of_kind, masked_password, neighbours_to_turn_off, new_agent_key,
         nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
         publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url,
         shown_fields,
@@ -7466,7 +7427,8 @@ mod tests {
     /// Тело функции окна из собственного исходника — для сторожей УСТРОЙСТВА
     /// там, где поведения не проверить: головного стенда GPUI в дереве нет, и
     /// ни отрисовку, ни щелчок прогон не ведёт (щелчки мимо окна не доходят).
-    /// Приём не новый — им же стоят сторожа в `gui::parts` и `journal`.
+    /// Приём не новый — им же стоит сторож в `journal` (в `gui::parts` стоял
+    /// такой же, и уехал вместе с файлом 26.12.2026).
     ///
     /// Берётся от подписи до ближайшей границы — следующей подписи либо конца
     /// своего `impl`. Конец границей числится нарочно: без него «тело»
@@ -7652,13 +7614,52 @@ mod tests {
     }
 
     /// Матч `mark_of` исчерпывающий (нет `_`), и проба держит ровно то
-    /// сопоставление, которым уже красит точку строки `parts::dot` —
+    /// сопоставление, которым показывает состояние чип и лист дерева, —
     /// второго словаря цвета по тому же факту не заводим.
     #[test]
     fn mark_of_keeps_the_same_colour_dot_already_means() {
         let pairs = [(Dot::Off, Mark::Off), (Dot::Busy, Mark::Busy), (Dot::Up, Mark::Ok), (Dot::Down, Mark::Bad), (Dot::Warn, Mark::Warn)];
         for (d, m) in pairs {
             assert_eq!(mark_of(d), m, "{d:?} обязан показываться как {m:?}");
+        }
+    }
+
+    /// Род строки журнала — та же мера ящика, и `Kind::Say` приговором не
+    /// становится: служебная запись перечисляется, а не судится.
+    #[test]
+    fn mark_of_kind_turns_a_service_line_into_no_verdict() {
+        let pairs = [(Kind::Ok, Mark::Ok), (Kind::Warn, Mark::Warn), (Kind::Fail, Mark::Bad), (Kind::Say, Mark::None), (Kind::Head, Mark::None)];
+        for (k, m) in pairs {
+            assert_eq!(mark_of_kind(k), m, "{k:?} обязан показываться как {m:?}");
+        }
+    }
+
+    /// **Своего словаря цвета состояния у окна нет.** Успех, тревогу и провал
+    /// красит ОРГАН по отметке (`Mark`) — чип, лист дерева, строка журнала;
+    /// окно только называет отметку (`mark_of`, `mark_of_kind`). Пока словарь
+    /// жил здесь, он стоял рядом со вторым таким же (`gui::parts::dot`) и
+    /// расходился с ним молча.
+    ///
+    /// Заодно сторож держит снятое: своя анимация полосы хода (теперь
+    /// `okta_ui::Pace`) и чужой `Switch` (теперь полоз чипа).
+    ///
+    /// Заведён 26.12.2026 на место `every_primitive_has_a_caller`, уехавшего
+    /// вместе с `gui/parts.rs`: конструктор снят весь, а механическая защита
+    /// от его возвращения нужна прежняя (просьба владельца 6.12 — защита
+    /// вместо глаза).
+    ///
+    /// Смотрим только на ПРОДУКТ: текст до `#[cfg(test)]`. Иначе сторож нашёл
+    /// бы запрещённое в собственном перечне и краснел бы всегда.
+    #[test]
+    fn the_window_keeps_no_colour_dictionary_of_its_own() {
+        const SRC: &str = include_str!("panel.rs");
+        let product = SRC.split("#[cfg(test)]").next().expect("у panel.rs есть текст до проб");
+        let product = strip_comments(product);
+        for forbidden in ["t.success", "t.warning", "t.danger", "theme.success", "theme.warning", "theme.danger", "with_animation", "Switch::new"] {
+            assert!(
+                !product.contains(forbidden),
+                "в окне снова рисуют своё: «{forbidden}». Цвет состояния выводит орган из `Mark`, полосу хода рисует `okta_ui::Pace`, полоз — чип"
+            );
         }
     }
 
@@ -8559,7 +8560,7 @@ mod tests {").expect("модуль проб на месте")];
             // значения, и значение обязано само сказать, ЧТО здесь.
             assert!(w.starts_with("База"), "ответ не называет предмет, а подпись поля читается порознь: «{w}»");
             assert!(!w.contains("удалённо"), "«удалённо» про агентов — неправда: они всегда там, где человек: «{w}»");
-            // Поле шириной `parts::FIELD_W` (314 px) держит около тридцати шести знаков; длиннее — обрежется на кнопке.
+            // Поле постоянной ширины (314 px) держит около тридцати шести знаков; длиннее — обрежется на кнопке.
             assert!(w.chars().count() <= 36, "в поле не влезет ({} знаков): «{w}»", w.chars().count());
         }
         assert!(base_here_label(true).contains("сюда"), "база здесь — агенты приходят СЮДА");

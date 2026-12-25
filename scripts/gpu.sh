@@ -28,18 +28,31 @@
 # не перенос сборки, а её пересылка.
 set -e
 
-HOST=${GPU_HOST:-home-gpu}
+# Сборочная машина — ВМ Windows ВНУТРИ home-gpu (`home-gpu-win` в
+# `~/.ssh/config`, пользователь `propi`). Сам `home-gpu` с 6.12.2026 —
+# гипервизор Proxmox, и команды Windows там не исполняются вовсе: `cmd` не
+# находится, вывод пуст, код возврата ноль. Ровно это 26.12.2026 дало
+# «зелёный» прогон, которого не было, — тот же разряд лжи, ради которого
+# заведён `gpu-retry.sh`.
+HOST=${GPU_HOST:-home-gpu-win}
 DIR=${GPU_DIR:-C:/dev1c}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-WIN=$(echo "$DIR" | tr '/' '\\')
+# Оболочка по умолчанию на той машине — PowerShell, и `cmd.exe` в её PATH
+# НЕТ (замер 26.12.2026). Поэтому всё исполняется через
+# `powershell -NoProfile -Command`, а код возврата возвращается явно:
+# PowerShell своим кодом выхода про чужую программу не отчитывается, и без
+# `exit $LASTEXITCODE` красный прогон приезжал бы зелёным.
+psh() {
+  ssh "$HOST" "powershell -NoProfile -Command \"$1\""
+}
 
 sync() {
   cd "$ROOT"
   # Каталог заводится ОТДЕЛЬНЫМ вызовом: склеенный с распаковкой через `&`
   # он закрывает поток раньше, чем архив доедет, — tar отвечает «broken
   # pipe», и исходники молча остаются прежними.
-  ssh "$HOST" "cmd /c \"if not exist $WIN mkdir $WIN\"" >/dev/null 2>&1
+  psh "New-Item -ItemType Directory -Force '$DIR' | Out-Null" >/dev/null 2>&1
   # Едет не только `setup/`: тесты и сборка вшивают файлы из КОРНЯ репозитория
   # (`include_str!("../../../config/...")`, `pack.sh`, `Dockerfile.1c`), и без
   # них компиляция тестов падает «не удаётся найти указанный путь» — а
@@ -57,7 +70,7 @@ sync() {
   # падает только компиляция ТЕСТОВ. Pax помечает имена как UTF-8 явно.
   tar czf - --format=pax --exclude='setup/target' --exclude='.git' \
       setup config rust-toolchain.toml pack.sh Dockerfile.1c \
-    | ssh "$HOST" "cmd /c \"cd /d $WIN && tar xzf -\""
+    | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"
 }
 
 case "$1" in
@@ -67,7 +80,7 @@ case "$1" in
     ;;
   run)
     shift
-    ssh "$HOST" "cmd /c \"cd /d $(echo "$DIR" | tr '/' '\\')\\setup && $*\""
+    psh "Set-Location '$DIR/setup'; $*; exit \$LASTEXITCODE"
     ;;
   pull)
     # Забрать собранное: путь задаётся от `setup/`.
@@ -77,7 +90,7 @@ case "$1" in
   cargo)
     sync
     shift
-    ssh "$HOST" "cmd /c \"cd /d $(echo "$DIR" | tr '/' '\\')\\setup && cargo $*\""
+    psh "Set-Location '$DIR/setup'; cargo $*; exit \$LASTEXITCODE"
     ;;
   *)
     echo "как пользоваться: $0 sync | run <команда> | cargo <аргументы> | pull <путь от setup/>" >&2

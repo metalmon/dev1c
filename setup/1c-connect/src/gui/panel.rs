@@ -4614,6 +4614,9 @@ impl Panel {
         // Признак «только что заведена» — свойство КОНКРЕТНОЙ карточки, не панели: переход на соседнюю обязан его снять, иначе
         // форма правки чужой, давно существующей карточки унаследовала бы подвал «Отмена»/«Создать» (задача 7).
         self.creating = false;
+        // Пароль прячется ДО перевязки полей: иначе в поле уже лежит чужое
+        // значение, показанное открытым.
+        self.hide_password(window, cx);
         let host = resolve_selected(cfg, &self.selected).clone();
         self.adopt_fields(&host, window, cx);
         // **Кадр просит сама перевязка, а не четверо зовущих** (задача 6).
@@ -5536,6 +5539,7 @@ impl Panel {
                     |this, _, window, cx| {
                         this.save_card(window, cx);
                         this.creating = false;
+                        this.hide_password(window, cx);
                         // Заведение КОНЧИЛОСЬ: карточка записана и дальше
                         // читается, а не правится. Прежде снимался только
                         // признак «только что заведена», а `expanded`
@@ -5560,13 +5564,15 @@ impl Panel {
                 // двух разных вопросов про одну потерю не заводим.
                 .on_back(cx.listener(|this, _, window, cx| {
                     let Some((message, detail)) = leave_question(this.dirty_now(cx)) else {
+                        this.hide_password(window, cx);
                         this.expanded = false;
                         cx.notify();
                         return;
                     };
-                    gui::ask_yes_no(window, cx, message, detail, "Да, выйти", "Остаться", true, move |_window, cx| {
+                    gui::ask_yes_no(window, cx, message, detail, "Да, выйти", "Остаться", true, move |window, cx| {
                         let Some(panel) = cx.global::<Ui>().panel.clone() else { return };
                         panel.update(cx, |this, cx| {
+                            this.hide_password(window, cx);
                             this.expanded = false;
                             cx.notify();
                         });
@@ -6103,8 +6109,8 @@ impl Panel {
         let cfg = cx.global::<Ui>().cfg.clone();
         let view = link_view(&cfg, self.expanded, self.dirty_now(cx) != Dirty::No);
         let shut = |panel: Entity<Panel>| {
-            move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
-                panel.update(cx, |this, cx| this.close_card(cx));
+            move |_event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                panel.update(cx, |this, cx| this.close_card(window, cx));
             }
         };
         let me = cx.entity();
@@ -6158,6 +6164,25 @@ impl Panel {
         }
     }
 
+    /// Пароль прячется снова.
+    ///
+    /// **Поле ввода пароля ОДНО на все карточки** (`Fields::db_password`), и
+    /// раскрытость в нём держится, пока её не сняли. Значит, раскрыв пароль
+    /// у одной карточки и перейдя к другой, человек видел бы чужой пароль
+    /// открытым — он его не раскрывал и не ждёт, что тот показан. Нашло
+    /// ревью безопасности 25.12.2026.
+    ///
+    /// Зовётся отовсюду, откуда уходят из формы правки: смена карточки
+    /// (`select`), закрытие панели (`close_card`), возврат стрелкой и конец
+    /// заведения. Один помощник, а не четыре пары строк: мера тут двойная по
+    /// устройству (признак окна и скрытость самого поля), и разводить её
+    /// руками по четырём местам — значит однажды развести.
+    fn hide_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_hidden = true;
+        let field = self.fields.db_password.clone();
+        field.update(cx, |s, cx| s.set_masked(true, window, cx));
+    }
+
     /// Закрыть карточку: вернуться к дереву соединений.
     ///
     /// Закрытие — это НЕ снятие выделения: выбранный лист остаётся
@@ -6167,7 +6192,8 @@ impl Panel {
     /// Правка тоже снимается: карточка, открытая заново, читается, а не
     /// правится. Несохранённое при этом не теряется молча — спрашивает
     /// `leave_question`, тем же приёмом, что и переход на другой лист.
-    fn close_card(&mut self, cx: &mut Context<Self>) {
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_password(window, cx);
         self.card_shown = false;
         self.expanded = false;
         cx.notify();
@@ -7969,6 +7995,60 @@ mod tests {
         assert!(
             lost.is_empty(),
             "дело может назвать эти поля незаполненными, а карточка им этого не говорит: {lost:?} — подсветка обязательных у них потеряна"
+        );
+    }
+
+    /// **Раскрытый пароль не переезжает на соседнюю карточку.**
+    ///
+    /// Поле ввода пароля одно на все карточки, и раскрытость держится в нём,
+    /// пока её не сняли: раскрыв пароль у одной и перейдя к другой, человек
+    /// увидел бы чужой пароль открытым. Нашло ревью безопасности 25.12.2026.
+    ///
+    /// Сторож следит за тем, что прячет его ОДИН помощник и что зовут его
+    /// отовсюду, откуда уходят из правки: мера тут двойная по устройству
+    /// (признак окна и скрытость самого поля), и разведённая руками по
+    /// четырём местам она однажды разойдётся.
+    #[test]
+    fn a_revealed_password_does_not_travel_to_the_next_card() {
+        const SRC: &str = include_str!("panel.rs");
+        let code: String = SRC
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("
+");
+        assert!(
+            code.contains("fn hide_password("),
+            "помощника, прячущего пароль, нет — прятать его станут по месту и однажды забудут"
+        );
+        // Скрытость ставят РОВНО ДВОЕ: глазок (по просьбе человека) и
+        // помощник (когда уходят из правки). Третий зов — это второе
+        // написание того же правила, и оно разойдётся с признаком окна.
+        //
+        // Считается продуктовая половина файла, без проб: их собственные
+        // упоминания имени — не зовы.
+        let product = &code[..code.rfind("#[cfg(test)]
+mod tests {").expect("модуль проб на месте")];
+        let direct = product.matches("set_masked(").count();
+        assert_eq!(
+            direct, 2,
+            "`set_masked` зовут {direct} раз вместо двух (глазок и помощник): лишний зов разойдётся с признаком окна"
+        );
+        let helper = {
+            let at = product.find("fn hide_password(").expect("помощник на месте");
+            let tail = &product[at..];
+            &tail[..tail.find("
+    }").expect("конец помощника")]
+        };
+        assert!(
+            helper.contains("set_masked(true,"),
+            "помощник не прячет само поле — признак окна скажет «скрыто», а знаки останутся на виду: {helper}"
+        );
+        // И зовут его отовсюду, откуда уходят из правки.
+        let calls = product.matches("hide_password(").count() - 1;
+        assert!(
+            calls >= 4,
+            "помощника зовут всего {calls} раз: уходов из правки больше (смена карточки, крестик, возврат стрелкой в обеих ветвях, конец заведения)"
         );
     }
 

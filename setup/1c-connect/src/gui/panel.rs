@@ -4991,8 +4991,12 @@ impl Panel {
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_dir(target.clone(), cx)))
         };
-        let path_row = |label: String, state: &Entity<InputState>, pick: okta_ui::IconButton| {
-            okta_ui::Field::new(label, state).mono(true).action(pick)
+        // Признак «нужно делу и пусто» идёт в орган вместе с полем, а не
+        // теряется по дороге: при переводе на `Field` я его у путей потерял,
+        // и подсветка обязательных пропала с «Базы» и «Папки документов» —
+        // поймал владелец 25.12.2026.
+        let path_row = |label: String, needed: bool, state: &Entity<InputState>, pick: okta_ui::IconButton| {
+            okta_ui::Field::new(label, state).mono(true).needed(needed).action(pick)
         };
         // Выбор из списка — тоже орган: коробка со значением и список за
         // ней. Ответ один — списка НЕТ ВОВСЕ: список, в котором нечего
@@ -5156,7 +5160,7 @@ impl Panel {
                     // Отдельного предупреждения карточка не заводит и не теряет: пустое обязательное поле говорит это само, а что без базы не
                     // работает обслуживание — говорит замок своими словами (`gui::gate`), там, где живут состояния карточки.
                     let button = pick("pick-base", f.base_path.clone(), cx);
-                    col = col.child(path_row("База".to_string(), &f.base_path, button));
+                    col = col.child(path_row("База".to_string(), wants("base_path"), &f.base_path, button));
                 }
                 Group::DbCredentials => {
                     col = col.child(
@@ -5219,7 +5223,7 @@ impl Panel {
                     );
                     col = col.child(profile_field);
                     let button = pick("pick-project", f.project.clone(), cx);
-                    col = col.child(path_row(folder_label(&toolset).to_string(), &f.project, button));
+                    col = col.child(path_row(folder_label(&toolset).to_string(), wants("project"), &f.project, button));
                 }
                 // Код для той стороны и кто уже зачислен — последним блоком карточки:
                 // поля человек правит, а это он читает и передаёт. Что показывать,
@@ -5511,6 +5515,12 @@ impl Panel {
                     |this, _, window, cx| {
                         this.save_card(window, cx);
                         this.creating = false;
+                        // Заведение КОНЧИЛОСЬ: карточка записана и дальше
+                        // читается, а не правится. Прежде снимался только
+                        // признак «только что заведена», а `expanded`
+                        // оставался, и человек получал ту же форму с
+                        // «Сохранить» — будто ничего не произошло.
+                        this.expanded = false;
                     },
                 )))
                 .child(content);
@@ -5923,10 +5933,15 @@ impl Render for Work {
             }
             tree = tree.child(srv);
         }
-        // Прокрутка — ОРГАН ящика: он держит и `min_h_0`, без которого
-        // прокрутки не бывает вовсе, и вынос полосы в правое поле, чтобы она
-        // не легла на значения.
-        okta_ui::Scroll::new("work-tree").child(tree).into_any_element()
+        // **Своей прокрутки здесь НЕ БЫВАЕТ.** Середину прокручивает сама
+        // оболочка (`Shell::render` кладёт её в `okta_ui::Scroll`), и вторая
+        // прокрутка внутри первой схлопывается в ноль высоты: `flex_1` с
+        // `min_h_0` внутри области, растущей по содержимому, не получает
+        // никакой высоты вовсе. Дерево тогда не видно — ни одного узла, а
+        // соединения при этом в файле есть. Поймал владелец 25.12.2026 сразу
+        // после того, как я завёл здесь `Scroll`: «нажал Создать, в дереве
+        // пусто».
+        tree.into_any_element()
     }
 }
 
@@ -7869,6 +7884,54 @@ mod tests {
         assert!(
             body.contains(".when(!asking, |shell| shell.work_head("),
             "слот заголовка заполняется безусловно: над вопросом останутся имя раздела и плюс, которым заводят соединение: {body}"
+        );
+    }
+
+    /// **Каждое поле, которое дело может назвать незаполненным, умеет это
+    /// показать.**
+    ///
+    /// Подсветка обязательных считается от ДЕЙСТВИЯ, которого человек
+    /// попросил (`need::missing`), и гаснет сама, поле за полем. Но показать
+    /// её может только тот ряд, которому признак передали: при переводе
+    /// карточки на `okta_ui::Field` я передал его двум полям из четырёх, и
+    /// «База» с «Папкой документов» перестали подсвечиваться вовсе. Поймал
+    /// владелец 25.12.2026 — глазом, потому что пробы этого не видели.
+    ///
+    /// Сторож сверяет два перечня: ключи, которые `need::Field` умеет
+    /// называть, и ключи, про которые отрисовка карточки спрашивает
+    /// `wants(...)`. Разошлись — подсветка потеряна у разницы.
+    #[test]
+    fn every_field_the_deed_can_miss_knows_how_to_show_it() {
+        const NEED: &str = include_str!("../need.rs");
+        const SRC: &str = include_str!("panel.rs");
+        // Читается ровно тело `fn key`, а не весь файл: `Field::` встречается
+        // и в словах отказа, и те зачлись бы за ключи.
+        let keys: Vec<&str> = {
+            let at = NEED.find("pub fn key(self)").expect("словарь ключей на месте");
+            let tail = &NEED[at..];
+            tail[..tail.find("
+    }").expect("конец `fn key`")]
+                .lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    line.starts_with("Field::").then(|| line.split('"').nth(1))?
+                })
+                .collect()
+        };
+        assert!(keys.len() >= 4, "разбор `need::Field::key` сломался: {keys:?}");
+        let card = {
+            let at = SRC.find("fn link_card(").expect("отрисовка карточки на месте");
+            let tail = &SRC[at..];
+            &tail[..tail.find("
+    }").expect("конец `link_card`")]
+        };
+        let lost: Vec<&str> = keys
+            .into_iter()
+            .filter(|key| !card.contains(&format!("wants(\"{key}\")")))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "дело может назвать эти поля незаполненными, а карточка им этого не говорит: {lost:?} — подсветка обязательных у них потеряна"
         );
     }
 

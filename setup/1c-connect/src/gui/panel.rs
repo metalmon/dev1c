@@ -184,6 +184,14 @@ pub struct Panel {
     /// строку (тем же способом, что `expanded`/`renaming` там же) — иначе
     /// признак «заведена только что» пережил бы переход на чужую карточку.
     creating: bool,
+    /// Скрыты ли знаки пароля в карточке.
+    ///
+    /// Держит окно, а не орган: читать скрытость у набора нечем
+    /// (`is_masked` закрыт внутри его крейта), значит мера одна и лежит у
+    /// того, кто её ставит. Ставится она в двух местах сразу — здесь и у
+    /// самого поля (`InputState::set_masked`), и писатель у обоих один:
+    /// обработчик глазка.
+    password_hidden: bool,
     /// Показана ли карточка выбранного соединения в висячей панели.
     ///
     /// **Третий носитель рядом с `selected` и `expanded`, и это не лишнее:**
@@ -4362,6 +4370,8 @@ impl Panel {
             expanded: false,
             // Окно открывается не на только что заведённой карточке.
             creating: false,
+            // Пароль при открытии скрыт — он и заведён скрытым.
+            password_hidden: true,
             // Окно открывается на дереве, а не на карточке: человек
             // приходит выбирать соединение, а не читать то, которое окно
             // выбрало за него.
@@ -5167,7 +5177,18 @@ impl Panel {
                         h_flex()
                             .gap_3()
                             .child(div().flex_1().child(okta_ui::Field::new("Пользователь базы", &f.db_user).needed(wants("db_user"))))
-                            .child(div().flex_1().child(okta_ui::Field::new("Пароль", &f.db_password).secret(true))),
+                            .child(div().flex_1().child(okta_ui::Field::new("Пароль", &f.db_password)
+                                    // Род — всегда: показанный пароль остаётся
+                                    // паролем и для чтения с экрана, и для
+                                    // хранилища. Скрытость — отдельно.
+                                    .secret(true)
+                                    .hidden(self.password_hidden)
+                                    .on_reveal(cx.listener(|this, hide: &bool, window, cx| {
+                                        this.password_hidden = *hide;
+                                        let field = this.fields.db_password.clone();
+                                        field.update(cx, |s, cx| s.set_masked(*hide, window, cx));
+                                        cx.notify();
+                                    })))),
                     );
                 }
                 // «Публикация базы» — ПОСЛЕ самой базы (находка 28 осмотра 10.11:
@@ -5531,9 +5552,25 @@ impl Panel {
             let allowed = can_save(dirty != Dirty::No, busy_now, has_progress);
             panel = panel
                 .menu(edit_menu(&c))
-                .on_back(cx.listener(|this, _, _, cx| {
-                    this.expanded = false;
-                    cx.notify();
+                // **Возврат спрашивает про несохранённое.** Прежде он просто
+                // снимал раскрытость — а `link_view` держит форму открытой,
+                // пока правка не сохранена, и стрелка «не работала»: человек
+                // жал, и ничего не происходило. Вопрос тот же, которым
+                // спрашивается переход на соседний лист (`leave_question`):
+                // двух разных вопросов про одну потерю не заводим.
+                .on_back(cx.listener(|this, _, window, cx| {
+                    let Some((message, detail)) = leave_question(this.dirty_now(cx)) else {
+                        this.expanded = false;
+                        cx.notify();
+                        return;
+                    };
+                    gui::ask_yes_no(window, cx, message, detail, "Да, выйти", "Остаться", true, move |_window, cx| {
+                        let Some(panel) = cx.global::<Ui>().panel.clone() else { return };
+                        panel.update(cx, |this, cx| {
+                            this.expanded = false;
+                            cx.notify();
+                        });
+                    });
                 }))
                 .action(
                     okta_ui::Button::new("edit-save", "Сохранить")

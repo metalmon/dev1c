@@ -6225,8 +6225,8 @@ dependencies = [
 
 [[package]]
 name = "okta-ui"
-version = "0.21.0"
-source = "git+https://github.com/metalmon/okta-ui?tag=v0.21.0#9b62f8be0f69ec0ddb59f25c9752ae59b141774c"
+version = "0.23.0"
+source = "git+https://github.com/metalmon/okta-ui?tag=v0.23.0#e5a439ceb9b2b655a0880b36c55537041b901a70"
 dependencies = [
  "gpui-base",
  "gpui-component",

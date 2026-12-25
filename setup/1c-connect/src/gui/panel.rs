@@ -31,7 +31,7 @@ use crate::gui::theme;
 // переэкспорт `gui::*`: `list` там сталкивается с `gpui_kit::list`
 // (элемент-список GPUI), и глобальное имя стало бы неоднозначным.
 use crate::gui::link;
-use crate::gui::parts::{self, Slot};
+use crate::gui::parts;
 use crate::gui::window::{hide_window, title_bar, Where, PANEL_WIDTH};
 use crate::gui::{
     self, conn, head_parts, Busy, Dot, EnrollmentData, Kind, Line, LinkData, LogEntry, ProjectView, Running, Stamped, Ui, Verdict, Which,
@@ -52,7 +52,6 @@ use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Row, Rows, Shell, Srv};
 // что знает виджет.
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, FocusableExt, Icon, Sizable, Theme};
@@ -61,8 +60,6 @@ use gpui_kit::*;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Значок меню «Ещё»: три линии (Lucide `menu`).
-const MENU_SVG: &[u8] = include_bytes!("../../icons/menu.svg");
 
 /// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
 /// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
@@ -6121,11 +6118,8 @@ impl Panel {
             LinkView::Reading | LinkView::List => {
                 let selected = resolve_selected(&cfg, &self.selected).clone();
                 // **Главное действие карточки — в подвале САМОЙ карточки.**
-                // Прежде «Подключиться», «Отключиться» и «Выдать код» жили в
-                // подвале панели, общем на все вкладки, и гасились у
-                // существующего соединения — план коррекции назвал это в
-                // перечне того, чего человек не может сделать. Теперь оно
-                // стоит там, где и предмет: у открытой карточки.
+                // Прежде оно жило в общем подвале панели и гасилось у
+                // существующего соединения.
                 let main = main_button(
                     cx.global::<Ui>(),
                     conn(cx),
@@ -6309,17 +6303,6 @@ impl Panel {
             let armed = gui::enrollment(cx).answers_armed(&r, now);
             (a, name, who, armed, r)
         });
-        let main = main_button(cx.global::<Ui>(), conn(cx), gui::enrollment(cx), &self.selected, dirty);
-        // Подсказка кнопки отвечает на один вопрос — «что мне надо знать про
-        // эту кнопку сейчас»: почему её нельзя нажать, а нечего сказать —
-        // НАД ЧЕМ она действует (имя соединения). Имя переехало сюда из
-        // подвала целиком (находки 5 и 32 осмотра 10.11: имя стояло на
-        // экране трижды — строкой списка, полем «Имя» и подписью подвала,
-        // где его к тому же резало на 110 точках). Слот один и смысл в нём
-        // один; строка списка над подвалом называет то же имя полностью.
-        let hint = (tab == gui::Tab::Link)
-            .then(|| main.why.clone().or_else(|| (!main.subject.is_empty()).then(|| main.subject.clone())))
-            .flatten();
         // Тело «Связи» — из `link_body`: порядок строк, группировку, место
         // раскрытой карточки и «+ Новое соединение» решает чистая функция, а
         // отрисовка ниже только подставляет виджеты. Живого состояния на
@@ -6378,7 +6361,7 @@ impl Panel {
             })
             // «Прервать» — перед переключателем, только пока можно отменить
             // (git-обмен; cf_decompile/cf_load не прерываются).
-            .when(c.cancel, |d| d.child(KitButton::new("cancel").ghost().small().label("Прервать").on_click(|_, _, cx| gui::cancel_op(cx))))
+            .when(c.cancel, |d| d.child(okta_ui::Button::new("cancel", "Прервать").on_click(|_, _, cx| gui::cancel_op(cx))))
             .child(
                 Switch::new("link")
                     .focus_ring(false)
@@ -6466,12 +6449,13 @@ impl Panel {
                         .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(subject))
                         // **Действия — здесь, на вкладке, кнопками во всю ширину** (закон окна, «Кнопки в карточке: ровно две формы»).
                         .child(v_flex().gap_2().children(actions.into_iter().map(|w| {
-                            KitButton::new(SharedString::from(format!("tool-{}", project_label(w))))
-                                .outline()
-                                .w_full()
-                                .label(project_label(w))
-                                .disabled(busy_now)
-                                .on_click(move |_, window, cx| run_project_op(window, cx, w))
+                            okta_ui::Button::new(
+                                SharedString::from(format!("tool-{}", project_label(w))),
+                                project_label(w),
+                            )
+                            .full()
+                            .enabled(!busy_now)
+                            .on_click(move |_, window, cx| run_project_op(window, cx, w))
                         })))
                         // `flex_1().min_w_0()` у строки без кружка — ровно по той же
                         // причине, что у строк журнала этажом ниже: flex-ребёнок не
@@ -6608,110 +6592,17 @@ impl Panel {
         // `editing_now` рядом с `reading_now`.
         let own_panel_now = tab == gui::Tab::Link && matches!(view, LinkView::Reading | LinkView::Editing);
 
-        // Подвал: ровно одна акцентная кнопка главного действия, остальное —
-        // в меню «Ещё» (как в 1С и в Fluent): значок — три линии (Lucide
-        // `menu`, лежит в icons/, ISC). Трём кнопкам в 348 px места не было.
-        // Меню закрывается само; пункты зовут те же `gui::*`, что и кнопки.
-        // Своё имя на вкладку: меню помнит построенные пункты по имени
-        // кнопки, и общее имя подсунуло бы «Журналу» пункты «Проекта».
-        // Кнопка «Ещё» — тот же примитив, что и всякая кнопка-значок окна. Своя сборка жила здесь и расходилась с ним молча: ровно
-        // так же молча разошёлся ряд «поле плюс значок» (`path_row` выше), и правка конструктора не доехала до экрана.
-        //
-        // **Пустого меню не бывает: нет пунктов — нет и кнопки** (законы окна 1 и 7, «нечего предложить — слот пуст»). Поймано
-        // владельцем 6.12 на «Инструментах»: действия оттуда переехали на саму вкладку 10.11, список подвала остался пустым
-        // (`rest` ниже — пустой вектор), а значок рядом продолжал открывать пустоту. Признак берётся здесь, у самой кнопки, и
-        // другой кнопки «Ещё» эта отрисовка не умеет — забыть проверку негде.
-        let more = |id: &'static str, has_items: bool| has_items.then(|| parts::button_icon(id, MENU_SVG, "Ещё"));
 
         let foot_actions: AnyElement = match tab {
+            // **Подвал «Связи» сюда не доходит.** Главное действие карточки
+            // стоит в подвале самой карточки (`Panel::card` → `Panel::action`),
+            // а тело вкладки — в середине (`Work::render`). Старый общий
+            // подвал, где это действие гасилось у существующего соединения,
+            // снят.
             gui::Tab::Link => {
-                // Подпись, предмет и запертость — у `main_button` (задача 8);
-                // пустая подпись значит, что кнопки НЕТ ВОВСЕ — ровно у
-                // пустого списка (см. докстроку `main_button`). Во всех
-                // прочих запертых случаях (`act: None`) кнопка ЕСТЬ, просто
-                // всегда `disabled` — серой её делает та же стилизация
-                // disabled у `.primary()`, что уже сереет «Выключено» на
-                // «Инструментах» (спека: один и тот же замок везде выглядит
-                // одинаково, задача 4 живого прогона 9.11). Кнопка гаснет
-                // молча только у «Сохранить» — заказчик 2026-10-20: почему
-                // нельзя нажать, не видно. Причина живёт в тултипе самой
-                // кнопки (`hint`, `.tooltip(h)` ниже) — левого слота подвала
-                // с 9.11 не осталось вовсе, второй надписи рядом и подавно.
-                let allowed = can_save(dirty != Dirty::No, busy_now, has_progress);
-                // **Меню соединения — в подвале** (решение владельца 6.12, закон окна: «Строение. Слева — предмет. Справа — ОДНО
-                // главное действие. Между ними — меню прочих действий»). С 10.11 по 6.12 оно стояло в строке списка — так его завели,
-                // когда удаление не находилось в подвале; закон окна с тех пор назвал строку местом, где кнопок действия не бывает, и
-                // меню вернулось. Предмет, над которым оно работает, — ВЫДЕЛЕННАЯ строка, и она же подсвечена в списке.
-                let link_items: Vec<(&'static str, LinkAct)> = link_menu(cx.global::<Ui>(), &main.subject, main.act);
-                let (label, act) = (main.label, main.act);
-                let menu_subject = main.subject.clone();
-                let click_subject = main.subject.clone();
-                let button = (!label.is_empty()).then(|| {
-                    KitButton::new("main")
-                        .primary()
-                        .label(label)
-                        .disabled(match act {
-                            Some(LinkAct::Save) => !allowed,
-                            None => true,
-                            _ => busy_now,
-                        })
-                        .when_some(hint.clone(), |b, h| b.tooltip(h))
-                        .on_click(cx.listener(move |panel, _, window, cx| match act {
-                            // Запись держит сама панель: ей нужны поля, точка
-                            // отсчёта и вопрос про смену базы. Остальные
-                            // действия — общей проводкой с меню, без второго
-                            // мнения о том, что они делают.
-                            Some(LinkAct::Save) => panel.save_card(window, cx),
-                            Some(other) => panel.ask(other, &click_subject, window, cx),
-                            None => {}
-                        }))
-                });
-                // Признак «есть что предложить» спрашивает сама кнопка (`more`), и второго такого вопроса здесь нет: прежде он стоял
-                // тут отдельным `then`, а на соседних вкладках не стоял вовсе — оттуда и взялось пустое меню «Инструментов».
-                let menu = more("more-link", !link_items.is_empty()).map(|b| {
-                    b.dropdown_menu(move |menu, _, _| {
-                        let mut menu = parts::menu(Slot::Icon, menu);
-                        for (label, act) in link_items.iter().copied() {
-                            let subject = menu_subject.clone();
-                            // Запертость идущей операцией остаётся видимой
-                            // серой — тем же приёмом, что у меню «Проекта»
-                            // ниже; неприменимое не серое, а спрятано
-                            // (`link_menu` его не отдаёт вовсе).
-                            menu = menu.item(
-                                parts::menu_item(label, move |window, cx| run_link_act(window, cx, act, &subject)).disabled(busy_now),
-                            );
-                        }
-                        menu
-                    })
-                });
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    // Предмет, кнопка и меню — своей, нерастяжимой ширины
-                    // (`flex_shrink_0`): без него при недостатке места блок
-                    // сжимался бы весь, а не только предмет по своему
-                    // `max_w` ниже — слово обрезалось бы там, где кончилось
-                    // отведённое флексом место, а не там, где решил сам
-                    // предмет (находка живого прогона 9.11, задача 4; левого
-                    // текстового слота подвала, с которым тогда делилось
-                    // место, с того же 9.11 в подвале уже нет).
-                    .flex_shrink_0()
-                    // Подписи предмета в подвале больше нет: имя соединения
-                    // говорилось на одном экране трижды, и третья копия к
-                    // тому же резалась на 110 точках (находки 5 и 32 осмотра
-                    // 10.11). Над чем действует кнопка, говорит её подсказка
-                    // (`hint` выше) и строка списка, из которой карточка и
-                    // раскрыта, — там имя стоит полностью и первым планом.
-                    .when_some(menu, |d, m| d.child(m))
-                    .when_some(button, |d, b| d.child(b))
-                    .into_any_element()
+                debug_assert!(false, "подвал «Связи» строит сама карточка, а не панель: `Panel::card`");
+                div().into_any_element()
             }
-            // Главная кнопка ведёт человека по порядку: сначала поставить
-            // расширение, потом — то, ради чего он здесь по своему профилю
-            // (`gui::project_primary`: выгрузка у разработчика, обмен папкой
-            // у бизнес-пользователя). `Busy::Ext` и
-            // `Busy::Project` не различают, что именно идёт: на время
-            // работы заблокировано всё равно всё.
             gui::Tab::Tools => {
                 let ui = cx.global::<Ui>();
                 let which =
@@ -6744,26 +6635,35 @@ impl Panel {
                     // блок целиком (левого текстового слота подвала, с
                     // которым было бы иначе, с 9.11 уже нет).
                     .flex_shrink_0()
-                    .when_some(more("more-project", !rest.is_empty()), |d, b| {
-                        d.child(b.dropdown_menu(move |menu, _, _| {
-                            let mut menu = parts::menu(Slot::Icon, menu);
-                            for entry in rest.iter().copied() {
-                                menu = match entry {
-                                    ProjectMenu::Sep => menu.separator(),
-                                    ProjectMenu::Item(label, w) => menu
-                                        .item(parts::menu_item(label, move |window, cx| run_project_op(window, cx, w)).disabled(busy_now)),
-                                };
-                            }
-                            menu
-                        }))
+                    .when(!rest.is_empty(), |d| {
+                        // Меню — орган ящика: откладывание дела на кадр он
+                        // держит внутри себя, и помнить о нём зовущему больше
+                        // не надо (okta-ui 0.25.0).
+                        let mut menu = okta_ui::Menu::new("more-project").right();
+                        for entry in rest.iter().copied() {
+                            menu = match entry {
+                                ProjectMenu::Sep => menu.line(),
+                                // Запертость идущей операцией: пункт, который
+                                // сейчас не исполнится, не предлагается вовсе —
+                                // у органа ящика серых пунктов не бывает.
+                                ProjectMenu::Item(label, w) if busy_now => {
+                                    let _ = (label, w);
+                                    menu
+                                }
+                                ProjectMenu::Item(label, w) => {
+                                    menu.item(label, move |window, cx| run_project_op(window, cx, w))
+                                }
+                            };
+                        }
+                        d.children((!menu.is_empty()).then_some(menu))
                     })
                     .when_some(which, |d, w| {
                         d.child(
-                            KitButton::new("primary")
+                            okta_ui::Button::new("primary", project_label(w))
                                 .primary()
-                                .label(project_label(w))
-                                .disabled(busy_now)
-                                .loading(matches!(busy, Some(Busy::Ext) | Some(Busy::Project)))
+                                .foot()
+                                .enabled(!busy_now)
+                                .busy(matches!(busy, Some(Busy::Ext) | Some(Busy::Project)))
                                 .on_click(move |_, _, cx| gui::run_op(cx, w)),
                         )
                     })
@@ -6775,34 +6675,29 @@ impl Panel {
                 .flex_shrink_0()
                 // Два пункта у журнала есть ВСЕГДА, поэтому признак здесь — постоянная правда, а не расчёт. Писать её всё равно
                 // приходится: кнопки «Ещё» без ответа на вопрос «а есть ли что предложить» эта отрисовка больше не умеет.
-                .children(more("more-log", true).map(|b| {
-                    b.dropdown_menu(move |menu, _, _| {
-                        let menu = parts::menu(Slot::Icon, menu);
+                .child({
+                    let menu = okta_ui::Menu::new("more-log").right();
                         // «Открыть отчёт last-check.txt» убран (заказчик
                         // 2026-10-20: зачем два пункта) — файл остаётся, на него
                         // называет сама строка в журнале после проверки
                         // (`Ev::Checks` в `mod.rs`).
-                        menu.item(
-                            parts::menu_item("Открыть журнал", |_, cx| {
-                                let path = cx.global::<Ui>().kit.state_path(journal::LOG_FILE);
-                                gui::open_path(cx, &path);
-                            })
-                            .disabled(busy_now),
-                        )
-                        .item(parts::menu_item("Очистить журнал", |_, cx| {
-                            // `refresh_windows` снят: чистится ровно журнал, и
-                            // о своей пустоте он говорит сам (`clear` →
-                            // `notify`, и только если было что чистить).
-                            gui::clear_journal(cx);
-                        }))
+                    menu.item("Открыть журнал", |_, cx| {
+                        let path = cx.global::<Ui>().kit.state_path(journal::LOG_FILE);
+                        gui::open_path(cx, &path);
                     })
-                }))
+                    .item("Очистить журнал", |_, cx| {
+                        // `refresh_windows` снят: чистится ровно журнал, и о
+                        // своей пустоте он говорит сам (`clear` → `notify`, и
+                        // только если было что чистить).
+                        gui::clear_journal(cx);
+                    })
+                })
                 .child(
-                    KitButton::new("check")
+                    okta_ui::Button::new("check", "Проверить")
                         .primary()
-                        .label("Проверить")
-                        .disabled(busy_now)
-                        .loading(busy == Some(Busy::Check))
+                        .foot()
+                        .enabled(!busy_now)
+                        .busy(busy == Some(Busy::Check))
                         .on_click(|_, _, cx| gui::run_check(cx)),
                 )
                 .into_any_element(),

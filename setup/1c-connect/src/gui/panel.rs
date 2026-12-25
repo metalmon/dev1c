@@ -71,10 +71,6 @@ const FOLDER_SVG: &[u8] = include_bytes!("../../icons/folder.svg");
 /// «справа от поля иконка копировать, как открыть диалог выбора папки, у нас уже есть»). Своего рисования кнопки это не заводит: образец
 /// берётся готовый, меняется только глиф.
 const COPY_SVG: &[u8] = include_bytes!("../../icons/copy.svg");
-/// Плюс «новое соединение». Нарисованный, а не набранный: до 6.12 здесь стоял знак `+` прямо в подписи, и рядом с настоящими значками
-/// он читался чужим — другой вес, другой размер, другое выравнивание, и зависит он от шрифта, а не от нашего набора. Вес и габариты те
-/// же, что у `menu.svg`. Крестик «скрыть» переехал в полосу заголовка (`window::title_bar`) вместе с самой кнопкой.
-const PLUS_SVG: &[u8] = include_bytes!("../../icons/plus.svg");
 /// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
 /// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
 const ARROW_RIGHT_SVG: &[u8] = include_bytes!("../../icons/arrow-right.svg");
@@ -195,6 +191,30 @@ pub struct Panel {
     /// строку (тем же способом, что `expanded`/`renaming` там же) — иначе
     /// признак «заведена только что» пережил бы переход на чужую карточку.
     creating: bool,
+    /// Показана ли карточка выбранного соединения в висячей панели.
+    ///
+    /// **Третий носитель рядом с `selected` и `expanded`, и это не лишнее:**
+    /// три разных вопроса. `selected` — какой лист выделен в дереве (человек
+    /// помнит, где он); `card_shown` — видна ли его карточка справа;
+    /// `expanded` — правятся ли в ней поля. Закрыв карточку крестиком,
+    /// человек остаётся на том же листе: иначе крестик делал бы два дела
+    /// разом.
+    ///
+    /// Прежде этого вопроса не задавали вовсе: слот панели заполнялся
+    /// безусловно, и закрыть её было нечем.
+    card_shown: bool,
+    /// Свёрнут ли узел дерева у каждого рода соединений.
+    ///
+    /// Три, по числу родов (`kinds::group` раскладывает ровно по трём
+    /// корзинам, `link::topology_answers`). Держит окно, а не орган: узел
+    /// ящика своего состояния не помнит — он рисует то, что дали, и просит
+    /// обратного через `on_toggle`.
+    ///
+    /// Поле заведено 25.12.2026, когда ящик уронил пробу своим сторожем:
+    /// узлу давали `open(true)` и не давали `on_toggle`, и дерево не
+    /// сворачивалось вовсе — даже стрелки у него не было. План коррекции
+    /// назвал это первым в перечне того, чего человек не может сделать.
+    kinds_open: [bool; 3],
     /// Память хода полосы заголовка — простая структура `window::Where`
     /// (Ruling 10 журнала «Окно в okta-ui»): где мы сейчас, что было до и
     /// что отменено. Данные панели, как `selected`/`expanded` выше; в
@@ -4323,6 +4343,14 @@ impl Panel {
             expanded: false,
             // Окно открывается не на только что заведённой карточке.
             creating: false,
+            // Окно открывается на дереве, а не на карточке: человек
+            // приходит выбирать соединение, а не читать то, которое окно
+            // выбрало за него.
+            card_shown: false,
+            // Дерево открывается раскрытым: человек пришёл к соединениям,
+            // а не к перечню родов. Свернуть он может сам — ради этого узел
+            // и получил стрелку.
+            kinds_open: [true; 3],
             // Память хода открывается на той же вкладке, что и сейчас у
             // глобала вида — носитель факта «какая вкладка открыта» один
             // (`Panel::open_tab`), и начальный шаг его не удваивает.
@@ -4542,6 +4570,10 @@ impl Panel {
             return;
         }
         self.selected = name.to_string();
+        // Выбрали лист — показали его карточку. Выделение и показ разные
+        // вещи (`card_shown`), но выбор листа значит именно «покажи мне
+        // это»: иначе первый щелчок не давал бы ничего видимого.
+        self.card_shown = true;
         // Переход на другую строку ВСЕГДА возвращает список в свёрнутый вид и гасит правку имени.
         //
         // Без этого оба признака жили «на панели», а не «на строке», и переносились на соседа: раскрыв одну карточку, человек видел поля
@@ -5681,8 +5713,21 @@ fn is_the_current_card(card_id: &crate::cfg::CardId, current_id: &crate::cfg::Ca
 struct Work(WeakEntity<Panel>, ScrollHandle);
 
 impl Render for Work {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(panel) = self.0.upgrade() else { return div().into_any_element() };
+        // **Вкладка меняет СЕРЕДИНУ, а не панель.** Прежде середина знала
+        // одно дерево соединений, а всё остальное — «Инструменты», «Журнал»
+        // и карточку — рисовала висячая панель, поставленная безусловно.
+        // Отсюда и жалоба владельца 24.12.2026: «при переключении табов
+        // переключают только панель, которую невозможно закрыть, а
+        // центральный экран не меняется».
+        //
+        // Теперь так: дерево — середина вкладки «Связь», прочие вкладки —
+        // своя середина, а висячая панель держит ровно одно — карточку
+        // выбранного соединения, и её можно закрыть.
+        if gui::view(cx).tab != gui::Tab::Link {
+            return panel.update(cx, |panel, cx| panel.body(window, cx).into_any_element());
+        }
         let cfg = cx.global::<Ui>().cfg.clone();
         let selected = panel.read(cx).selected.clone();
 
@@ -5742,11 +5787,27 @@ impl Render for Work {
         // дерево (мелочь ревью задачи 4, `self.1`): закон «Панель не
         // прокручивается» — про плавающую панель, не про середину, и
         // десяток соединений без прокрутки недостижим хвостом.
+        let kinds_open = panel.read(cx).kinds_open;
         let mut tree = v_flex().gap_2();
         for (kind, members) in kinds::group(&cfg.connections) {
             let (kind_name, _) = link::topology_answers()[kind];
-            let mut srv =
-                Srv::new(SharedString::from(format!("kind-{kind}")), kind_name).note(link::kind_note(members.len())).open(true);
+            // Узел СВОРАЧИВАЕТСЯ. Прежде ему давали `open(true)` и не давали
+            // `on_toggle`: дерево не сворачивалось, и стрелки у него не было
+            // вовсе — ящик уронил на этом пробу своим сторожем 25.12.2026.
+            // Положение держит окно (`Panel::kinds_open`), орган только
+            // рисует и просит обратного.
+            let mut srv = Srv::new(SharedString::from(format!("kind-{kind}")), kind_name)
+                .note(link::kind_note(members.len()))
+                .open(kinds_open[kind])
+                .on_toggle({
+                    let panel = panel.clone();
+                    move |_event, _window, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.kinds_open[kind] = !this.kinds_open[kind];
+                            cx.notify();
+                        });
+                    }
+                });
             for i in members {
                 let c = &cfg.connections[i];
                 let name = c.name.clone();
@@ -5774,6 +5835,13 @@ impl Render for Work {
                         if panel.read(cx).selected == name {
                             // Щелчок по уже выбранному листу — не переход:
                             // переспрашивать несохранённую правку не о чем.
+                            // Но карточку, закрытую крестиком, он открывает
+                            // снова: иначе к выбранному листу не вернуться
+                            // ничем, кроме ухода на соседа и обратно.
+                            panel.update(cx, |this, cx| {
+                                this.card_shown = true;
+                                cx.notify();
+                            });
                             return;
                         }
                         if let Some((message, detail)) = leave_question(panel.read(cx).dirty_now(cx)) {
@@ -5875,10 +5943,11 @@ struct PanelContent(WeakEntity<Panel>);
 
 impl Render for PanelContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.0.upgrade() {
-            Some(panel) => panel.update(cx, |panel, cx| panel.body(window, cx).into_any_element()),
-            None => div().into_any_element(),
-        }
+        let Some(panel) = self.0.upgrade() else { return div().into_any_element() };
+        // В висячей панели ровно одно — карточка выбранного соединения.
+        // Тело вкладок уехало в середину (`Work::render`): вкладка меняет
+        // середину, а не панель.
+        panel.update(cx, |panel, cx| panel.card(window, cx))
     }
 }
 
@@ -5889,16 +5958,121 @@ impl Render for Panel {
     /// раздел «Размер»: «пол панели — 400»). Счёта ширин здесь нет:
     /// середину, запас под панель и высоту полосы считает раскладка ящика
     /// (`okta_ui::shell::layout_with`), а не эта функция.
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // **Панель ставится, только когда ей что показать.** Прежде слот
+        // заполнялся безусловно, и висячая панель закрывала середину всегда
+        // — закрыть её было нечем (жалоба владельца 24.12.2026: «панель,
+        // которую невозможно закрыть»). Мера одна — `card_open`, её же
+        // читает `PanelContent`.
         Shell::new(self.work.clone())
             .chrome(self.chrome.clone())
-            .panel(self.content.clone())
+            .when(self.card_open(cx), |shell| shell.panel(self.content.clone()))
             .panel_mode(PanelMode::Over)
             .panel_width(PANEL_WIDTH)
     }
 }
 
 impl Panel {
+    /// Открыта ли карточка соединения — ОДНА мера на все места, где этот
+    /// вопрос задаётся.
+    ///
+    /// Спрашивают трое: `Panel::render` (ставить ли слот панели),
+    /// `PanelContent::render` (что в неё класть) и сам крестик (что он
+    /// закрывает). Три отдельных условия разошлись бы молча — это тот самый
+    /// разряд «две меры на один вопрос», за который этот проект себя и
+    /// ругает.
+    fn card_open(&self, cx: &App) -> bool {
+        gui::view(cx).tab == gui::Tab::Link
+            && self.card_shown
+            && !link::onboarding_shown(&cx.global::<Ui>().cfg)
+    }
+
+    /// Карточка выбранного соединения — содержимое висячей панели.
+    ///
+    /// Чтение или правка решает `link_view`, той же мерой, что и раньше.
+    /// Крестик есть у обеих: панель, которую нельзя закрыть, закрывает собой
+    /// середину навсегда (закон ящика, `okta_ui::Panel`).
+    fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.card_open(cx) {
+            return div().into_any_element();
+        }
+        // Код выданный — в поле карточки. Здесь, а не в обработчике кнопки:
+        // обработчик карточки держит панель занятой, и правка полей оттуда
+        // роняет окно.
+        self.sync_issued(window, cx);
+        let cfg = cx.global::<Ui>().cfg.clone();
+        let view = link_view(&cfg, self.expanded, self.dirty_now(cx) != Dirty::No);
+        let shut = |panel: Entity<Panel>| {
+            move |_event: &gpui::ClickEvent, _window: &mut Window, cx: &mut App| {
+                panel.update(cx, |this, cx| this.close_card(cx));
+            }
+        };
+        let me = cx.entity();
+        match view {
+            LinkView::Editing => self.edit_card(window, cx).on_close(shut(me)).into_any_element(),
+            // Пустой список карточки не имеет вовсе — `card_open` туда не
+            // пускает, и `List` сюда не доходит. Читается всё остальное.
+            LinkView::Reading | LinkView::List => {
+                let selected = resolve_selected(&cfg, &self.selected).clone();
+                // **Главное действие карточки — в подвале САМОЙ карточки.**
+                // Прежде «Подключиться», «Отключиться» и «Выдать код» жили в
+                // подвале панели, общем на все вкладки, и гасились у
+                // существующего соединения — план коррекции назвал это в
+                // перечне того, чего человек не может сделать. Теперь оно
+                // стоит там, где и предмет: у открытой карточки.
+                let main = main_button(
+                    cx.global::<Ui>(),
+                    conn(cx),
+                    gui::enrollment(cx),
+                    &self.selected,
+                    self.dirty_now(cx),
+                );
+                let busy_now = conn(cx).busy.is_some();
+                let act = main.act;
+                let subject = main.subject.clone();
+                // Пустая подпись значит, что действия НЕТ ВОВСЕ (докстрока
+                // `main_button`), и кнопки тогда не бывает.
+                let action = (!main.label.is_empty()).then(|| {
+                    okta_ui::Button::new("card-main", main.label)
+                        .primary()
+                        .foot()
+                        .enabled(act.is_some() && !busy_now)
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            if let Some(act) = act {
+                                panel.ask(act, &subject, window, cx);
+                            }
+                        }))
+                });
+                read_card(&selected, |_window, cx| {
+                    if let Some(panel) = cx.global::<Ui>().panel.clone() {
+                        panel.update(cx, |this, cx| {
+                            this.expanded = true;
+                            cx.notify();
+                        });
+                    }
+                })
+                .when_some(action, |card, action| card.action(action))
+                .on_close(shut(me))
+                .into_any_element()
+            }
+        }
+    }
+
+    /// Закрыть карточку: вернуться к дереву соединений.
+    ///
+    /// Закрытие — это НЕ снятие выделения: выбранный лист остаётся
+    /// выбранным, закрывается только его карточка. Иначе крестик делал бы
+    /// два дела разом, и человек терял бы место в дереве.
+    ///
+    /// Правка тоже снимается: карточка, открытая заново, читается, а не
+    /// правится. Несохранённое при этом не теряется молча — спрашивает
+    /// `leave_question`, тем же приёмом, что и переход на другой лист.
+    fn close_card(&mut self, cx: &mut Context<Self>) {
+        self.card_shown = false;
+        self.expanded = false;
+        cx.notify();
+    }
+
     /// Содержимое панели: карточка состояния, тело текущей вкладки и
     /// подвал. Шапка и полоса вкладок сюда не входят — они в
     /// `window::title_bar`, смонтированном `Shell::chrome` (`Chrome`
@@ -5912,20 +6086,6 @@ impl Panel {
         let t = cx.theme();
         let (border, fg, accent) = (t.border, t.foreground, t.primary);
         let (success, warning, danger) = (t.success, t.warning, t.danger);
-        // Заливка ВЫДЕЛЕННОЙ строки — нейтральная и своя: `secondary` под ней
-        // слишком близок к полотну, а жёлтый поверхности не красит.
-        let picked_bg = t.accent;
-        // Цвета точек состояния берём ЗНАЧЕНИЯМИ, а не через `t`: тема одолжена у `cx`, а строки списка ниже зовут `cx` на запись.
-        let dot_of = {
-            let (off, busy, up, down, warn) = (t.muted_foreground, t.primary, t.success, t.danger, t.warning);
-            move |d: Dot| match d {
-                Dot::Off => off,
-                Dot::Busy => busy,
-                Dot::Up => up,
-                Dot::Down => down,
-                Dot::Warn => warn,
-            }
-        };
         let theme = t.clone();
         // `muted_foreground` отдан подсказкам в полях (его берёт placeholder
         // из темы) и в окне больше нигде не встречается: осветлённый, он не
@@ -6052,22 +6212,6 @@ impl Panel {
         // читается — и развилкой матча, и гашением старого подвала внизу
         // этой же функции, чтобы не завести вторую меру одного вопроса.
         let view = link_view(&cfg, self.expanded, dirty != Dirty::No);
-        let items = {
-            let current = cfg.current().name.clone();
-            let state = link.clone();
-            // Факты зачисления, в отличие от состояния связи, заглушкой НЕ
-            // приходят: они у каждой карточки свои (своя заявка, свой код,
-            // свои зачисленные) и живут в `Ui`, а не в одном сеансе на
-            // машину. Отсюда и «ждёт разрешения» у карточки, которая не
-            // текущая, — слово, которого прежняя заглушка дать не могла.
-            let facts: Vec<(String, link::Enroll)> = cfg
-                .connections
-                .iter()
-                .map(|c| (c.name.clone(), enroll_facts(cx.global::<Ui>(), conn(cx), gui::enrollment(cx), &c.name)))
-                .collect();
-            let enroll = |name: &str| facts.iter().find(|(n, _)| n == name).map(|(_, e)| *e).unwrap_or_default();
-            link_body(&cfg, &|name| link::transport_of(&current, &state, name), &enroll, &self.selected, self.expanded)
-        };
         // Полоса хода в разделителе над подвалом: что-то идёт — операция,
         // подключение туннеля или фоновое обновление состояния.
         let working = conn(cx).working();
@@ -6131,245 +6275,14 @@ impl Panel {
         // строки в «Журнале»; второй, отдельной цифры по тому же счёту
         // сторона не теряет.
         let body: AnyElement = match tab {
-            // Вкладка целиком — в прокрутку (решение владельца 9.11: «что не
-            // лезет, то в прокрутку»). Высоту окна она больше не решает:
-            // та считается от экрана при открытии (`window::height_on`).
-            // Задача 6 плана «Окно в okta-ui»: открытая карточка связи по
-            // умолчанию читается через okta_ui (`read_card`/`card_rows`), а
-            // не рисуется старым инлайн-списком ниже. Задача 7 добавила
-            // третью ветвь — `edit_card` — и старый инлайн-список (ветвь
-            // `gui::Tab::Link` без условия, ниже) остался СТРОГО для
-            // онбординга: `link_view` ведёт туда только при пустом списке
-            // (докстрока `LinkView`), а значит раскрытых строк там больше
-            // не бывает — ветвь `if open` внутри него жива, но практически
-            // недостижима (её докстрока у `link_card` это называет).
-            // Развилка — чистая `link_view` (Important 2 ревью задачи 6),
-            // посчитана один раз выше и здесь только читается.
-            gui::Tab::Link if view == LinkView::Reading => {
-                let selected = resolve_selected(&cfg, &self.selected).clone();
-                read_card(&selected, |_window, cx| {
-                    if let Some(panel) = cx.global::<Ui>().panel.clone() {
-                        panel.update(cx, |this, cx| {
-                            this.expanded = true;
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element()
+            // **«Связь» сюда не доходит.** Её середина — дерево соединений
+            // (`Work::render`), её карточка — висячая панель (`Panel::card`).
+            // Старый инлайн-список, живший здесь ради онбординга, снят: пустоту
+            // рисует то же дерево, и второго места для неё больше нет.
+            gui::Tab::Link => {
+                debug_assert!(false, "тело `Связи` строит середина, а не панель: `Work::render`");
+                div().into_any_element()
             }
-            // Задача 7: форма правки — своя панель, тем же приёмом, что и
-            // чтение выше. Код подключения/агентский ключ/«Пустить
-            // агента»/разрешения сюда не идут (докстрока `edit_card`).
-            gui::Tab::Link if view == LinkView::Editing => self.edit_card(window, cx).into_any_element(),
-            gui::Tab::Link => Self::scrolled("link", &self.link_scroll, {
-                // Список соединений, а не одна карточка: порядок, группы
-                // и место раскрытой карточки решены в `link_body` — здесь
-                // только подстановка виджетов, строка за строкой.
-                let mut col = v_flex().gap_2();
-                // Номер элемента — в имя строки: имена соединений в
-                // правленном руками файле бывают одинаковыми (Review
-                // Focus плана), а два элемента GPUI с одним именем —
-                // это уже не про список, а про падение окна.
-                for (i, item) in items.into_iter().enumerate() {
-                    col = col.child(match item {
-                        // Пустая «Связь»: вопрос и два ответа на него,
-                        // каждый — кнопка, заводящая первую карточку со
-                        // своей ролью (задача 11).
-                        Body::Ask(q) => div().min_w_0().text_size(px(12.)).text_color(caption).child(q).into_any_element(),
-                        Body::Answer(label, role) => KitButton::new(SharedString::from(format!("answer-{role}")))
-                            .outline()
-                            .w_full()
-                            .label(label)
-                            .on_click(move |_, window, cx| add_link(window, cx, role))
-                            .into_any_element(),
-                        Body::Caption(text) => div().pt_1().text_size(px(12.)).text_color(caption).child(text).into_any_element(),
-                        Body::Row(r, picked, open) => {
-                            let name = r.name.clone();
-                            // Щелчок по строке зовёт `Panel::select` с
-                            // именем ИМЕННО этой строки: имя взято у
-                            // `Row`, из которой строка и нарисована, —
-                            // второго источника имени у щелчка нет.
-                            let click = cx.listener({
-                                let name = name.clone();
-                                move |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| {
-                                    // Щелчок по уже открытой строке — не
-                                    // переход: ни спрашивать, ни
-                                    // перевязывать поля не о чем (событие
-                                    // всплывает и из полей внутри её
-                                    // карточки).
-                                    //
-                                    // Раскрытие живёт НЕ здесь, а на заголовке строки (`head_click` ниже) — ровно по этой причине:
-                                    // сюда событие приходит и из поля ввода, и карточка схлопывалась бы под рукой.
-                                    if this.selected == name {
-                                        return;
-                                    }
-                                    let Some((message, detail)) = leave_question(this.dirty_now(cx)) else {
-                                        let cfg = cx.global::<Ui>().cfg.clone();
-                                        this.select(&cfg, &name, window, cx);
-                                        cx.notify();
-                                        return;
-                                    };
-                                    // Правка не пропадает молча: тот же
-                                    // вопрос, которым спрашивается смена
-                                    // базы (`save::ask_yes_no`), и «нет»
-                                    // оставляет человека на месте.
-                                    let name = name.clone();
-                                    gui::ask_yes_no(
-                                        window,
-                                        cx,
-                                        message,
-                                        detail,
-                                        "Да, перейти",
-                                        "Остаться",
-                                        true,
-                                        move |window, cx| {
-                                            let (cfg, panel) = {
-                                                let ui = cx.global::<Ui>();
-                                                (ui.cfg.clone(), ui.panel.clone())
-                                            };
-                                            let Some(panel) = panel else { return };
-                                            // Кадра не просим: переход на другую
-                                            // строку показывает сама перевязка
-                                            // (`Panel::select` → `cx.notify()`).
-                                            panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
-                                        },
-                                    );
-                                }
-                            });
-                            // Раскрытие по щелчку в ЗАГОЛОВОК строки (владелец 6.12: «в философии Zed и Delta»). Прежде им ведала
-                            // стрелка справа — кнопка действия в строке, которой по закону окна не бывает, и стояла она только у
-                            // выделенной строки: у соседнего соединения видимого входа не было вовсе. Теперь вход один у всех: первый
-                            // щелчок выбирает строку, второй раскрывает её.
-                            //
-                            // Именно на заголовке, а не на всей строке: щелчок всплывает и из полей раскрытой карточки, и карточка
-                            // схлопывалась бы под рукой.
-                            let head_click = cx.listener({
-                                let name = name.clone();
-                                move |this: &mut Self, _, _, cx: &mut Context<Self>| {
-                                    if this.selected == name {
-                                        this.expanded = !this.expanded;
-                                        cx.notify();
-                                    }
-                                }
-                            });
-                            // **Выделенная строка видна** (решение владельца 10.11): в свёрнутом списке выбор иначе ничем не показан,
-                            // и человек не знает, над чем работает подвал. Текущее соединение говорит о себе отметкой в `row_marks` —
-                            // это РАЗНЫЕ вещи: выделено то, что человек смотрит, текущее — то, с чем работают инструменты и агент.
-                            let mut row = parts::row_box(picked_bg, picked, open)
-                                .id(SharedString::from(format!("row-{i}")))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .px_3()
-                                .py_2()
-                                .cursor_pointer()
-                                .on_click(click)
-                                .child(
-                                    h_flex()
-                                        .id(SharedString::from(format!("head-{i}")))
-                                        .on_click(head_click)
-                                        .gap_2()
-                                        .items_center()
-                                        // **Текущее соединение — полосой, а не словом** (владелец 10.11: «текущее подключение должно
-                                        // быть видно визуально, не словом»). Слово «текущее» стояло справа от имени и съедало его
-                                        // длину — а имя главное, что человек в строке читает.
-                                        .child(div().w(px(3.)).h(px(16.)).flex_shrink_0().rounded_full().bg(if r.current {
-                                            accent
-                                        } else {
-                                            gpui::transparent_black()
-                                        }))
-                                        // **Состояние — точкой того же цвета, что в шапке**, слово ушло в подсказку. Цвет решает та же
-                                        // `link::row`, что и слово: двух мнений о состоянии не заводим.
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!("dot-{i}")))
-                                                .flex_shrink_0()
-                                                .w(px(8.))
-                                                .h(px(8.))
-                                                .rounded_full()
-                                                .bg(dot_of(r.dot))
-                                                .tooltip({
-                                                    let word = row_marks(&r);
-                                                    move |window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(word.clone()).build(window, cx)
-                                                    }
-                                                }),
-                                        )
-                                        .child(if picked && self.renaming {
-                                            // Имя правится ТАМ ЖЕ, где показано: поле встаёт на место заголовка.
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(Self::input(&self.fields.name, accent, window, cx))
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(name.clone())
-                                                .into_any_element()
-                                        }), // **Органов действия в строке нет** — ни меню, ни стрелки (решение владельца 6.12, закон окна,
-                                            // «Список связей: чего не бывает — кнопок действия в строке»). С 10.11 по 6.12 здесь стояли
-                                            // оба: меню соединения переехало сюда из подвала ради видимости удаления, а стрелка раскрывала
-                                            // карточку. Меню вернулось в подвал — на своё место по закону, — а раскрытие стало щелчком по
-                                            // самой строке, то есть тем же, чем она и выбирается.
-                                )
-                                // Вторая строка — только там, где `Row`
-                                // принёс базу (у текущего соединения):
-                                // двухплановые строки у десяти заказчиков
-                                // дали бы двадцать строк в окне 380 точек.
-                                .when_some(r.base.clone(), |d, base| {
-                                    d.child(div().min_w_0().text_size(px(12.)).text_color(caption).child(base))
-                                });
-                            if open {
-                                // Старый инлайн-рукав — ЕДИНСТВЕННЫЙ зовущий, у кого `open` вообще может стать true (см. докстроку
-                                // `link_view`: этот `match tab` исполняется только при `LinkView::List`, а значит только на
-                                // пустом списке, где строк нет вовсе — ветка исторически жива, но практически недостижима с
-                                // задачи 7). `with_permissions: true` — прежнее, нетронутое поведение.
-                                row = row.child(self.link_card(caption, accent, window, cx, true));
-                            }
-                            row.into_any_element()
-                        }
-                        // «+ Новое соединение» — у списка. Ответ новой карточки
-                        // спрашивается ТЕМИ ЖЕ ТРЕМЯ ответами и в том же
-                        // порядке, что у переключателя карточки
-                        // (`link::topology_answers`): своих слов для того же
-                        // выбора не заводим.
-                        //
-                        // Третий ответ («Всё на одной машине») появился здесь
-                        // находкой владельца 8.12 на живом окне: «а у нас не
-                        // должно быть ещё локальное подключение, всё на этой
-                        // машине?». До неё меню предлагало два ответа из трёх,
-                        // и карточку одной машины из окна нельзя было завести
-                        // вовсе — только завести другую и переключить.
-                        // Стрелки больше нет (поправка владельца 9.11 ко
-                        // второму снимку): это действие списка, не поле
-                        // карточки, и вид селектора ему не нужен — список
-                        // при нажатии остаётся.
-                        Body::Add => KitButton::new("add-link")
-                            .ghost()
-                            .icon(Icon::default().data(PLUS_SVG))
-                            .label("Новое соединение")
-                            .disabled(busy_now)
-                            .dropdown_menu(|menu, _, _| {
-                                let mut menu = parts::menu(Slot::List, menu);
-                                for (label, answer) in link::topology_answers() {
-                                    menu = menu.item(parts::menu_item(label, move |window, cx| add_link(window, cx, answer)));
-                                }
-                                menu
-                            })
-                            .into_any_element(),
-                    });
-                }
-                col
-            })
-            .into_any_element(),
-            // «Инструменты» = прежние «Расширение» и «Инструменты» одной лентой:
-            // сверху факты набора, ниже — каталог и состояние ветки.
             gui::Tab::Tools => {
                 let ui = cx.global::<Ui>();
                 // Первая строка вкладки (находка владельца 9.11): с каким

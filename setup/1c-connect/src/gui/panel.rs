@@ -46,25 +46,21 @@ use common::check::{Check, Outcome};
 // `okta_ui::Panel` остаётся за полным путём везде, где встречается (`read_card` ниже): это имя уже занято собственным `pub struct
 // Panel` этого файла (сущность флайаута), и `use` их развёл бы столкновением.
 use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Row, Rows, Shell, Srv};
-// `Button` из `gpui_kit` зовём `KitButton`: имя `Button` ниже занято чистым
-// результатом `main_button` (задача 8 плана «Интерфейс») — у кнопки подвала
-// теперь есть и предмет, и подпись, и объяснение запертости, а не только то,
-// что знает виджет.
-use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
+// Кнопок НАБОРА в окне больше нет ни одной: все до единой — органы ящика
+// (`okta_ui::Button`, `okta_ui::IconButton`). Имя `Button` в этом файле
+// занято чистым результатом `main_button` — у действия карточки есть и
+// предмет, и подпись, и объяснение запертости, а не только то, что знает
+// виджет; сам виджет зовётся своим полным именем.
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, FocusableExt, Icon, Sizable, Theme};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, FocusableExt, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 
-/// Стрелка раскладки экрана запроса — та, что показывает, кто к чему обращается (`gui::ask::Toward`). Два файла вместо одного
-/// повёрнутого: поворот значка в окне — приём, которого здесь нет нигде, а вес и габариты у обоих те же, что у `menu.svg`.
-const ARROW_RIGHT_SVG: &[u8] = include_bytes!("../../icons/arrow-right.svg");
-const ARROW_LEFT_SVG: &[u8] = include_bytes!("../../icons/arrow-left.svg");
 
 /// Поля вкладки «Связь». Рабочее место — обычный ввод, а не список:
 /// логины среды заводят позже, допустимые значения стережёт `cfg::validate`.
@@ -2380,56 +2376,40 @@ pub enum LinkAct {
     Delete,
 }
 
-/// Как выглядит экран запроса разрешения — всё, кроме двух кнопок подвала.
+/// Экран запроса разрешения — ОРГАН ящика (`okta_ui::Ask`).
 ///
-/// Слова сюда приходят готовыми (`gui::ask::Ask`), и ни одного своего здесь не появляется: отрисовка не формулирует — это закон
-/// окна 8 и причина, по которой содержимое живёт отдельным модулем с тестами.
+/// Своей отрисовки у него больше нет: вся она — две колонки, стрелка между
+/// ними, строки прав, очередь и срок — жила здесь копией того, что ящик
+/// умеет сам. Под это он получил четыре доработки (okta-ui 0.26.0): отпечаток
+/// может отсутствовать, фраз о правах бывает несколько, ответы появляются не
+/// сразу, строка очереди считает со склонением.
 ///
-/// Раскладка — две колонки и стрелка между ними; направление показывает ЗНАЧОК, а не проза (закон окна, «Раскладка называет
-/// предметы, направление несёт стрелка»). Волосяные линии сверху и снизу — единственное, чем раскладка отделена: заливки у
-/// полотна не бывает.
-fn ask_view(a: &crate::gui::ask::Ask, caption: Hsla, border: Hsla) -> AnyElement {
-    let party = |p: &crate::gui::ask::Party| {
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
-            // Подписи может не быть вовсе: колонку просителя, пришедшего по адресу, компьютером не подписывают (решение
-            // владельца 10.12, довод целиком — у `ask::Party::cap`). Пустой строкой этого не сделать — она оставила бы в
-            // раскладке зазор ростом в строку и тем сказала бы, что подпись есть, да не прочиталась.
-            .when_some(p.cap, |d, c| d.child(div().text_size(px(12.)).text_color(caption).child(c)))
-            // Отпечаток — ПЕРВЫМ и своей строкой: он проверен, а имя ниже сочиняет та сторона (довод целиком — у `ask::Party`).
-            .when_some(p.print.clone(), |d, k| d.child(div().text_size(px(12.)).text_color(caption).child(k)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
-            .when_some(p.what.clone(), |d, w| d.child(div().text_size(px(12.)).text_color(caption).child(w)))
+/// Слова по-прежнему приходят готовыми (`gui::ask::Ask`) и ни одного своего
+/// здесь не рождается — закон окна 8.
+///
+/// **Отображение сторон.** `Party::name` — имя предмета (самоназвание той
+/// стороны или имя нашей базы), `Party::what` — сам предмет. Когда `what`
+/// пуст, именем предмета и становится `name`: сказать о нём больше нечего.
+fn ask_side(p: &crate::gui::ask::Party) -> okta_ui::Side {
+    let who = match p.cap {
+        Some(crate::gui::ask::THAT) => Some(okta_ui::Computer::That),
+        Some(crate::gui::ask::THIS) => Some(okta_ui::Computer::This),
+        _ => None,
     };
-    let arrow = match a.toward {
-        crate::gui::ask::Toward::Base => ARROW_RIGHT_SVG,
-        crate::gui::ask::Toward::Agents => ARROW_LEFT_SVG,
-    };
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .justify_center()
-        .px_1()
-        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(a.event.clone()))
-        .child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .mt_4()
-                .py_3()
-                .border_t_1()
-                .border_b_1()
-                .border_color(border)
-                .child(party(&a.left))
-                .child(div().flex_shrink_0().text_color(caption).child(Icon::default().data(arrow).with_size(px(16.))))
-                .child(party(&a.right)),
-        )
-        .children(a.means.iter().map(|m| div().mt_3().child(m.clone())))
-        .when_some(a.queue.clone(), |d, q| d.child(div().mt_3().child(q)))
-        .child(div().mt_3().text_size(px(12.)).text_color(caption).child(a.term.clone()))
-        .into_any_element()
+    match &p.what {
+        Some(thing) => okta_ui::Side {
+            who,
+            print: p.print.clone().map(Into::into),
+            said_name: Some(p.name.clone().into()),
+            thing: thing.clone().into(),
+        },
+        None => okta_ui::Side {
+            who,
+            print: p.print.clone().map(Into::into),
+            said_name: None,
+            thing: p.name.clone().into(),
+        },
+    }
 }
 
 /// Отметить, какой вопрос стоит на экране СЕЙЧАС, — и, если окно открыто,
@@ -6734,46 +6714,40 @@ impl Panel {
             // ним нет, и второго органа ответа — тоже. Карточка состояния уходит вместе с ними: она отвечает на вопрос «работает
             // ли», а сейчас у человека спрашивают другое.
             .when_some(asking.clone(), |d, (a, name, who, armed, r)| {
-                d.child(ask_view(&a, caption, border)).child(
-                    h_flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .pt_3()
-                        // Первую секунду ответов нет вовсе (`ask::ARM`): экран встаёт под курсором, и щелчок, начатый по
-                        // прежней кнопке подвала, не должен доставаться чужому ключу. Слот пуст, а не заперт, — закон окна 7.
-                        .when(armed, |d| {
-                            d.child({
-                                let (name, who, r) = (name.clone(), who.clone(), r.clone());
-                                // Кадра не просим: ответ человека снимает вопрос
-                                // с экрана кадром самой сущности зачисления
-                                // (`answer_request` → `note_question`), а слова
-                                // об исходе — строкой журнала оттуда же.
-                                //
-                                // **Взведённость переспрашиваем здесь же, на миг
-                                // нажатия** — `armed` выше решал, КАК нарисовать
-                                // кадр, а не можно ли нажать: кадр совет глазу, а
-                                // не запрет, и пока он ждал щелчка, экран мог уже
-                                // перестать быть взведённым (например, вопрос
-                                // сменился). Нажатие по невзведённой кнопке
-                                // ответа не отправляет (повторная находка разбора
-                                // безопасности, задача 2 плана «Окно в okta-ui»).
-                                KitButton::new("ask-deny").outline().label(gui::DENY).on_click(move |_, _, cx| {
-                                    if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {
-                                        gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Deny);
-                                    }
-                                })
-                            })
-                            .child(KitButton::new("ask-allow").primary().label(gui::ALLOW).on_click(
-                                // Тот же довод и та же переспрошенная взведённость, что у «Отклонить» выше.
-                                move |_, _, cx| {
-                                    if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {
-                                        gui::answer_request(cx, name.as_deref(), &who, crate::enroll::Decision::Allow);
-                                    }
-                                },
-                            ))
-                        }),
-                )
+                // Экран рисует ОРГАН ящика целиком — вместе с кнопками
+                // ответа. Своя отрисовка снята: она была копией того, что
+                // `okta_ui::Ask` умеет сам.
+                //
+                // **Взведённость переспрашиваем на миг нажатия** — `armed`
+                // решает, КАК нарисовать кадр, а не можно ли нажать: кадр
+                // совет глазу, а не запрет, и пока он ждал щелчка, экран мог
+                // уже перестать быть взведённым (вопрос сменился). Нажатие
+                // по невзведённой кнопке ответа не отправляет (повторная
+                // находка разбора безопасности, задача 2 плана).
+                let answer = |decision: crate::enroll::Decision| {
+                    let (name, who, r) = (name.clone(), who.clone(), r.clone());
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        if gui::enrollment(cx).answers_armed(&r, std::time::Instant::now()) {
+                            gui::answer_request(cx, name.as_deref(), &who, decision);
+                        }
+                    }
+                };
+                let mut ask = okta_ui::Ask::new("ask", a.event.clone())
+                    .side(ask_side(&a.left))
+                    .side(ask_side(&a.right))
+                    .toward(match a.toward {
+                        crate::gui::ask::Toward::Base => okta_ui::Toward::Right,
+                        crate::gui::ask::Toward::Agents => okta_ui::Toward::Left,
+                    })
+                    .deadline(a.term.clone())
+                    .queued(a.others)
+                    .armed(armed)
+                    .on_deny(answer(crate::enroll::Decision::Deny))
+                    .on_allow(answer(crate::enroll::Decision::Allow));
+                for line in &a.means {
+                    ask = ask.rights(line.clone());
+                }
+                d.child(ask)
             })
             // Карточка состояния — про МАШИНУ (включено ли обслуживание), а
             // у чтения и у правки своя шапка уже называет СОЕДИНЕНИЕ
@@ -7422,7 +7396,19 @@ mod tests {
             checked += 1;
             from = at + 1;
         }
-        assert_eq!(checked, 2, "ожидались два ответа на экране вопроса — «Отклонить» и «Разрешить», а нашлось {checked}");
+        // **Отправка одна, а решений два.** Прежде отправок было две — своя
+        // у «Отклонить» и своя у «Разрешить», — и сторож считал их. С
+        // переездом экрана на орган ящика (`okta_ui::Ask`) обе кнопки рисует
+        // орган, а окно даёт ему две замкнутые на решение отправки из ОДНОГО
+        // места. Сторож поэтому требует и одного места под условием, и обоих
+        // решений: пропади любое, человек останется без ответа.
+        assert_eq!(checked, 1, "ответ шлётся не из одного места, а из {checked}: взведённость придётся сторожить у каждого");
+        for decision in ["Decision::Deny", "Decision::Allow"] {
+            assert!(
+                render.contains(decision),
+                "на экране вопроса нет решения `{decision}` — одна из кнопок ответа ничего не делает"
+            );
+        }
     }
 
     /// **Точечная запись настроек рядом строки журнала не кладёт, и весь её

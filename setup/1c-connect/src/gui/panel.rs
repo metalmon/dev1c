@@ -51,7 +51,7 @@ use okta_ui::{IconButton, Leaf, Mark, Menu, PanelMode, Row, Rows, Shell, Srv};
 // теперь есть и предмет, и подпись, и объяснение запертости, а не только то,
 // что знает виджет.
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
@@ -4907,7 +4907,7 @@ impl Panel {
     /// Временного приюта здесь решено НЕ заводить (решение владельца через
     /// координатора) — перенос обошёлся бы дважды, а бюджет высоты правки и
     /// так на пределе.
-    fn link_card(&self, caption: Hsla, accent: Hsla, window: &mut Window, cx: &mut Context<Self>, with_permissions: bool) -> Div {
+    fn link_card(&self, caption: Hsla, cx: &mut Context<Self>, with_permissions: bool) -> Div {
         let c = self.original.clone();
         let shown = shown_fields(&c);
         // **Подсветка незаполненного** (решение владельца 10.11: «либо делать недоступной кнопку действия, либо подсвечивать обязательные
@@ -4918,8 +4918,10 @@ impl Panel {
         // продукте нет.
         let wanted = self.asked.map(|d| crate::need::missing(d, &c)).unwrap_or_default();
         // Цвет берётся ДО замыкания: само замыкание не держит `cx`, иначе кнопка выбора папки рядом не смогла бы его одолжить.
-        let danger = cx.theme().danger;
-        let mark = |key: &str| if wanted.iter().any(|f| f.key() == key) { danger } else { caption };
+        // Какое поле нужно делу и пусто. Прежде это замыкание возвращало
+        // ЦВЕТ подписи — то есть окно решало за орган, как выглядит нехватка.
+        // Теперь отдаёт признак, а красит сам `Field::needed`.
+        let wants = |key: &str| wanted.iter().any(|f| f.key() == key);
         let toolset = c.toolset().unwrap_or("business").to_string();
         let f = &self.fields;
         // Цвет текста поля — тот же токен, что красит `Input` (`input_style`
@@ -4933,7 +4935,6 @@ impl Panel {
         // снимок). `Select` самого `gpui-component` решает это тем же
         // способом — своим явным `.text_color(fg)` поверх варианта кнопки,
         // не трогая внутренности `Button`.
-        let fg = cx.theme().foreground;
         // **Поля принимает ЛЮБАЯ карточка** — находка 25 осмотра 10.11 («в одной карточке два разных закона сохранения без единого
         // видимого признака») закрыта тем, что законов больше не два, а один: и поля, и переключатели, и имя пишутся по имени карточки.
         //
@@ -5016,43 +5017,30 @@ impl Panel {
         // стойкая неправда про кегль 15.
         let mut col = v_flex().gap_2().pt_1().child({
             let name = c.name.clone();
-            v_flex()
-                .gap_1()
-                .min_w_0()
-                .child(div().text_size(px(12.)).text_color(caption).child("Это соединение"))
-                // Первый вопрос карточки (спека, «Вопросов в карточке
-                // два», порядок ответов — из её же таблицы: «Всё на
-                // одной машине» · «Принимаю подключения» · «Подключаюсь
-                // сам»): три ответа одного переключателя (Шаг 4 задачи
-                // 16 — «один переключатель на три ответа, а не два
-                // переключателя рядом»). Слова И ПОРЯДОК — из
-                // `link::topology_answers`, не свои копии (Important
-                // 2 ревью круга починки 1): один словарь на карточку,
-                // отрисовку и меню заведения, иначе слова однажды разойдутся.
-                // Порядок жил здесь же, на месте, и меню «+ Новое соединение»
-                // с 8.12 читает ровно его — второй список тех же ответов
-                // разошёлся бы с этим на первой правке.
-                // Первые два пишут роль (`answer_card` — а
-                // уход из «одной машины» для них уводит и режим, см. её
-                // докстроку); третий ставит `mode = "local"` и роль не
-                // трогает.
-                // Та же стрелка, что у «Профиля» выше — пять кнопок
-                // выбора в карточке и списке получают её одним приёмом.
-                .child(
-                    KitButton::new("role")
-                        .outline()
-                        .w_full()
-                        .text_color(fg)
-                        .label(role_switch_label(&c))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (label, answer) in link::topology_answers() {
-                                let name = name.clone();
-                                menu = menu.item(parts::menu_item(label, move |_, cx| answer_card(cx, &name, Question::Topology, answer)));
-                            }
-                            parts::menu(Slot::Field, menu)
-                        }),
-                )
+            // Первый вопрос карточки (спека, «Вопросов в карточке два»,
+            // порядок ответов — из её же таблицы): три ответа ОДНОГО
+            // переключателя, а не два переключателя рядом. Слова и порядок —
+            // из `link::topology_answers`, не свои копии: один словарь на
+            // карточку, отрисовку и меню заведения.
+            //
+            // Рисует это ОРГАН ящика (`sel_row` → `Field::holding` + `Sel`),
+            // а не своя кнопка со стрелкой: своя жила здесь до 25.12.2026 и
+            // выглядела не так, как такой же выбор на витрине.
+            sel_row(
+                "role",
+                "Это соединение",
+                role_switch_label(&c).into(),
+                link::topology_answers()
+                    .into_iter()
+                    .map(|(label, answer)| {
+                        let name = name.clone();
+                        let act: parts::Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                            answer_card(cx, &name, Question::Topology, answer)
+                        });
+                        (SharedString::from(label), act)
+                    })
+                    .collect(),
+            )
         });
         // Что показывает эта карточка — ЗНАЧЕНИЕМ (`card_view`), а отрисовка его обходит. До 12.11 состав и порядок групп
         // существовали только здесь, в четырёхстах строках приказов: спросить «что видно в этом сочетании» было не у чего,
@@ -5147,8 +5135,8 @@ impl Panel {
                     col = col.child(
                         h_flex()
                             .gap_3()
-                            .child(div().flex_1().child(Self::row("Пользователь базы", mark("db_user"), accent, &f.db_user, window, cx)))
-                            .child(div().flex_1().child(Self::row("Пароль", caption, accent, &f.db_password, window, cx))),
+                            .child(div().flex_1().child(okta_ui::Field::new("Пользователь базы", &f.db_user).needed(wants("db_user"))))
+                            .child(div().flex_1().child(okta_ui::Field::new("Пароль", &f.db_password).secret(true))),
                     );
                 }
                 // «Публикация базы» — ПОСЛЕ самой базы (находка 28 осмотра 10.11:
@@ -5179,7 +5167,7 @@ impl Panel {
                 // спрашивает, и только в режиме «уже опубликована»: в обычном режиме
                 // адрес считает сама программа.
                 Group::BaseUrl => {
-                    col = col.child(Self::row("Адрес публикации", mark("base_url"), accent, &f.base_url, window, cx));
+                    col = col.child(okta_ui::Field::new("Адрес публикации", &f.base_url).mono(true).needed(wants("base_url")));
                 }
                 Group::Project => {
                     // Профиль — прямо над папкой, подпись которой он и решает
@@ -5251,7 +5239,7 @@ impl Panel {
                         // формы»; вторая — значок справа от поля, им здесь сделано копирование). Короткая кнопка посреди строки была третьей
                         // формой, которой не бывает.
                         col = col.child(
-                            parts::button_wide("new-code", label)
+                            okta_ui::Button::new("new-code", label).full()
                                 .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewCode, &card))),
                         );
                     }
@@ -5280,7 +5268,7 @@ impl Panel {
                         // поля над кнопкой, а уже разрешённые агенты работают дальше. Второго органа — вопроса или диалога —
                         // закон окна не допускает, а у группы кода не бывает и пояснений строкой.
                         col = col.child(
-                            parts::button_wide("new-agent-key", REISSUE_KEY)
+                            okta_ui::Button::new("new-agent-key", REISSUE_KEY).full()
                                 .tooltip(REISSUE_KEY_PRICE)
                                 .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewAgentKey, &card))),
                         );
@@ -5326,7 +5314,7 @@ impl Panel {
                                 // (`revoke_party` → `enrollment_update` с
                                 // `cx.notify()` по удаче), а отказ приезжает
                                 // своей строкой журнала.
-                                .child(parts::button_wide(("revoke", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
+                                .child(okta_ui::Button::new(("revoke", n), REVOKE).full().on_click(cx.listener(move |_, _, _, cx| {
                                     revoke_party(cx, &card, key);
                                 }))),
                         );
@@ -5351,7 +5339,7 @@ impl Panel {
                             // Кадра не просим — тот же довод, что у отзыва
                             // стороны выше: пропавшую строку показывает кадр
                             // самого отзыва (`revoke_allowed`).
-                            parts::button_wide(("agent", n), REVOKE).on_click(cx.listener(move |_, _, _, cx| {
+                            okta_ui::Button::new(("agent", n), REVOKE).full().on_click(cx.listener(move |_, _, _, cx| {
                                 revoke_allowed(cx, &who);
                             }))
                         });
@@ -5376,10 +5364,11 @@ impl Panel {
                     // Подпись называет ВИД кода, как и у поля выдачи (закон окна, «Группа „Код“»): видов два, и человек обязан
                     // видеть, какой сюда вставляют. Безымянное «Код подключения» стояло здесь до задачи 5 работы 7.12 — тогда у
                     // кода был один вид, и называть было нечего.
-                    col = col.child(div().text_size(px(12.)).text_color(caption).child(Code::MACHINE_LABEL));
                     // Кнопки рядом с полем НЕТ: главное действие карточки живёт в правом слоте подвала (`main_button` → `LinkAct::Dial`).
-                    // Поле во всю ширину — ему и ширина достаётся вся.
-                    col = col.child(Self::input(&self.fields.code, accent, window, cx));
+                    // Поле во всю ширину — ему и ширина достаётся вся. Подпись
+                    // даёт сам орган: своей строкой над полем она стояла, пока
+                    // поле собирали руками.
+                    col = col.child(okta_ui::Field::new(Code::MACHINE_LABEL, &self.fields.code).mono(true));
                     // Отпечаток той стороны — целиком и тем же видом, что у
                     // зачисленных в принимающей карточке: он тоже сверяется голосом.
                     if let Some(partner) = block.partner {
@@ -5439,12 +5428,12 @@ impl Panel {
     /// координатора). Второго диалога здесь не заведено — слова
     /// параметризованы в том же `delete_with_question`, а не
     /// продублированы.
-    fn edit_card(&self, window: &mut Window, cx: &mut Context<Self>) -> okta_ui::Panel {
+    fn edit_card(&self, cx: &mut Context<Self>) -> okta_ui::Panel {
         let c = self.original.clone();
         let t = cx.theme();
-        let (fg, accent) = (t.foreground, t.primary);
+        let fg = t.foreground;
         let caption = fg.opacity(0.75);
-        let content = self.link_card(caption, accent, window, cx, false);
+        let content = self.link_card(caption, cx, false);
         let creating = self.creating;
 
         let mut panel = okta_ui::Panel::new(c.name.clone())
@@ -5554,21 +5543,7 @@ impl Panel {
     /// 2 px снизу (как `input:focus` в прежнем `app.css`).
     ///
     /// Текст — всегда прижат влево. Центрирование было у «Имени» одного
-    /// (решение владельца 9.11: «раз значения всех полей по центру, значит и
-    /// название соединения тоже») и жило параметром `center`; второй снимок
-    /// перевернул довод — «раз всех прижал влево, то и строка имени тоже
-    /// будет слева» (значения в кнопках выбора оказались прижаты влево, и
-    /// имя равняется на них), и параметр убран совсем, а не оставлен
-    /// мёртвым.
-    fn input(state: &Entity<InputState>, accent: Hsla, window: &Window, cx: &App) -> impl IntoElement {
-        let focused = state.read(cx).focus_handle(cx).is_focused(window);
-        div()
-            .relative()
-            .child(Input::new(state).focus_bordered(false))
-            .when(focused, |d| d.child(div().absolute().bottom_0().left_1().right_1().h(px(2.)).rounded_b_sm().bg(accent)))
-    }
-
-    /// Значок «копировать» справа от поля — ОДНА сборка на все три поля группы
+     /// Значок «копировать» справа от поля — ОДНА сборка на все три поля группы
     /// «Код»: код, адрес для агента, ключ для агента.
     ///
     /// Своей сборки у каждого поля быть не должно, и это не чистота ради
@@ -5619,13 +5594,6 @@ impl Panel {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                 gui::note_line(cx, Line { kind: Kind::Ok, text: said.into() });
             }))
-    }
-
-    fn row(label: &str, caption: Hsla, accent: Hsla, input: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement {
-        v_flex()
-            .gap_1()
-            .child(div().text_size(px(12.)).text_color(caption).child(label.to_string()))
-            .child(Self::input(input, accent, window, cx))
     }
 }
 
@@ -6037,7 +6005,7 @@ impl Panel {
         };
         let me = cx.entity();
         match view {
-            LinkView::Editing => self.edit_card(window, cx).on_close(shut(me)).into_any_element(),
+            LinkView::Editing => self.edit_card(cx).on_close(shut(me)).into_any_element(),
             // Пустой список карточки не имеет вовсе — `card_open` туда не
             // пускает, и `List` сюда не доходит. Читается всё остальное.
             LinkView::Reading | LinkView::List => {

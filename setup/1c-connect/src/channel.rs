@@ -695,6 +695,22 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use tokio::io::AsyncWriteExt;
 
+    /// Выдать код доступа карточке на стенде — ТОЙ ЖЕ дорогой, какой его пишет продукт (`access::issue_code`).
+    ///
+    /// С задачи 3 выданный код лежит недородившимся ребром книги доступа, а не записью книги зачислений. Подкладывать ребро руками
+    /// значило бы строить положение, которого продукт не производит, — поэтому здесь зовётся настоящая выдача, и права доступа ей
+    /// складывает тот же один состав (`access::allowed_by`), что и продукту.
+    fn plant_code(state: &std::path::Path, card: &str, ticket: &Ticket) {
+        crate::access::issue_code(
+            state,
+            crate::access::base_of_card(&card.into()),
+            crate::access::allowed_by(true, ""),
+            &ticket.secret,
+            ticket.until,
+        )
+        .unwrap();
+    }
+
     /// Предел ожидания сети в тесте: упавший шаг обязан выглядеть упавшим, а
     /// не зависшим прогоном.
     const WAIT: Duration = Duration::from_secs(20);
@@ -1006,7 +1022,7 @@ mod tests {
         let peer = caller.id();
         let mut book = Book::open(&db).unwrap();
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let code = ticket.to_code();
         let cards = Cards::here(vec![a_card("Ромашка", "b1")]);
 
@@ -1115,7 +1131,7 @@ mod tests {
         let peer = caller.id();
         let mut book = Book::open(&db).unwrap();
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let code = ticket.to_code();
         let cards = Cards::here(vec![a_card("Ромашка", "b1")]);
 

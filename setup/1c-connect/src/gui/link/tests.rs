@@ -774,7 +774,10 @@ fn two_cards_of_different_roles_stand_under_their_own_captions() {
 fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
     let issued = |name: &str| {
         if name == "Василёк" {
-            Enroll { code_issued: true, ..Enroll::default() }
+            // Ждущая строка строится ВИСЯЩЕЙ ЗАЯВКОЙ: выданный код перестал быть
+            // состоянием контракта задачей 3 (`contract::Contract`, там довод), а
+            // предмет этой пробы — подпись опустевшей группы, а не повод ожидания.
+            Enroll { waiting: true, ..Enroll::default() }
         } else {
             Enroll::default()
         }
@@ -862,61 +865,6 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
     assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
 }
 
-/// Выданный код — то же ожидание, что и пришедшая заявка: человек ждёт,
-/// чтобы с той стороны подключились. Своего слова он не получает.
-#[test]
-fn an_issued_code_reads_as_waiting_for_permission_too() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
-    let issued = Enroll { code_issued: true, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &issued).state, "ждёт разрешения");
-    // Код выдан, а связь уже поднялась — слово говорит про связь: ожидание
-    // кончилось, и напоминать о нём незачем.
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &issued).state, "подключено");
-}
-
-/// Карточка с ВЫДАННЫМ кодом стоит в списке первой строкой — так же, как
-/// карточка с висящей заявкой: ждут здесь одного и того же, и возвращать
-/// человека к ожиданию должно самое заметное место.
-///
-/// Теста на МЕСТО этой строки не было вовсе, а решало его показанное слово:
-/// `list` сравнивала готовую строку с литералом «ждёт разрешения». Правка
-/// формулировки молча выключила бы правило — поэтому здесь не проверяется ни
-/// одного слова, только место (`waits_for_answer` — решение по состоянию).
-/// Красноту доказывает подмена слова в `contract_word` на закоммиченном
-/// коде: прежняя `list` отправляла строку под подпись её группы, этот тест
-/// падал, а соседний, что проверяет слово, оставался зелёным.
-#[test]
-fn an_issued_code_puts_the_card_first_whatever_the_word_says() {
-    let cfg = cfg_accept_dial_local();
-    // Код выдан НЕ первой карточке списка: иначе тест прошёл бы и без
-    // правила — она и так стоит первой.
-    let issued = |name: &str| Enroll { code_issued: name == "Клевер", ..Default::default() };
-    let l = super::list(&cfg, &none, &issued);
-    let Some(Entry::Row(first)) = l.first() else {
-        panic!("карточка с выданным кодом обязана стоять первой строкой, выше всех подписей: {l:?}");
-    };
-    assert_eq!(first.name, "Клевер");
-    // Подпись опустевшей группы не показывается — то же правило, что у
-    // висящей заявки (находка 31).
-    assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
-
-    // А локальная карточка наверх не всплывает за ВЫДАННЫЙ КОД: кода у неё не
-    // бывает вовсе, и застрявший в файле признак не вправе её поднимать.
-    // Стуком — всплывает, и это другой случай: его проверяет
-    // `a_local_card_keeps_its_own_two_words_whatever_the_book_says`.
-    let everyone = |_: &str| Enroll { code_issued: true, ..Default::default() };
-    let l = super::list(&cfg, &none, &everyone);
-    let names: Vec<&str> = l
-        .iter()
-        .take_while(|e| matches!(e, Entry::Row(_)))
-        .map(|e| match e {
-            Entry::Row(r) => r.name.as_str(),
-            Entry::Caption(c) => c,
-        })
-        .collect();
-    assert!(!names.contains(&"Эта машина"), "локальная карточка ожиданием не бывает: {l:?}");
-}
-
 /// Отказ — исход, а не ошибка (спека зачисления, шаг пятый): он держится
 /// словом на строке, а не пропадает молча. Новая заявка его перебивает —
 /// иначе человек, которого позвали второй раз, читал бы прошлый свой отказ
@@ -1001,15 +949,15 @@ fn a_waiting_request_still_wins_over_a_live_stream() {
 }
 
 /// Локальной карточке зачислять некого — её пара слов не слушает `Enroll`
-/// вовсе. Без этой защиты застрявший в файле выданный код сказал бы про
+/// вовсе. Без этой защиты застрявший в файле исход сказал бы про
 /// соединение, у которого оба конца здесь, «ждёт разрешения».
 #[test]
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
     let c = Connection { mode: "local".into(), ..Default::default() };
-    let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, code_issued: true, enrolled: 2, flow: Some(Flow::Up) };
+    let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, enrolled: 2, flow: Some(Flow::Up) };
     assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &noisy).state, "выключено");
     assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
-    assert!(!super::waits_for_answer(&c, None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
+    assert!(!super::waits_for_answer(None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
 
     // **Единственное, что локальная карточка у `Enroll` всё-таки слушает, — СТУК** (круг правок 2 задачи 5 работы 7.12; правка
     // задачи 3 плана локального одобрения). К ней он приходит законно: база здесь, и пускает его владелец базы. «Выключено»
@@ -1028,7 +976,7 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
             "и при поднятых слушателях тоже: ответа ждут от человека, а не от программы ({knocking:?})"
         );
         // И строка такой карточки идёт ПЕРВОЙ — тем же правилом, каким её поднимает всякая ждущая ответа заявка.
-        assert!(super::waits_for_answer(&c, None, &knocking), "стук поднимает строку списка: {knocking:?}");
+        assert!(super::waits_for_answer(None, &knocking), "стук поднимает строку списка: {knocking:?}");
     }
 }
 
@@ -1081,7 +1029,6 @@ fn a_word_and_a_colour_are_set_together() {
     use crate::gui::facts::Dot;
     let expected = |k: Contract| match k {
         Contract::No => (None, Dot::Off),
-        Contract::CodeIssued => (Some("ждёт разрешения"), Dot::Warn),
         Contract::Waiting => (Some("ждёт разрешения"), Dot::Warn),
         Contract::Allowed => (Some("подключается"), Dot::Warn),
         Contract::Up => (Some("подключено"), Dot::Up),

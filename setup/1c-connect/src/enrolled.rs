@@ -19,7 +19,7 @@ use crate::single_instance;
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Имя файла в каталоге состояния — рядом с `node.key`, `allow`, `install.state`.
 const FILE: &str = "enrolled.toml";
@@ -138,35 +138,23 @@ fn pair_a() -> crate::wire::Side {
     crate::wire::Side::WithAgents
 }
 
-/// Выданный, но ещё не погашенный тикет.
+/// Файл книги: одни зачисления.
 ///
-/// **Секрета здесь нет — есть `fingerprint`, sha256 от него (решение
-/// ведущего по замечанию проверки безопасности).** Хранящей стороне секрет
-/// самой не нужен: ей нужно уметь проверить ПРЕДЪЯВЛЕННЫЙ секрет, а не
-/// предъявить свой, — а это ровно то, что умеет отпечаток: посчитать тот же
-/// хэш от пришедшего и сравнить. Украсть файл тогда бессмысленно: из
-/// отпечатка секрет не собрать обратно никак — это сильнее, чем запечатать
-/// секрет через `secrets::Store` (как ключ узла в `node.rs`), потому что
-/// запечатанное открывается той же учётной записью, а отпечаток не
-/// открывается вообще. Это и точнее ложится на спеку: «тикет не хранится
-/// нигде после погашения» теперь верно и ДО погашения тоже.
+/// **Выданных кодов здесь больше нет** (задача 3 плана «Доступ вместо соединений»). Они лежали тут
+/// записью `IssuedTicket` — карточка, отпечаток секрета, срок, — и переехали целиком в книгу
+/// доступа недородившимся ребром (`access::Holder::Awaited`, `access::issue_code`): код по замыслу
+/// не вещь, а ребро, у которого ещё нет держателя, и двух хранилищ у него не бывает.
 ///
-/// `until` — unix-секунды, та же точность, с которой тикет и был выдан
-/// (`Ticket::issue`), так что сравнение со сроком не теряет и не находит
-/// лишней секунды.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct IssuedTicket {
-    card: CardId,
-    fingerprint: String,
-    until: u64,
-}
-
+/// **Старый блок `[[tickets]]` в лежащем на диске файле не отвергается, а молча не читается, и это
+/// решение, а не пропуск.** `deny_unknown_fields` здесь ценой имеет все зачисления разом: негодный
+/// файл откладывается в сторону (`load_raw`), то есть каждая зачисленная сторона потеряла бы доступ
+/// из-за блока, который ничего уже не значит. Выданные коды при этом правда перестают работать — так
+/// и задумано: книга доступа начинает пустой, и стороны входят заново по одному коду каждая
+/// (замысел, «Файлы у людей»). Сам блок уйдёт вместе с файлом, задачей 6.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct BookFile {
     #[serde(default)]
     enrolled: Vec<Enrolled>,
-    #[serde(default)]
-    tickets: Vec<IssuedTicket>,
 }
 
 /// Хранилище: зачисления и выданные тикеты одного рабочего места.
@@ -193,116 +181,30 @@ pub struct Book {
 impl Book {
     /// Читает файл состояния или заводит пустую книгу, если его ещё нет —
     /// нет файла значит нет истории, а не беда (первый запуск).
-    ///
-    /// Просроченные тикеты выбрасываются сразу при чтении: держать то, что
-    /// уже не сработает, незачем, а если что-то успели выбросить — тут же
-    /// перезаписываем файл, чтобы старый хвост не пережил ещё один
-    /// перезапуск без единого изменения.
     pub fn open(state_dir: &Path) -> Result<Book, String> {
         let path = state_dir.join(FILE);
         let _guard = lock(&path)?;
-        let mut data = load_raw(&path)?;
-        if prune_expired(&mut data) {
-            write_book(&path, &data)?;
-        }
+        let data = load_raw(&path)?;
         Ok(Book { path, data })
     }
 
-    /// Проверяет тикет БЕЗ записи и отвечает ВЕРДИКТОМ: к какой карточке код,
-    /// либо «не знаю такого», либо «устарел».
+    /// Каталог состояния, в котором лежит эта книга.
     ///
-    /// Нужно тому, кто обязан различать три разных случая, а не два (круг
-    /// починки 2 задачи 5, Important 6). `check` сводит «кода нет»,
-    /// «код устарел» и «книга не прочиталась» к одному `Err` со строкой, и
-    /// разобрать их обратно можно только по тексту — то есть по совпадению
-    /// слов, которое переживёт ровно до первой правки формулировки. А разница
-    /// между ними не косметическая: первые два — обычная жизнь замка на
-    /// дверном звонке, им место в спокойном отказе той стороне; третий — НАША
-    /// беда, и он обязан краснеть в нашем журнале и не выдавать той стороне
-    /// ни путей, ни подробностей.
+    /// **Нужен ровно одному, и ровно на один срок: зачислению — чтобы спросить про код доступа**
+    /// (`access::awaiting`, `access::redeem`). Код переехал в соседний файл того же каталога
+    /// (`access.toml`), а разговор зачисления знает про каталог только через эту книгу: обе лежат в
+    /// нём по устройству — каждая строит свой путь как `state_dir.join(FILE)`, — и второго довода о
+    /// месте файлов состояния в программе не заводится.
     ///
-    /// Поэтому здесь `Err` значит ровно одно: книгу не удалось прочитать.
-    /// Любой вердикт по самому коду — это `Ok`.
-    pub fn verdict(&self, secret: &[u8; 32]) -> Result<Verdict, String> {
-        let _guard = lock(&self.path)?;
-        let data = load_raw(&self.path)?;
-        Ok(match locate(&data, secret) {
-            Found::At(pos) => Verdict::Card(data.tickets[pos].card.clone()),
-            Found::Expired => Verdict::Expired,
-            Found::Unknown => Verdict::Unknown,
-        })
-    }
-
-    /// Запоминает выданный тикет: отпечаток секрета (не сам секрет — см.
-    /// докстроку `IssuedTicket`), к какой карточке он относится и когда он
-    /// умирает. Пишет на диск сразу же — без этого второй процесс (или этот
-    /// же после перезапуска) не увидел бы код, который уже отдали человеку.
-    pub fn issue(&mut self, card: &CardId, ticket: &crate::ticket::Ticket) -> Result<(), String> {
-        self.write_ticket(card, ticket, false)
-    }
-
-    /// Перевыпуск: новый код карточки ГАСИТ все прежние её коды, и гасит в
-    /// одной записи с появлением нового.
-    ///
-    /// Так читает «Выдать новый код» человек, и читает он верно — особенно
-    /// когда нажимает это именно потому, что прежняя строка куда-то утекла:
-    /// «новый» без «старый больше не работает» оставляет утёкший код живым
-    /// ещё на сутки (`ticket::LIFETIME`), и нажавший об этом не узнает.
-    ///
-    /// Одна `mutate`, а не «погасить, потом выдать»: между двумя записями
-    /// может оборваться питание, и карточка осталась бы либо без кода вовсе
-    /// (погасили, выдать не успели), либо с двумя живыми (выдали, погасить
-    /// не успели) — второе ровно то, от чего перевыпуск и заводится.
-    ///
-    /// Отличается от `issue` только этим. `issue` оставлена как есть: одна
-    /// карточка С ДВУМЯ живыми кодами — законное состояние хранилища (так
-    /// проверяется, что `spend` гасит ровно один), и запрещать его в самом
-    /// нижнем слое незачем. Выдаёт код человеку только окно, и оно зовёт
-    /// `reissue` всегда (`codes::issue`).
-    pub fn reissue(&mut self, card: &CardId, ticket: &crate::ticket::Ticket) -> Result<(), String> {
-        self.write_ticket(card, ticket, true)
-    }
-
-    fn write_ticket(&mut self, card: &CardId, ticket: &crate::ticket::Ticket, douse_old: bool) -> Result<(), String> {
-        let now = now_secs();
-        let until = ticket.until.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
-        if until < now {
-            // Круг починки 1, Минор 6: раньше выдача уже просроченного
-            // тикета тихо возвращала успех, а первая же запись (чистка
-            // просрочки внутри `persist`) выбрасывала его обратно — человек
-            // получал на руки код, которого в хранилище уже не было. Лучше
-            // отказать здесь словами, чем соврать об успехе. Гашение прежних
-            // при таком отказе тоже не идёт: карточка не должна остаться без
-            // кода из-за попытки выдать негодный.
-            return Err("Этот тикет уже просрочен — выдавать его некому.".to_string());
-        }
-        let card = card.clone();
-        let fingerprint = fingerprint(&ticket.secret[..]);
-        self.mutate(move |data| {
-            if douse_old {
-                data.tickets.retain(|t| t.card != card);
-            }
-            data.tickets.push(IssuedTicket { card, fingerprint, until })
-        })
-    }
-
-    /// Гасит тикет по секрету и отдаёт имя карточки, к которой он выдан.
-    ///
-    /// Зовётся ровно тогда, когда человек на стороне базы РАЗРЕШИЛ заявку —
-    /// не раньше (шаг пятый спеки; шаг третий — непортящая проверка,
-    /// `check`, выше). Тикет после погашения не хранится нигде (спека, «Что
-    /// хранится после») — запись УДАЛЯЕТСЯ, а не помечается «потрачен»: как
-    /// следствие, повторная попытка по тому же секрету получает тот же
-    /// отказ, что и секрет, которого никогда не было. Это сознательно: раз
-    /// хранить «потрачен» запрещено, различить два случая снаружи нечем, и
-    /// спека это допускает.
-    pub fn spend(&mut self, secret: &[u8; 32]) -> Result<CardId, String> {
-        let secret = *secret;
-        self.mutate(move |data| match locate(data, &secret) {
-            Found::At(pos) => Ok(data.tickets.remove(pos).card),
-            Found::Expired => Err(EXPIRED_TICKET.to_string()),
-            Found::Unknown => Err(UNKNOWN_TICKET.to_string()),
-        })?
+    /// Доводом разговору его не передают нарочно: тогда у «где лежит состояние» стало бы два
+    /// источника — книга и отдельный путь рядом, — и разойтись им довольно одной пробы, собравшей
+    /// книгу в одном каталоге, а путь назвавшей другим. Уйдёт этот ход вместе с самой книгой,
+    /// задачей 6.
+    pub fn state(&self) -> &Path {
+        // У пути вида `<каталог>/enrolled.toml` родитель есть всегда; пустой путь недостижим и
+        // означал бы каталог запуска — тот же откат, что у соседей, лишь бы не паниковать на своём
+        // же значении.
+        self.path.parent().unwrap_or_else(|| Path::new(""))
     }
 
     /// Зачисляет ключ к карточке. Повторная заявка того же ключа заменяет
@@ -373,23 +275,19 @@ impl Book {
         self.mutate(move |data| data.enrolled.retain(|p| !(p.card == card && p.key == key)))
     }
 
-    /// Карточку удалили — её зачисления и её непогашенные коды уходят вместе с
-    /// ней, одной записью.
+    /// Карточку удалили — её зачисления уходят вместе с ней.
     ///
-    /// Остаться они не могут: спросить о них больше нечем (ключа карточки в
-    /// настройках нет), а код, выданный удалённой карточке, по книге живёт ещё
-    /// сутки — то есть `verdict` признал бы его годным и назвал карточку,
-    /// которой в настройках уже нет. Пусть и не допуск (дальше заявку некуда
-    /// приложить), но ровно тот разряд, от которого лечится весь проект:
-    /// хранилище утверждает то, чего нет.
+    /// Остаться они не могут: спросить о них больше нечем — ключа карточки в настройках нет.
+    ///
+    /// **Непогашенный код удалённой карточки снимается ОТДЕЛЬНО и не здесь** (задача 3): он лежит
+    /// недородившимся ребром в книге доступа, и гасит его `access::forget_codes` — там же, где
+    /// удаление чистит и партнёра, и ключ для агента (`gui::save::access_follows_delete`). Четыре
+    /// памяти, ключёванные карточкой, и одно место, которое их чистит: пятого для этого не заводим.
     ///
     /// Нет записей — не беда, забывать нечего (как у `Partners::forget`).
     pub fn forget(&mut self, card: &CardId) -> Result<(), String> {
         let card = card.clone();
-        self.mutate(move |data| {
-            data.enrolled.retain(|p| p.card != card);
-            data.tickets.retain(|t| t.card != card);
-        })
+        self.mutate(move |data| data.enrolled.retain(|p| p.card != card))
     }
 
     /// Зачислен ли ЭТОТ ключ к ЭТОЙ карточке — вопрос допуска, и ответ на
@@ -470,7 +368,6 @@ impl Book {
         let _guard = lock(&self.path)?;
         let mut fresh = load_raw(&self.path)?;
         let result = f(&mut fresh);
-        prune_expired(&mut fresh);
         write_book(&self.path, &fresh)?;
         self.data = fresh;
         Ok(result)
@@ -565,7 +462,7 @@ struct PartnersFile {
 /// фонового потока значило бы переписывать настройки у него под руками.
 ///
 /// **Почему без этого места зовущая не вернётся никогда.** Код подключения
-/// одноразовый (`Book::spend`) и живёт сутки: второй раз он не сработает.
+/// одноразовый (`access::redeem`) и живёт сутки: второй раз он не сработает.
 /// После зачисления единственное, что связывает карточку с той машиной, —
 /// ключ её узла, и если его не записать, перезапуск программы стирает
 /// подключение насовсем, хотя человек ничего не отзывал (спека контракта,
@@ -744,7 +641,7 @@ pub struct Route {
 
 /// Слова, когда вести вызов некуда. Константами, а не строками по месту: это
 /// предмет, который правят, и два писателя одного текста разошлись бы на
-/// первой же правке (тот же довод, что у слов `Book::spend`).
+/// первой же правке (тот же довод, что у слов отказа по коду доступа).
 ///
 /// `NO_ROUTE` — одна строка без совета нарочно: это СОБЫТИЕ, а не отказ,
 /// который разрешает человек (спека протокола, «Ошибки»), и слова у него
@@ -809,69 +706,8 @@ pub fn route(called: Option<Route>, accepted: &[Party]) -> Result<Route, &'stati
     }
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs()
-}
-
-/// Общий поиск для `verdict` и `spend`: по секрету — за постоянное
-/// время (`constant_time_eq`) — и по сроку. `spend` после успеха
-/// дополнительно удаляет найденную запись сам; здесь только позиция и
-/// решение, жива ли она.
-///
-/// Отдаёт ВЕРДИКТ, а не `Result<usize, String>`: слова отказа — дело
-/// вызывающего (`spend` их и пишет), а здесь они только мешали бы — тому,
-/// кому нужен не текст, а различие (`verdict`), пришлось бы разбирать текст
-/// обратно.
-fn locate(data: &BookFile, secret: &[u8; 32]) -> Found {
-    let want = fingerprint(&secret[..]);
-    let now = now_secs();
-    match data.tickets.iter().position(|t| constant_time_eq(&t.fingerprint, &want)) {
-        None => Found::Unknown,
-        Some(pos) if data.tickets[pos].until < now => Found::Expired,
-        Some(pos) => Found::At(pos),
-    }
-}
-
-/// Что нашлось по секрету — внутренний вид `Verdict`, с позицией записи для
-/// `spend`. Наружу позиция не ездит: она верна только под тем же замком, под
-/// которым читалась.
-enum Found {
-    At(usize),
-    Expired,
-    Unknown,
-}
-
-/// Вердикт по предъявленному коду. Три случая, а не два, — см. `verdict`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Verdict {
-    /// Код настоящий и жив; вот карточка, к которой он выдан.
-    Card(CardId),
-    /// Срок кода вышел.
-    Expired,
-    /// Такого кода в книге нет: его либо не выдавали, либо уже погасили.
-    /// Различить эти два снаружи нечем нарочно — хранить «потрачен» спека
-    /// запрещает («тикет не хранится нигде после погашения»).
-    Unknown,
-}
-
-/// Слова `spend` на два вердикта из трёх. Константами, а не строками по месту:
-/// текст отказа — предмет, который правят, и два писателя одного текста
-/// разошлись бы на первой же правке.
-const UNKNOWN_TICKET: &str = "Код не найден или уже погашен.\nПопросите новый на той машине, которая его выдала.";
-const EXPIRED_TICKET: &str = "Код устарел.\nПопросите новый на той машине, которая его выдала.";
-
-/// Выбрасывает тикеты, срок которых уже прошёл. Возвращает `true`, если
-/// что-то выбросили, — `open` отличает этим «надо дописать файл» от «файл и
-/// так в порядке».
-fn prune_expired(data: &mut BookFile) -> bool {
-    let now = now_secs();
-    let before = data.tickets.len();
-    data.tickets.retain(|t| t.until >= now);
-    before != data.tickets.len()
-}
-
 /// sha256 от секрета — то, что лежит в файле вместо самого секрета (см.
-/// докстроку `IssuedTicket`). Hex, а не сырые байты: тот же вид, что у
+/// докстроку `access::Holder::Awaited::code_hash`). Hex, а не сырые байты: тот же вид, что у
 /// остального в этом toml, читается в журнале разбора беды без расшифровщика.
 ///
 /// **Один алгоритм на оба хранилища секретов** (`pub(crate)`, находка 1
@@ -1124,7 +960,6 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ticket::Ticket;
 
     /// Чистый каталог состояния — такой же, каким его видит книга в работе:
     /// заводят его оба входа (`main.rs`, `gui::launched`) через
@@ -1149,26 +984,6 @@ mod tests {
 
     fn node_id() -> EndpointId {
         iroh::SecretKey::generate().public()
-    }
-
-    fn a_ticket() -> Ticket {
-        Ticket::issue(node_id(), None, vec![]).unwrap()
-    }
-
-    /// Вердикт по коду — то, что спрашивает продукт (`enroll::accept_side`).
-    /// Тесты ниже спрашивают его же, а не прежнюю `check`: она сводила «кода
-    /// нет», «код устарел» и «книга не прочиталась» к одному `Err` со
-    /// строкой — то есть тест, написанный через неё, не различал два разных
-    /// отказа и один наш сбой (задача 2 плана починки по двум ревью).
-    fn verdict(book: &Book, secret: &[u8; 32]) -> Verdict {
-        book.verdict(secret).expect("книга обязана прочитаться")
-    }
-
-    /// Вердикт «код жив, вот карточка» — им кончается почти каждая проверка
-    /// ниже, и писать `Verdict::Card("buh".to_string())` в каждой значило бы
-    /// читать глазами кавычки вместо смысла.
-    fn card(name: &str) -> Verdict {
-        Verdict::Card(name.into())
     }
 
     /// Без места для партнёра зовущая сторона после перезапуска не вернётся
@@ -1341,98 +1156,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// MEDIUM 2 проверки безопасности: «Выдать новый код» не гасил прежний.
-    /// Человек, нажимая это, думает ровно одно — старый больше не работает,
-    /// — и нажимает он это чаще всего потому, что старый куда-то утёк. Код,
-    /// оставшийся живым, живёт ещё сутки (`ticket::LIFETIME`), и нажавший об
-    /// этом не узнает.
-    ///
-    /// Падал так: `reissue` не существовало, окно звало `issue`, та только
-    /// дописывала запись — после выдачи нового ПРЕЖНИЙ код по-прежнему
-    /// опознавался `check` и гасился `spend`, то есть впускал.
-    #[test]
-    fn a_reissued_code_douses_the_previous_one_for_that_card() {
-        let d = dir("reissue");
-        let old = a_ticket();
-        let new = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.reissue(&"buh".into(), &old).unwrap();
-        assert_eq!(verdict(&book, &old.secret), card("buh"), "иначе тест проверяет не то");
-
-        book.reissue(&"buh".into(), &new).unwrap();
-        assert_eq!(
-            verdict(&book, &old.secret),
-            Verdict::Unknown,
-            "прежний код обязан быть отвергнут — именно за этим и нажимают «Выдать новый»"
-        );
-        assert_eq!(verdict(&book, &new.secret), card("buh"), "а новый — работать");
-
-        // Гашение дошло до файла, а не только до снимка в памяти: иначе
-        // перезапуск вернул бы утёкший код к жизни.
-        drop(book);
-        let mut again = Book::open(&d).unwrap();
-        assert!(again.spend(&old.secret).is_err(), "прежний код вернулся после перезапуска");
-        assert_eq!(again.spend(&new.secret).unwrap(), "buh".into());
-    }
-
-    /// Чужая карточка перевыпуском не задевается: гасятся коды ТОЙ карточки,
-    /// которой выдают новый, — у соседки свой код и своя сторона.
-    #[test]
-    fn a_reissue_does_not_touch_another_cards_code() {
-        let d = dir("reissue-neighbour");
-        let neighbour = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.reissue(&"mcp".into(), &neighbour).unwrap();
-        book.reissue(&"buh".into(), &a_ticket()).unwrap();
-        assert_eq!(verdict(&book, &neighbour.secret), card("mcp"), "перевыпуск одной карточки погасил код другой");
-    }
-
-    /// Негодный новый код прежние не гасит: карточка не должна остаться без
-    /// кода вовсе из-за попытки выдать просроченный.
-    #[test]
-    fn a_refused_reissue_leaves_the_working_code_alone() {
-        let d = dir("reissue-refused");
-        let good = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.reissue(&"buh".into(), &good).unwrap();
-        let mut stale = a_ticket();
-        stale.until = UNIX_EPOCH;
-        assert!(book.reissue(&"buh".into(), &stale).is_err(), "просроченный код выдавать некому");
-        assert_eq!(verdict(&book, &good.secret), card("buh"), "отказ выдачи погасил годный код");
-    }
-
-    #[test]
-    fn a_secret_spends_once_and_the_second_try_is_refused() {
-        let d = dir("spend-once");
-        let ticket = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &ticket).unwrap();
-
-        let name = book.spend(&ticket.secret).unwrap();
-        assert_eq!(name, "buh".into());
-
-        let no = book.spend(&ticket.secret).unwrap_err();
-        assert!(!no.is_empty(), "второй раз по тому же секрету — отказ, а не паника");
-    }
-
-    #[test]
-    fn an_unspent_secret_survives_a_restart_and_a_spent_one_does_not_come_back() {
-        let d = dir("restart");
-        let unspent = a_ticket();
-        let spent = a_ticket();
-
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &unspent).unwrap();
-        book.issue(&"buh".into(), &spent).unwrap();
-        book.spend(&spent.secret).unwrap();
-        drop(book);
-
-        // Второй процесс или этот же после перезапуска — файл читается заново.
-        let mut again = Book::open(&d).unwrap();
-        assert_eq!(again.spend(&unspent.secret).unwrap(), "buh".into(), "непотраченный тикет обязан пережить перезапуск");
-        assert!(again.spend(&spent.secret).is_err(), "потраченный тикет не возвращается после перезапуска");
-    }
-
     #[test]
     fn revoking_one_party_leaves_the_others_alone() {
         let d = dir("revoke-one");
@@ -1476,132 +1199,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_ticket_is_not_spent_until_the_person_has_allowed() {
-        let d = dir("not-spent-early");
-        let ticket = a_ticket();
-
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &ticket).unwrap();
-
-        // Заявка пришла, человек ещё думает — и тут сеть рвётся. Погашение
-        // не случилось: оно происходит ПОСЛЕ разрешения, а не в момент
-        // прихода заявки, так что оборванная попытка не стоит человеку
-        // нового тикета.
-        drop(book);
-        let mut book = Book::open(&d).unwrap();
-
-        // Человек наконец разрешает — только теперь тикет гасится, и ровно
-        // один раз.
-        assert_eq!(book.spend(&ticket.secret).unwrap(), "buh".into());
-        assert!(book.spend(&ticket.secret).is_err(), "второй раз тот же код уже не работает");
-    }
-
-    /// Критично 1 круга починки 1: `verdict` — непортящая проверка (шаг
-    /// третий спеки), `spend` — погашение (шаг пятый, после разрешения
-    /// человека). Без разделения пришлось бы выбирать между сожжённым
-    /// обрывом сети кодом и диалогом на любой мусор — ровно то, от чего
-    /// секрет тикета и был заведён.
-    #[test]
-    fn asking_about_a_ticket_does_not_spend_it_but_spend_does() {
-        let d = dir("check-vs-spend");
-        let ticket = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &ticket).unwrap();
-
-        assert_eq!(verdict(&book, &ticket.secret), card("buh"), "проверка обязана узнать карточку");
-        assert_eq!(verdict(&book, &ticket.secret), card("buh"), "повторная проверка — тот же результат: verdict не гасит");
-        assert_eq!(book.spend(&ticket.secret).unwrap(), "buh".into(), "а spend гасит");
-        assert_eq!(verdict(&book, &ticket.secret), Verdict::Unknown, "после spend проверка уже не находит тикет");
-        assert!(book.spend(&ticket.secret).is_err(), "и spend повторно тоже не находит");
-    }
-
-    #[test]
-    fn an_unknown_secret_gets_no_card_from_the_book() {
-        let d = dir("check-unknown");
-        let book = Book::open(&d).unwrap();
-        assert_eq!(verdict(&book, &[0x22u8; 32]), Verdict::Unknown, "неизвестный секрет не подтверждается проверкой");
-    }
-
-    #[test]
-    fn an_expired_ticket_is_refused_and_removed_not_returned_as_valid() {
-        let d = dir("expired");
-        let mut ticket = a_ticket();
-        ticket.until = SystemTime::now() - Duration::from_secs(1);
-        let mut book = Book::open(&d).unwrap();
-
-        // Круг починки 1, Минор 6: явно просроченный тикет отказывает уже
-        // при выдаче — не тихий успех с подвохом при первой же попытке
-        // погасить.
-        assert!(book.issue(&"buh".into(), &ticket).is_err(), "просроченный тикет выдавать нечем — отказ сразу");
-        assert!(book.spend(&ticket.secret).is_err(), "и погасить его тоже нечем — он не попал в хранилище");
-    }
-
-    /// Замечание безопасности, требование «неверный секрет отвергается»: и
-    /// попытка с чужим секретом должна провалиться, и настоящий тикет
-    /// обязан пережить такую попытку — неверная заявка не имеет права
-    /// погасить чужой код.
-    #[test]
-    fn a_wrong_secret_is_refused_and_does_not_burn_the_real_ticket() {
-        let d = dir("wrong-secret");
-        let ticket = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &ticket).unwrap();
-
-        let wrong = [0xA5u8; 32];
-        assert!(book.spend(&wrong).is_err(), "чужой секрет не должен гаситься как настоящий");
-        assert_eq!(book.spend(&ticket.secret).unwrap(), "buh".into(), "настоящий тикет обязан быть жив после неверной попытки");
-    }
-
-    /// Замечание безопасности, требование «в файле секрета нет ни в каком
-    /// виде»: ищем и сырой hex секрета, и сами байты секрета на любой
-    /// границе — файл держит только отпечаток, из которого секрет не
-    /// собрать обратно (Important 3 круга починки 1: раньше здесь искался
-    /// только hex, байты — нет).
-    #[test]
-    fn the_file_never_holds_the_raw_secret_in_any_form() {
-        let d = dir("no-secret-on-disk");
-        let ticket = a_ticket();
-        let mut book = Book::open(&d).unwrap();
-        book.issue(&"buh".into(), &ticket).unwrap();
-
-        let bytes = std::fs::read(d.join(FILE)).unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        let secret_hex = hex::encode(&*ticket.secret);
-        assert!(!text.contains(&secret_hex), "секрет в hex-виде не должен попадать в файл: {text}");
-        assert!(
-            !bytes.windows(32).any(|w| w == &ticket.secret[..]),
-            "сырые байты секрета не должны обнаружиться в файле ни на одной границе"
-        );
-        assert!(text.contains(&fingerprint(&ticket.secret[..])), "а отпечаток там быть обязан — иначе check/spend нечем сверять: {text}");
-    }
-
-    /// Замечание безопасности, требование «просроченный тикет исчезает из
-    /// файла сам»: пруним и при чтении (имитация файла, оставшегося от
-    /// прошлой версии программы — дописываем запись руками, минуя `issue`,
-    /// который теперь сам отказывает заводить просроченный тикет), и при
-    /// записи (следующая же запись, не обязательно про тикеты, подчищает
-    /// заодно).
-    #[test]
-    fn an_expired_ticket_is_pruned_on_read_and_on_write() {
-        let d = dir("prune");
-        std::fs::create_dir_all(&d).unwrap();
-        let stale_fp = fingerprint(&[0x11u8; 32][..]);
-        let hand_written = format!("[[tickets]]\ncard = \"buh\"\nfingerprint = \"{stale_fp}\"\nuntil = 1\n");
-        std::fs::write(d.join(FILE), &hand_written).unwrap();
-
-        let mut book = Book::open(&d).unwrap();
-        let after_open = std::fs::read_to_string(d.join(FILE)).unwrap();
-        assert!(!after_open.contains(&stale_fp), "чтение обязано переписать файл без просроченной записи: {after_open}");
-
-        // А если бы что-то и просочилось мимо чтения — любая следующая
-        // запись (не обязательно про тикеты) подчищает её тоже.
-        std::fs::write(d.join(FILE), &hand_written).unwrap();
-        book.enroll(&"buh".into(), node_id(), "Кто-то", false, crate::wire::Side::WithAgents, None).unwrap();
-        let after_write = std::fs::read_to_string(d.join(FILE)).unwrap();
-        assert!(!after_write.contains(&stale_fp), "запись обязана переписать файл без просроченной записи: {after_write}");
-    }
-
     /// Важно 4 круга починки 1: окно и подкоманда `mcp` держат РАЗНЫЕ
     /// объекты `Book` на один файл (замок рабочего места — на учётную запись,
     /// не на файл). Прежняя версия перезаписывала файл целиком своим
@@ -1612,13 +1209,15 @@ mod tests {
         let mut window = Book::open(&d).unwrap();
         let mut mcp = Book::open(&d).unwrap();
 
-        let a = a_ticket();
-        let b = a_ticket();
-        window.issue(&"buh".into(), &a).unwrap();
-        mcp.issue(&"buh".into(), &b).unwrap();
+        // Предмет тот же, а зачисления вместо тикетов: тикеты уехали в книгу доступа (задача 3), а
+        // спор двух писателей за один файл никуда не делся — он про замок, а не про то, что пишут.
+        let (one, two) = (node_id(), node_id());
+        window.enroll(&"buh".into(), one, "окно", true, crate::wire::Side::WithAgents, None).unwrap();
+        mcp.enroll(&"buh".into(), two, "подкоманда", true, crate::wire::Side::WithAgents, None).unwrap();
 
-        assert_eq!(window.spend(&a.secret).unwrap(), "buh".into(), "выдача первого писателя не должна стереть выдачу второго");
-        assert_eq!(mcp.spend(&b.secret).unwrap(), "buh".into(), "и наоборот");
+        let written = Book::open(&d).unwrap().of(&"buh".into());
+        assert_eq!(written.len(), 2, "запись первого писателя не должна стереть запись второго: {written:?}");
+        assert!(written.iter().any(|p| p.key == one) && written.iter().any(|p| p.key == two));
     }
 
     /// Важно 5 круга починки 1: битый файл не должен утягивать с собой ВСЕ
@@ -1637,29 +1236,6 @@ mod tests {
         let key = node_id();
         book.enroll(&"buh".into(), key, "Кто-то", false, crate::wire::Side::WithAgents, None).unwrap();
         assert_eq!(book.of(&"buh".into()).len(), 1, "после карантина зачисление снова работает");
-    }
-
-    /// Файл до перехода на отпечаток (поле `secret` вместо `fingerprint`)
-    /// новой схемой тоже не разбирается — и уходит тем же путём в карантин,
-    /// а не остаётся лежать с голым секретом открытым текстом под прежним
-    /// именем.
-    #[test]
-    fn a_file_from_before_the_fingerprint_fix_is_quarantined_and_its_secret_is_redacted() {
-        let d = dir("legacy-secret");
-        std::fs::create_dir_all(&d).unwrap();
-        let legacy =
-            "[[tickets]]\nconnection = \"buh\"\nsecret = \"deadbeef000000000000000000000000000000000000000000000000000000\"\nuntil = \
-                      99999999999\n";
-        std::fs::write(d.join(FILE), legacy).unwrap();
-
-        let book = Book::open(&d).expect("старый формат не должен отказывать в открытии книги");
-        assert!(book.of(&"buh".into()).is_empty());
-
-        let broken_text = std::fs::read_to_string(d.join("enrolled.toml.broken")).unwrap();
-        assert!(
-            !broken_text.contains("deadbeef"),
-            "секрет из старого файла не должен лежать в карантинной копии открытым текстом: {broken_text}"
-        );
     }
 
     /// Зачисленная сторона с базой — та самая запись, которую читает `route` у

@@ -2458,7 +2458,17 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
     let ticket = crate::ticket::Ticket::issue(key, None, vec![]).unwrap();
     let mut book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
     book.enroll(&id, key, "Бухгалтер", true, crate::wire::Side::WithAgents, None).unwrap();
-    book.reissue(&id, &ticket).unwrap();
+    // Код выдаётся той же дорогой, какой его пишет продукт (`access::issue_code`): с задачи 3 он лежит недородившимся ребром книги
+    // доступа, а не записью книги зачислений.
+    let c = ui.cfg.by_name(card).expect("карточка фикстуры");
+    crate::access::issue_code(
+        ui.kit.state(),
+        crate::access::base_of_card(&id),
+        crate::access::allowed_by(ui.cfg.may_write(c), &c.project),
+        &ticket.secret,
+        ticket.until,
+    )
+    .unwrap();
     crate::enrolled::Partners::open(ui.kit.state())
         .unwrap()
         .remember(&id, &crate::enrolled::Partner { key, relay: None, direct: vec![] })
@@ -2489,9 +2499,9 @@ fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
         let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
         assert_eq!(book.of(&id).len(), 1, "зачисление осталось на своём ключе: везти его за именем больше не надо");
         assert_eq!(
-            book.verdict(&ticket.secret).unwrap(),
-            crate::enrolled::Verdict::Card(id.clone()),
-            "и выданный код называет ту же карточку, что до переименования"
+            crate::access::awaiting(ui_of(cx).kit.state(), &ticket.secret, std::time::SystemTime::now()).unwrap(),
+            crate::access::Awaiting::Base(crate::access::base_of_card(&id)),
+            "и выданный код называет ту же информационную базу, что до переименования"
         );
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
         assert_eq!(partners.of(&id).unwrap().key, key, "возвращаться карточке есть куда, и это не зависело от её имени");
@@ -2675,9 +2685,9 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
         let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
         assert!(book.of(&id).is_empty(), "зачисления удалённой карточки спрашивать больше нечем — они ушли с ней");
         assert_eq!(
-            book.verdict(&ticket.secret).unwrap(),
-            crate::enrolled::Verdict::Unknown,
-            "и код её не называет карточку, которой в настройках уже нет"
+            crate::access::awaiting(ui_of(cx).kit.state(), &ticket.secret, std::time::SystemTime::now()).unwrap(),
+            crate::access::Awaiting::Unknown,
+            "и код её не называет базу, которой в настройках уже нет"
         );
         assert!(
             crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap().of(&id).is_none(),

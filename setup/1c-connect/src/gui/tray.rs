@@ -499,7 +499,7 @@ pub(crate) fn anything_knocking(ui: &Ui, d: &LinkData, en: &EnrollmentData) -> b
     ui.cfg.connections.iter().any(|c| {
         let transport = link::transport_of(&current, &d.link, &c.name);
         let e = super::panel::enroll_facts(ui, d, en, &c.name);
-        link::waits_for_answer(c, transport.as_ref(), &e)
+        link::waits_for_answer(transport.as_ref(), &e)
     })
 }
 

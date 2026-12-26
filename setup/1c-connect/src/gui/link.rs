@@ -60,7 +60,7 @@ fn dot_of(k: Option<Contract>) -> crate::gui::facts::Dot {
         None | Some(Contract::No) => Dot::Off,
         Some(Contract::Up) => Dot::Up,
         Some(Contract::Broken) => Dot::Down,
-        Some(Contract::CodeIssued | Contract::Waiting | Contract::Allowed | Contract::Retrying | Contract::Declined) => Dot::Warn,
+        Some(Contract::Waiting | Contract::Allowed | Contract::Retrying | Contract::Declined) => Dot::Warn,
     }
 }
 
@@ -299,7 +299,7 @@ pub fn list(cfg: &Cfg, link: &dyn Fn(&str) -> Option<State>, enroll: &dyn Fn(&st
         let l = link(&c.name);
         let e = enroll(&c.name);
         let r = row(cfg, c, std::ptr::eq(c, current), l.as_ref(), &e);
-        if waits_for_answer(c, l.as_ref(), &e) {
+        if waits_for_answer(l.as_ref(), &e) {
             waiting.push(r);
         } else {
             groups[cat].push(r);

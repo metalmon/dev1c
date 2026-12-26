@@ -563,23 +563,18 @@ pub enum Dirty {
 /// щелчок. Протокол пришёл, код настоящий (`issue_code`), объяснять больше
 /// нечего — константа снята вместе с `act_not_yet`, которая её произносила.
 ///
-/// `code_issued` читается из `EnrollmentData::codes`, а не из книги зачислений, и это не
-/// срез угла: книга ходит на диск под межпроцессным замком, а решение нужно
-/// на КАЖДУЮ отрисовку списка. Расхождение у них одно — код, выданный
-/// в прошлом запуске: книга его ещё помнит живым, а строки его нет нигде
-/// (см. `EnrollmentData::codes`), и показывать «ждёт разрешения» за код, которого
-/// человек уже не может никому передать, было бы тем же обманом, что
-/// снятая выше константа.
-///
 /// **Оба ожидания спрашиваются с оглядкой на срок и на адресата** (Important
-/// 1 и 2 ревью задач 6 и 7): код считается выданным, пока он ЖИВ
-/// (`Ticket::alive`), а заявка — ждущей, пока есть кому отвечать
-/// (`Pending::reachable`). Со списков роняет и то и другое тик
+/// 1 и 2 ревью задач 6 и 7): заявка считается ждущей, пока есть кому
+/// отвечать (`Pending::reachable`). Со списка роняет её тик
 /// (`prune_enrollment`), но решение здесь от тика не зависит: между двумя
-/// тиками карточка не вправе обещать «ждёт разрешения» за код, который уже
-/// кончился.
+/// тиками карточка не вправе обещать «ждёт разрешения» за заявку, которой уже
+/// некуда ответить.
+///
+/// **Выданного кода среди фактов больше нет** (задача 3): признак считался по
+/// буферу показа строк, то есть по второму носителю факта, а носитель у
+/// выданного кода один — недородившееся ребро книги доступа, и спрашивать его
+/// на каждый кадр нечем (`contract::Contract`, там разбор целиком).
 pub fn enroll_facts(ui: &Ui, d: &LinkData, e: &EnrollmentData, name: &str) -> link::Enroll {
-    let now = SystemTime::now();
     let Some(key) = key_of(ui, name) else {
         return link::Enroll::default();
     };
@@ -596,7 +591,6 @@ pub fn enroll_facts(ui: &Ui, d: &LinkData, e: &EnrollmentData, name: &str) -> li
         waiting,
         agent_waiting,
         declined: e.declined.iter().any(|d| d == &key),
-        code_issued: e.codes.issued(&key, now),
         enrolled: e.book.as_ref().map_or(0, |b| b.of(&key).len()),
         flow: d.flows.iter().find(|(card, _)| card == &key).map(|(_, f)| *f),
     }
@@ -1698,7 +1692,7 @@ pub struct Accepting {
     ///
     /// **Почему именно «в этом запуске».** Секрет кода не хранится нигде
     /// (спека, «Тикет не хранится нигде после погашения»; книга держит лишь
-    /// sha256 от него — `enrolled::IssuedTicket`), и восстановить строку
+    /// sha256 от него — `access::Holder::Awaited::code_hash`), и восстановить строку
     /// после перезапуска нечем. Это не недоделка: строку, которую нельзя
     /// восстановить, нельзя и украсть из файла. Человеку это ничего не
     /// стоит — «Выдать новый код» даёт новую.
@@ -10868,7 +10862,7 @@ mod tests {",
         assert!(!e.waiting, "и это ДРУГОЙ признак: карточки у заявки агента нет вовсе");
         // Строка списка: слово и место.
         assert_eq!(link::row(&ui.cfg, ui.cfg.current(), true, None, &e).state, "ждёт разрешения");
-        assert!(link::waits_for_answer(ui.cfg.current(), None, &e), "и строка идёт первой");
+        assert!(link::waits_for_answer(None, &e), "и строка идёт первой");
         // Экран вопроса: он и есть ответ, и он один (`asking_now`).
         let (r, others, _) = asking_now(&ui, &en).expect("вопрос обязан встать на экран");
         assert!(r.card().is_none(), "это заявка агента");
@@ -10893,7 +10887,7 @@ mod tests {",
         ));
         let e = enroll_facts(&there, &there_d, &there_en, &name);
         assert!(!e.agent_waiting, "база на том компьютере — стук не её дело");
-        assert!(!link::waits_for_answer(there.cfg.current(), None, &e), "и строку её это не поднимает");
+        assert!(!link::waits_for_answer(None, &e), "и строку её это не поднимает");
         assert!(asking_now(&there, &there_en).is_none(), "и вопроса на экране не будет: к чужой базе агента не пускают");
         assert!(
             agents_now(&there, &there_d, &there_en, there.cfg.current(), SystemTime::now()).waiting.is_none(),
@@ -11309,16 +11303,19 @@ mod tests {",
     ///
     /// Падал так: `ui.codes` держал готовую СТРОКУ, которая о себе ничего
     /// сказать не умеет, и `enroll_facts` считал код выданным навсегда.
+    ///
+    /// **Половины про «ждёт разрешения» здесь больше нет** (задача 3): на этот вопрос буфер показа не отвечает вовсе — признака
+    /// `Enroll::code_issued` и состояния `Contract::CodeIssued` не стало вместе с ним. Осталась половина про строку, и она же была
+    /// главной: мёртвую строку ни показать, ни скопировать.
     #[test]
     fn a_code_that_died_stops_being_shown_and_stops_meaning_waiting() {
-        let (ui, d, en) = ui_for("accept", "tunnel", false);
+        let (ui, _d, en) = ui_for("accept", "tunnel", false);
         let card = ui.cfg.current().name.clone();
         let ticket = crate::ticket::Ticket::issue(a_key(5), None, Vec::new()).unwrap();
         let until = ticket.until;
         en.codes.lock().push((ui.cfg.current().id(), ticket));
         let fresh = until - std::time::Duration::from_secs(60);
-        assert!(enroll_facts(&ui, &d, &en, &card).code_issued, "живой код — ожидание настоящее");
-        assert!(live_code(&ui, &en, &card, fresh).is_some());
+        assert!(live_code(&ui, &en, &card, fresh).is_some(), "живая строка показывается");
 
         // Сутки прошли.
         let late = until + std::time::Duration::from_secs(1);
@@ -11328,12 +11325,7 @@ mod tests {",
             |cx| {
                 crate::gui::enroll_of(cx, |e| *e = en);
                 crate::gui::prune_enrollment(cx, late);
-                let ui = cx.global::<Ui>();
                 assert!(crate::gui::enrollment(cx).codes.lock().is_empty());
-                assert!(
-                    !enroll_facts(ui, &d, crate::gui::enrollment(cx), &card).code_issued,
-                    "«ждёт разрешения» за истёкший код — та же беда прошлой ветки"
-                );
                 let lines = crate::gui::journal_lines(cx);
                 assert!(lines.last().unwrap().line.text.contains("истёк"), "{:?}", lines.last());
 

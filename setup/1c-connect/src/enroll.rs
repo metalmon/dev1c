@@ -10,7 +10,7 @@
 //! любой, кому код переслали дальше, чем предполагалось, может стучаться и
 //! дёргать человека диалогом разрешения — а человека, которого дёргают
 //! достаточно часто, рано или поздно нажимает «да». Поэтому секрет
-//! проверяется МОЛЧА (`Book::check`) и до всякого диалога: не сошлось —
+//! проверяется МОЛЧА (`access::awaiting`) и до всякого диалога: не сошлось —
 //! отказ словами и закрытие, человека не беспокоят вовсе. Это не вторая
 //! аутентификация (сам по себе секрет ничего не открывает), а замок на
 //! дверном звонке.
@@ -59,15 +59,16 @@
 //! Спека: `docs/superpowers/specs/2026-11-01-protocol-design.md`, раздел
 //! «Зачисление», случай первый.
 
+use crate::access::Awaiting;
 use crate::cfg::CardId;
-use crate::enrolled::{Book, Verdict};
+use crate::enrolled::Book;
 use crate::secrets::hex;
 use crate::ticket::Ticket;
 use crate::wire::{code, BaseBrief, BaseFields, Ceiling, Frame, Msg, Refuse, SaysName, Side, Why};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 /// Версия протокола, на которой эта сборка говорит. Диапазон пока из одного
@@ -218,6 +219,20 @@ impl Cards {
     /// тот же, что на выдуманный признак базы: «такой базы здесь нет».
     pub fn serving_named(&self, r: &crate::wire::CardRef) -> Option<&Card> {
         self.mine_named(r).filter(|c| c.base_here)
+    }
+
+    /// НАША карточка, которую назвал номером своей базы предъявленный код доступа.
+    ///
+    /// **Единственная дорога от номера базы к карточке, и это ПОИСК среди своих** тем же одним сказателем (`access::base_of_card`),
+    /// а не обратное соответствие: заведи перевод «номер → ключ» своим выражением — и в программе оказались бы две нумерации одних
+    /// и тех же баз, расходящиеся молча. Уйдёт эта дорога вместе с ключами карточек, когда номер станет полем файла (задача 5).
+    ///
+    /// Ищется по ВСЕМ трём кучам нарочно, тем же доводом, что у `mine_named`: карточку могли переключить уже после того, как по ней
+    /// выдали код, и о каждой куче есть что сказать словами (`aside`, `mismatch_of`). Найди мы её только среди принимающих — та
+    /// сторона прочитала бы «карточку удалили» там, где карточка лежит на диске: ту ложь на этой ветке чинили трижды.
+    pub fn by_base(&self, base: crate::access::BaseId) -> Option<&crate::cfg::CardId> {
+        let Cards::Read { accepting, base_elsewhere, not_accepting } = self else { return None };
+        accepting.iter().chain(base_elsewhere).chain(not_accepting).map(Card::id).find(|id| crate::access::base_of_card(id) == base)
     }
 
     pub fn mine_named(&self, r: &crate::wire::CardRef) -> Option<&Card> {
@@ -1702,10 +1717,23 @@ where
     let Some(secret) = decode_secret(&ticket_secret) else {
         return said_and_not_enrolled(w, Refuse::new(code::TICKET_FOREIGN, FOREIGN_TEXT)).await;
     };
-    let card_key = match book.verdict(&secret) {
-        Ok(Verdict::Card(key)) => key,
-        Ok(Verdict::Expired) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_EXPIRED, EXPIRED_TEXT)).await,
-        Ok(Verdict::Unknown) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_SPENT, UNKNOWN_TEXT)).await,
+    // **Спрашивается КНИГА ДОСТУПА, и спрашивается НЕПОРТЯЩЕ** (задача 3: код — недородившееся
+    // ребро, а не запись книги зачислений). Проверка на этом шаге не вправе гасить код: человека
+    // здесь ещё нет, а до его решения код обязан пережить и обрыв, и отказ той стороны от разговора.
+    //
+    // Каталог состояния берётся у книги зачислений (`Book::state`, там довод): обе книги лежат в
+    // нём по устройству, и второго источника «где лежит состояние» в разговоре не заводится.
+    let card_key = match crate::access::awaiting(book.state(), &secret, SystemTime::now()) {
+        Ok(Awaiting::Base(base)) => match cards.by_base(base) {
+            Some(card) => card.clone(),
+            // Код настоящий и жив, а карточки, выдавшей его, на машине нет: её удалили, но код
+            // погасить не успели (`access::forget_codes` — чистка идёт там же, где удаление). Слова
+            // те же, что на удалённую карточку всегда: заводить второй текст на тот же случай
+            // незачем.
+            None => return said_and_not_enrolled(w, Refuse::new(code::NO_BASE, NO_CARD_TEXT)).await,
+        },
+        Ok(Awaiting::Expired) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_EXPIRED, EXPIRED_TEXT)).await,
+        Ok(Awaiting::Unknown) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_SPENT, UNKNOWN_TEXT)).await,
         // Третий случай, и он НЕ про код: книгу не удалось прочитать. Той
         // стороне — короткие слова без путей, нам — `Err`, чтобы журнал
         // покраснел: советовать человеку просить новый код, когда беда в
@@ -1788,7 +1816,7 @@ where
         // но исход записывается тот же, что у любого непрошедшего
         // зачисления.
         Ok(None) => {
-            let _ = book.spend(&secret);
+            let _ = crate::access::redeem(book.state(), &secret, SystemTime::now());
             return Ok(Outcome::NotEnrolled(Refuse::new(code::CLOSED, HUNG_UP)));
         }
         // Истёк срок решения — прервал не звонящий, а наш собственный
@@ -1810,8 +1838,21 @@ where
             // молчаливый выход оставил бы зовущую ждать ответа до конца её
             // собственного срока, то есть пять с лишним минут тишины вместо
             // одной строки, которую человек прочитает сразу.
-            if let Err(why) = book.spend(&secret) {
-                return ours_to_blame(w, Refuse::new(code::TICKET_SPENT, UNKNOWN_TEXT), why).await;
+            // **Три исхода читаются по-разному, и это починка заодно** (задача 3). Прежде `spend`
+            // сводил их к одному `Err`, и всякий отказ ехал той стороне словами «код не найден» из
+            // уст `ours_to_blame` — то есть беда НАШЕГО файла объяснялась человеку её кодом. Теперь
+            // беда файла остаётся нашей, а истёкший и исчезнувший код получают те же слова, какими
+            // о них говорит непортящая проверка выше: двух текстов на один случай не заведено.
+            let gone = match crate::access::redeem(book.state(), &secret, SystemTime::now()) {
+                Ok(Awaiting::Base(_)) => None,
+                // Срок мог выйти ровно здесь: между проверкой и этой строкой стоит решение
+                // человека, а оно длится минуты (`DECISION`).
+                Ok(Awaiting::Expired) => Some(Refuse::new(code::TICKET_EXPIRED, EXPIRED_TEXT)),
+                Ok(Awaiting::Unknown) => Some(Refuse::new(code::TICKET_SPENT, UNKNOWN_TEXT)),
+                Err(why) => return ours_to_blame(w, Refuse::new(code::LOCK, BOOK_UNREADABLE), why).await,
+            };
+            if let Some(no) = gone {
+                return said_and_not_enrolled(w, no).await;
             }
             // Складываются ТРИ меры, и ровно те же, что на возврате выше:
             // потолок этой машины и слово карточки (сложены в `card.base.write`
@@ -1850,7 +1891,7 @@ where
             // звонящий дёргает человека тем же кодом, пока тот не нажмёт
             // «да»; ровно от этого секрет и заведён. Сбоя сети здесь нет:
             // человек ответил, решение состоялось.
-            let _ = book.spend(&secret);
+            let _ = crate::access::redeem(book.state(), &secret, SystemTime::now());
             let no = Refuse::new(code::DECLINED, DECLINED_TEXT);
             write_msg(w, &Msg::EnrollNo(no.clone())).await?;
             Ok(Outcome::NotEnrolled(no))
@@ -2922,10 +2963,10 @@ mod tests {
         caller.close().await;
         base.close().await;
         // Каталоги НЕ удаляем, и это не забывчивость: книга отдаётся наружу
-        // живой, а `Book::check` перечитывает файл с диска — удалив каталог
-        // здесь, мы бы получили «код не найден» на любой вопрос о тикете, то
-        // есть проверки «погашен ли он» молча проходили бы всегда. Стирает
-        // за собой `dir`, на входе следующего прогона.
+        // живой, а вопрос о коде читает файл доступа в том же каталоге
+        // (`waits` ниже) — удалив каталог здесь, мы бы получили «кода нет» на
+        // любой вопрос, то есть проверки «сгорел ли он» молча проходили бы
+        // всегда. Стирает за собой `dir`, на входе следующего прогона.
         (mine, theirs, book, asked, code)
     }
 
@@ -2934,23 +2975,41 @@ mod tests {
         *Ticket::from_code(code).unwrap().secret
     }
 
-    /// Погашен ли тикет — одним словом вместо трёх вердиктов.
+    /// Выдать код доступа карточке на стенде — ТОЙ ЖЕ дорогой, какой его пишет продукт (`access::issue_code`).
     ///
-    /// Спрашивается `verdict`, то есть ровно то, чем книгу спрашивает продукт.
-    /// Прежде здесь звалась `Book::check`, и она существовала РАДИ этих
-    /// четырёх строк: в продукте её не звал никто, но удалить её мешали они.
-    /// Разница между «кода нет» и «код устарел» этим тестам безразлична — им
-    /// важно только, сгорел ли код, — поэтому свод делается здесь, а не живёт
-    /// второй мерой того же вопроса в самой книге.
+    /// С задачи 3 выданный код лежит недородившимся ребром книги доступа, а не записью книги зачислений. Подкладывать ребро руками
+    /// значило бы строить положение, которого продукт не производит, — поэтому здесь зовётся настоящая выдача, и права доступа ей
+    /// складывает тот же один состав (`access::allowed_by`), что и продукту.
+    fn plant_code(state: &std::path::Path, card: &str, ticket: &Ticket) {
+        crate::access::issue_code(
+            state,
+            crate::access::base_of_card(&card.into()),
+            crate::access::allowed_by(true, ""),
+            &ticket.secret,
+            ticket.until,
+        )
+        .unwrap();
+    }
+
+    /// Ждёт ли ещё этот код — одним словом вместо трёх исходов.
+    ///
+    /// Спрашивается `access::awaiting`, то есть ровно то, чем книгу доступа спрашивает продукт на шаге третьем. Разница между
+    /// «кода нет» и «код устарел» этим пробам безразлична — им важно только, сгорел ли код, — поэтому свод делается здесь, а не
+    /// живёт второй мерой того же вопроса в самой книге.
+    fn waits(book: &Book, secret: &[u8; 32]) -> bool {
+        matches!(crate::access::awaiting(book.state(), secret, SystemTime::now()), Ok(Awaiting::Base(_)))
+    }
+
+    /// Он же наизнанку: проб, спрашивающих именно «сгорел ли», столько, что отрицание у каждой читалось бы хуже имени.
     fn spent(book: &Book, secret: &[u8; 32]) -> bool {
-        !matches!(book.verdict(secret), Ok(Verdict::Card(_)))
+        !waits(book, secret)
     }
 
     /// Живой тикет к карточке «Ромашка» — обычная заготовка: так выглядит
     /// шаг первый спеки, когда человек уже выдал код и переслал его.
     fn one_live_ticket(book: &mut Book, _peer: EndpointId, base: &Node, _state: &std::path::Path) -> (String, Vec<Card>) {
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         (ticket.to_code(), vec![a_card("Ромашка", "b1", true)])
     }
 
@@ -2975,7 +3034,7 @@ mod tests {
 
     /// **Сгоревший код отвечается ПРИЧИНОЙ и не повторяется** (пункт 4 «на что смотреть» плана «Сопряжение переезжает в бек»; задача 6).
     ///
-    /// Так выглядит второй круг по тому же коду: первый уже прошёл и погасил тикет (`Book::spend` — это и делает разрешение, см.
+    /// Так выглядит второй круг по тому же коду: первый уже прошёл и погасил код (`access::redeem` — это и делает разрешение, см.
     /// `two_nodes_enroll_each_other_end_to_end`), а человек набрал `1c-connect dial` с той же строкой ещё раз. Гашение здесь делается
     /// прямо, а не вторым полным кругом: круг, который гасит, проверен соседним тестом, и повторять его ради того же факта значило бы
     /// мерить дважды одно.
@@ -2989,9 +3048,9 @@ mod tests {
             "spent",
             |book, _peer, base, _state| {
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-                book.issue(&"b1".into(), &ticket).unwrap();
+                plant_code(book.state(), "b1", &ticket);
                 let code = ticket.to_code();
-                book.spend(&secret_of(&code)).unwrap();
+                crate::access::redeem(book.state(), &secret_of(&code), SystemTime::now()).unwrap();
                 (code, vec![a_card("Ромашка", "b1", true)])
             },
             Decision::Allow,
@@ -3016,7 +3075,7 @@ mod tests {
             "wrong",
             |book, _peer, base, _state| {
                 let issued = Ticket::issue(base.id(), None, vec![]).unwrap();
-                book.issue(&"b1".into(), &issued).unwrap();
+                plant_code(book.state(), "b1", &issued);
                 let other = Ticket::issue(base.id(), None, vec![]).unwrap();
                 (other.to_code(), vec![a_card("Ромашка", "b1", true)])
             },
@@ -3042,12 +3101,12 @@ mod tests {
             "expired",
             |book, _peer, base, state| {
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-                book.issue(&"b1".into(), &ticket).unwrap();
+                plant_code(book.state(), "b1", &ticket);
                 // Состарить тикет иначе нечем: срок — константа суток, а
                 // `issue` отказывает выдать уже просроченный. Правим срок на
                 // диске: `check` перечитывает файл сам, и путь «код устарел»
                 // проверяется настоящий, а не притворный.
-                expire_tickets_on_disk(state);
+                expire_codes_on_disk(state);
                 (ticket.to_code(), vec![a_card("Ромашка", "b1", true)])
             },
             Decision::Allow,
@@ -3115,7 +3174,7 @@ mod tests {
                 book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
                 // А для второй человек только что выдал код.
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-                book.issue(&"b2".into(), &ticket).unwrap();
+                plant_code(book.state(), "b2", &ticket);
                 (ticket.to_code(), vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)])
             },
             Decision::Allow,
@@ -3175,7 +3234,7 @@ mod tests {
         let peer = caller.id();
         let mut book = Book::open(&db).unwrap();
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let cards = Cards::here(vec![a_card("Ромашка", "b1", true)]);
 
         let listening = base.clone();
@@ -3230,7 +3289,7 @@ mod tests {
             |book, peer, base, state| {
                 book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-                book.issue(&"b1".into(), &ticket).unwrap();
+                plant_code(book.state(), "b1", &ticket);
                 // Окно в соседнем процессе: своя книга на тот же файл.
                 let mut window = Book::open(state).unwrap();
                 window.revoke(&"b1".into(), peer).unwrap();
@@ -3247,7 +3306,10 @@ mod tests {
         assert_eq!(asked.count(), 1, "отозванная сторона проходит заново через человека, а не через устаревший снимок книги");
         assert!(!matches!(mine, Ok(Outcome::Already(_))), "отозванный ключ не получает зачисленной базы: {mine:?}");
         assert!(matches!(theirs, Ok(Outcome::NotEnrolled(_))), "человек отказал, значит исход — не зачислены: {theirs:?}");
-        assert!(book.of(&"b1".into()).is_empty(), "отзыв остался в силе");
+        // Спрашивается ДИСК — перечитыванием книги, как её перечитывает допуск, — а не снимок в памяти: снимок обновляется только
+        // собственной записью этой книги, а записей по ней в этом разговоре больше нет (выданный код уехал в книгу доступа, задача
+        // 3). Предмет пробы от этого не изменился: отзыв обязан остаться в силе там, где его читают.
+        assert!(Book::open(book.state()).unwrap().of(&"b1".into()).is_empty(), "отзыв остался в силе");
     }
 
     /// Самоназвание — чужие слова: его показывают человеку рядом с
@@ -3264,7 +3326,7 @@ mod tests {
         let peer = node.id();
         let mut book = Book::open(&d).unwrap();
         let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let cards = Cards::here(vec![a_card("Ромашка", "b1", true)]);
 
         // Чужая строка, которой рисуют. Перевод строки, забой и разделители
@@ -3507,7 +3569,7 @@ mod tests {
         let mut book = Book::open(&d).unwrap();
         {
             let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            book.issue(&"mine".into(), &ticket).unwrap();
+            plant_code(book.state(), "mine", &ticket);
             code = hex::encode(&*ticket.secret);
         }
         let cards = there(a_card("Заказчик", "mine", true));
@@ -3571,7 +3633,7 @@ mod tests {
         let mut code = None;
         let mut talk = Alone::with("pair-b-no-base", Decision::Allow, |book, peer, _state| {
             let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            book.issue(&"mine".into(), &ticket).unwrap();
+            plant_code(book.state(), "mine", &ticket);
             code = Some(hex::encode(&*ticket.secret));
             there(a_card("Заказчик", "mine", true))
         })
@@ -3599,7 +3661,7 @@ mod tests {
         let (out, book, asked) = talk.done().await;
         assert_eq!(asked, 0, "человека не беспокоят: в диалоге нечего показать");
         assert!(matches!(out, Ok(Outcome::NotEnrolled(_))), "это исход разговора, а не наша поломка: {out:?}");
-        assert!(book.verdict(&decode_secret(&secret_hex).unwrap()).is_ok_and(|v| matches!(v, Verdict::Card(_))), "код сгорел ни за что");
+        assert!(waits(&book, &decode_secret(&secret_hex).unwrap()), "код сгорел ни за что");
     }
 
     /// **Пары не путаются.** Куча выбирается словом `side`, и выбор этот строгий: сторона с агентами, пришедшая к карточке без базы,
@@ -3616,7 +3678,7 @@ mod tests {
             let mut code = None;
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-                book.issue(&"mine".into(), &ticket).unwrap();
+                plant_code(book.state(), "mine", &ticket);
                 code = Some(hex::encode(&*ticket.secret));
                 let card = a_card("Ромашка", "mine", true);
                 // Карточка на машине ОДНА, и лежит она в куче, которой эта сторона не касается.
@@ -3667,7 +3729,7 @@ mod tests {
         let mut code = None;
         let mut talk = Alone::new("ceiling", Decision::Allow, |book, peer, _state| {
             let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            book.issue(&"b1".into(), &ticket).unwrap();
+            plant_code(book.state(), "b1", &ticket);
             code = Some(hex::encode(&*ticket.secret));
             vec![a_card("Ромашка", "b1", true)]
         })
@@ -3794,7 +3856,7 @@ mod tests {
                 // нельзя было бы отличить от «кода не выдавали».
                 book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-                book.issue(&"b1".into(), &ticket).unwrap();
+                plant_code(book.state(), "b1", &ticket);
                 Cards::Unreadable(OURS.into())
             })
             .await;
@@ -3856,7 +3918,7 @@ mod tests {
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-                book.issue(&"b1".into(), &ticket).unwrap();
+                plant_code(book.state(), "b1", &ticket);
                 secret = Some(hex::encode(&*ticket.secret));
                 aside(a_card("Ромашка", "b1", true))
             })
@@ -3890,10 +3952,7 @@ mod tests {
             assert_eq!(asked, 0, "человека не беспокоят: по такой карточке пускать всё равно некуда");
             assert!(matches!(out, Ok(Outcome::NotEnrolled(_))), "это исход разговора, а не наша поломка: {out:?}");
             // И код остался жив: он не израсходован на разговор, в котором ему нечего было открыть.
-            assert!(
-                book.verdict(&decode_secret(&secret.unwrap()).unwrap()).is_ok_and(|v| matches!(v, Verdict::Card(_))),
-                "код сгорел ни за что"
-            );
+            assert!(waits(&book, &decode_secret(&secret.unwrap()).unwrap()), "код сгорел ни за что");
         }
     }
 
@@ -4058,7 +4117,7 @@ mod tests {
             // ждёт свою сторону. К этому потоку он не имеет никакого
             // отношения.
             let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            book.issue(&"b2".into(), &ticket).unwrap();
+            plant_code(book.state(), "b2", &ticket);
             vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)]
         })
         .await;
@@ -4218,7 +4277,7 @@ mod tests {
         let peer = node.id();
         let mut first_book = Book::open(&d).unwrap();
         let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-        first_book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(first_book.state(), "b1", &ticket);
         let secret_hex = hex::encode(&*ticket.secret);
         let cards = Cards::here(vec![a_card("Ромашка", "b1", true)]);
 
@@ -4319,19 +4378,21 @@ mod tests {
         );
     }
 
-    /// Состарить все выданные тикеты прямо в файле книги.
+    /// Состарить все выданные коды прямо в файле доступа.
     ///
-    /// `Book::open` чистит просрочку при чтении, а `issue` отказывается
-    /// выдавать уже просроченный — значит просроченную запись в книге иначе
-    /// не получить. `check` перечитывает файл сам, поэтому правка на диске
-    /// доходит до него без переоткрытия книги.
-    fn expire_tickets_on_disk(state: &std::path::Path) {
-        let path = state.join("enrolled.toml");
+    /// Чтение книги выбрасывает истёкшие, а первая же запись снимает их с
+    /// диска — значит истёкшую строку иначе не получить вовсе, разве что
+    /// подождать сутки. Положение при этом настоящее: ровно так выглядит файл
+    /// человека, чей код выдан вчера. Вопрос о коде перечитывает файл сам
+    /// (`access::awaiting`), поэтому правка на диске доходит до него без
+    /// всякого переоткрытия.
+    fn expire_codes_on_disk(state: &std::path::Path) {
+        let path = state.join("access.toml");
         let text = std::fs::read_to_string(&path).unwrap();
         let mut out = String::new();
         for line in text.lines() {
-            if line.trim_start().starts_with("until") {
-                out.push_str("until = 1\n");
+            if line.trim_start().starts_with("good_until") {
+                out.push_str("good_until = 1\n");
             } else {
                 out.push_str(line);
                 out.push('\n');

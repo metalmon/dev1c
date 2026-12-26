@@ -2308,8 +2308,12 @@ mod tests {
     ///
     /// Книга допуска здесь НАСТОЯЩАЯ, на диске, и читает её `door::may` сама — подменить её нечем, и проба меряет ту самую дорогу,
     /// по которой ходит вызов стороны.
+    ///
+    /// **Чего здесь НЕ сторожится: «незачисленному не дают».** Такого утверждения у двери и нет: до вызова поток проходит живой
+    /// допуск (`peer::Admission`), и спрашивают дверь только о допущенном ключе — в паре B это вообще единственный источник права
+    /// стороны. Проба про «чужой ключ» сторожила бы здесь то, чего дверь не решает, и краснела бы на верной починке.
     #[tokio::test]
-    async fn a_party_gets_the_tools_and_a_stranger_gets_none() {
+    async fn a_party_gets_the_tools_and_loses_the_writing_ones_when_it_declared_read_only() {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let key = iroh::SecretKey::from_bytes(&[23; 32]).public();
@@ -2319,7 +2323,7 @@ mod tests {
             .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
             .expect("зачисление стороны к карточке стенда");
 
-        let party_rules = |who: iroh::EndpointId| {
+        let party_rules = |declared: crate::wire::Ceiling| {
             Rules::for_vrunner(
                 Live::new(cfg.clone()),
                 std::path::PathBuf::new(),
@@ -2328,22 +2332,34 @@ mod tests {
                 Arc::new(AtomicBool::new(true)),
                 kit.clone(),
                 crate::access::Asking {
-                    who: crate::access::Asker::Known(crate::access::Identity::Key(who)),
-                    agreed: crate::access::Ability::every(),
+                    who: crate::access::Asker::Known(crate::access::Identity::Key(key)),
+                    agreed: crate::access::agreed_now(declared),
                 },
             )
         };
+        let names_now = |replies: &[serde_json::Value]| -> Vec<String> {
+            replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        };
 
-        let (replies, raw, _) =
-            talk(("BRIDGE_SCRIPT", "1"), party_rules(key), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
-        let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"cf_load"), "зачисленная сторона получает инструменты карточки: {raw}");
+        let (replies, raw, _) = talk(
+            ("BRIDGE_SCRIPT", "1"),
+            party_rules(crate::wire::Ceiling::Full),
+            &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#],
+        )
+        .await;
+        assert!(names_now(&replies).contains(&"cf_load".to_string()), "сторона получает инструменты карточки: {raw}");
 
-        let stranger = iroh::SecretKey::from_bytes(&[24; 32]).public();
-        let (replies, raw, _) =
-            talk(("BRIDGE_SCRIPT", "1"), party_rules(stranger), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
-        let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["project_status", "project_pull", "project_push"], "незачисленному отпечатку базы не дают: {raw}");
+        let (replies, raw, _) = talk(
+            ("BRIDGE_SCRIPT", "1"),
+            party_rules(crate::wire::Ceiling::ReadOnly),
+            &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#],
+        )
+        .await;
+        assert_eq!(
+            names_now(&replies),
+            ["project_status", "project_pull", "project_push"],
+            "а объявив у себя чтение, теряет пишущие и оставляет git: {raw}"
+        );
     }
 
     #[tokio::test]

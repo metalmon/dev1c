@@ -468,7 +468,10 @@ pub fn may(kit: &Kit, cfg: &crate::cfg::Cfg, asking: &crate::access::Asking, wha
             Err(_) => return crate::access::Verdict::NoAccess,
         },
     };
-    let book = crate::access::from_live(cfg, enrolled.as_ref());
+    // Тождество спрашивающего едет в переходник ВТОРЫМ доводом — как допущенное. Дверь спрашивают только о том потоке, который
+    // допуск уже пустил (`peer::Admission` до всякого вызова), и в паре B это единственный источник права стороны: записи
+    // зачисления у владельца базы там не бывает вовсе. Довод целиком — у `access::from_live`, правило `admitted`.
+    let book = crate::access::from_live(cfg, enrolled.as_ref(), Some(*id));
     match book.working() {
         crate::access::Working::Mine(base) => book.can(id, base, what, &asking.agreed),
         crate::access::Working::None | crate::access::Working::Theirs(..) => crate::access::Verdict::NoAccess,
@@ -2716,11 +2719,48 @@ mod tests {
         // `allows_write()`, — и сторож, знающий одни поля, обходится не умыслом, а привычкой (находка ревью задачи 2).
         let dead = [
             ".role", ".mode", ".profile", ".tools", ".write", "Contract", "codes::", "Pending", "may_write", "Combo::", "base_is_here",
-            "allows_write", "enrolled.of", "folded_write",
+            ".base_here", "allows_write", "enrolled.of", "folded_write",
         ];
         for name in dead {
             assert!(!code.contains(name), "в теле «можно ли» не должно быть старого носителя «{name}»:\n{code}");
         }
+    }
+
+    /// **Пара B: сторона получает доступ, хотя записи зачисления у владельца базы нет и быть не может.**
+    ///
+    /// Чем опасен случай (Critical ревью задачи 2): единственный продуктовый писатель книги зачислений стоит у ПРИНИМАЮЩЕЙ машины
+    /// (`enroll::accept_side`). В паре B база у ЗВОНЯЩЕГО — он никого не зачисляет, зачисляют его, — и книга, построенная по одним
+    /// зачислениям, сняла бы у его стороны инструменты ЦЕЛИКОМ. Право на этой дороге даёт живой допуск, и дверь берёт его там же.
+    ///
+    /// **Круг строится ТАК, КАК ЕГО СТРОИТ ПРОДУКТ** — настоящим кругом пары B (`the_circle`, тот же, что у соседнего теста), без
+    /// единого ручного `enroll`. Проба, которая вписала бы сторону в книгу руками, держала бы состояние, которого пара B не
+    /// производит вовсе: то есть сторожила бы реализацию, а не случай, — ровно тем и прошла найденная дыра.
+    ///
+    /// Пустая книга проверяется ЗДЕСЬ же и до приговора: без этой строки проба осталась бы зелёной и у двери, которая берёт право
+    /// из книги, — то есть перестала бы отличать починку от дыры.
+    #[test]
+    fn pair_b_gives_the_party_access_without_any_enrolment_record() {
+        let agents = a_stand("pair-b-may-agents", "accept", false);
+        let base = a_stand("pair-b-may-base", "dial", true);
+        let outcome = the_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
+
+        let cfg = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы");
+        let card = cfg.current().id();
+        let book = crate::enrolled::Book::open(base.kit.state()).expect("книга допуска владельца базы");
+        assert!(book.of(&card).is_empty(), "в паре B владелец базы никого не зачисляет — зачисляют его; запись взяться неоткуда");
+
+        let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        let asking = crate::access::Asking {
+            who: crate::access::Asker::Known(crate::access::Identity::Key(them)),
+            agreed: crate::access::Ability::every(),
+        };
+        assert_eq!(
+            may(&base.kit, &cfg, &asking, crate::access::Ability::WriteData),
+            crate::access::Verdict::Yes,
+            "сторона пары B обязана получить выданное: иначе переход на книгу снял бы ей инструменты целиком"
+        );
+        assert_eq!(may(&base.kit, &cfg, &asking, crate::access::Ability::ReadData), crate::access::Verdict::Yes);
     }
 
     /// **У права записи на вызове нет второй меры: мост не складывает его сам, а спрашивает дверь.**

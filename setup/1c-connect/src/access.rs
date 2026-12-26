@@ -297,7 +297,7 @@ pub enum Asker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asking {
     pub who: Asker,
-    /// На что согласилась та сторона прямо сейчас (`agreed_now`). У того, кому сужать нечем, — полный набор (`Ability::every`).
+    /// Чем та сторона согласна пользоваться, по её потолку с провода (`agreed_now`). У того, кому сужать нечем, — полный набор (`Ability::every`). Голым объявлением стороны это пока не всюду бывает — разбор и цена выше, у самого типа.
     pub agreed: Abilities,
 }
 
@@ -998,13 +998,21 @@ impl EdgeRow {
 ///
 /// **3. Отказ чтения — это ОТКАЗ В ДОСТУПЕ, а не «да».** Книги из негодного файла не бывает вовсе: `AccessBook::open` отдаёт отказ, а не пустую книгу, и дороги от беды чтения к приговору `Yes` в этом модуле нет ни одной. Зовущий, у которого книга не прочиталась, обязан отвечать отказом — приговора у него на руках нет.
 ///
-/// **Зачисления — довод НЕОБЯЗАТЕЛЬНЫЙ, и это не удобство.** Тождеству «агенты этого компьютера» зачисления не нужны вовсе: его ребро строится из настроек. Требуй переходник книгу допуска всегда, и негодный `enrolled.toml` снимал бы доступ и у местных агентов — связь молчаливая и ничем не оправданная (находка ревью). `None` значит «про стороны не спрашивают», а не «сторон нет»: рёбер стороны при нём не заводится вовсе.
+/// **Зачисления — довод НЕОБЯЗАТЕЛЬНЫЙ, и это не удобство.** Тождеству «агенты этого компьютера» зачисления не нужны вовсе: его ребро строится из настроек. Требуй переходник книгу допуска всегда, и негодный `enrolled.toml` снимал бы доступ и у местных агентов — связь молчаливая и ничем не оправданная (находка ревью). `None` значит «про стороны не спрашивают», а не «сторон нет».
+///
+/// **`admitted` — тождество, чей поток УЖЕ ДОПУЩЕН, и это второй источник права стороны, а не поблажка** (Critical ревью задачи 2).
+///
+/// Книга зачислений покрывает не все дороги. Единственный её продуктовый писатель стоит у ПРИНИМАЮЩЕЙ машины (`enroll::accept_side`), а в паре B база стоит у ЗВОНЯЩЕГО: он никого не зачисляет — зачисляют его, и исход у него `Outcome::EnrolledHere`. Записи о стороне у владельца базы в этой паре не бывает вовсе, и книга, построенная по одним зачислениям, сняла бы у неё инструменты ЦЕЛИКОМ.
+///
+/// Настоящая мера на этой дороге — живой допуск: поток вызовов пускается только при живом управляющем потоке этой карточки к этому ключу (`peer::Admission::from_cards` → `Live::admits`), а он существует лишь после удавшегося рукопожатия с кодом. «Сторона допущена» и «поток для этой карточки держится» — одно утверждение, и живёт оно у допуска, а не в книге. Переходник берёт его там же: допуск состоялся ДО вызова, и ребро заводится ровно тому ключу, чей поток пущен, и ровно на ту карточку, которую допуск проверил (он требует, чтобы она обслуживалась, — `Open::is_for`).
+///
+/// Поэтому это не «да кому попало»: право держится тем же замком, каким держалось до нас, и равенство замка соблюдается именно потому, что мера остаётся та же. Права доступа при этом те же, что у стороны из книги, — состав у набора один (`allowed_by`), и разойтись ему незачем.
 ///
 /// **Чего он НЕ берёт и почему.**
 /// - Баз на другом компьютере (`base_here == false`) — записью базы такое не бывает вовсе (мантра замысла), а дальним концом ребра стать не может: там нужен номер базы У ВЛАДЕЛЬЦА, а сегодня он живёт строковым ключом карточки (`wire::CardRef`) и числом становится только в задаче 5. Отвечает `can` и так лишь про мои базы.
 /// - Прав доступа сверх трёх, которые старые носители умеют назвать. Чтение данных есть у всякого ребра — так ведёт себя сегодняшний мост; запись берётся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения и выгрузки конфигурации здесь нет: сегодня их решает белый список `[host] tools`, а он становится набором умений в задаче 4 — выдумывать соответствие «инструмент → умение» раньше срока значило бы завести вторую меру того, что та задача и переносит.
 /// - Выданных кодов (`Holder::Awaited`) — они становятся вариантом держателя задачей 3, и до неё живут своим хранилищем.
-pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: Option<&crate::enrolled::Book>) -> AccessBook {
+pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: Option<&crate::enrolled::Book>, admitted: Option<Identity>) -> AccessBook {
     let mut book = AccessBook {
         path: None,
         bases: Vec::new(),
@@ -1064,6 +1072,24 @@ pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: Option<&crate::enrolled::Book>
         }
         if c.id() == current {
             working = Working::Mine(base);
+            // Пара B: записи зачисления у владельца базы нет вовсе, и право стороне даёт живой допуск (правило выше). Ребро
+            // заводится только ТЕКУЩЕЙ карточке, потому что ровно её и проверил допуск (`Open::is_for`), и только если книга
+            // зачислений о том же ключе ничего не сказала: сказала — верим ей, там есть самоназвание, которого у допуска нет.
+            if let Some(Identity::Key(key)) = admitted {
+                if !book.index.contains_key(&EdgeKey::Mine(base, Identity::Key(key))) {
+                    book.put_edge(Edge::Mine {
+                        base,
+                        holder: Holder::Party {
+                            key,
+                            // Самоназвания у допуска нет: назвать себя сторона успевает только зачислением, а в паре B оно
+                            // досталось другой машине. Пустая строка здесь честнее выдуманной — книга эта на диск не едет, и
+                            // экран её не читает (задача 6 соберёт его заново).
+                            says_name: String::new(),
+                            right: Right::Acts(allowed_by(mine, &c.project)),
+                        },
+                    });
+                }
+            }
         }
     }
     // Ссылка ставится ПОСЛЕ всех рёбер и тем же сказателем, что и всюду: текущая карточка с базой на другом компьютере ребра не
@@ -1743,7 +1769,7 @@ allowed = ["read_data"]
         let dir = stand("from-live-mine", "");
         let cfg = a_cfg(true, "read_write");
         let enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
-        let book = from_live(&cfg, Some(&enrolled));
+        let book = from_live(&cfg, Some(&enrolled), None);
 
         assert_eq!(book.bases().len(), 1, "база этого компьютера одна — её и взяли");
         assert_eq!(book.bases()[0].name, "Бухгалтерия");
@@ -1754,14 +1780,14 @@ allowed = ["read_data"]
             "карточка разрешает запись"
         );
 
-        let no_write = from_live(&a_cfg(true, "read_only"), Some(&enrolled));
+        let no_write = from_live(&a_cfg(true, "read_only"), Some(&enrolled), None);
         assert_eq!(
             no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData, &Ability::every()),
             Verdict::NotAllowed(Ability::WriteData),
             "запрет карточки обязан доехать до набора: иначе рядом с книгой осталась бы вторая мера права записи"
         );
 
-        let elsewhere = from_live(&a_cfg(false, "read_write"), Some(&enrolled));
+        let elsewhere = from_live(&a_cfg(false, "read_write"), Some(&enrolled), None);
         assert!(elsewhere.bases().is_empty(), "базы на другом компьютере записью не бывает вовсе — только дальним концом ребра");
     }
 
@@ -1778,7 +1804,7 @@ allowed = ["read_data"]
         let key = a_key(31);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled));
+        let book = from_live(&cfg, Some(&enrolled), None);
 
         let base = book.bases()[0].id;
         assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
@@ -1807,7 +1833,7 @@ allowed = ["read_data"]
         let key = a_key(41);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled));
+        let book = from_live(&cfg, Some(&enrolled), None);
         let base = book.bases()[0].id;
 
         let agreed = agreed_now(crate::wire::Ceiling::ReadOnly);
@@ -1835,7 +1861,7 @@ allowed = ["read_data"]
         let key = a_key(42);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled));
+        let book = from_live(&cfg, Some(&enrolled), None);
         let base = book.bases()[0].id;
 
         assert_eq!(
@@ -1914,55 +1940,68 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         }
     }
 
-    /// Карточка «подключаюсь сам» с базой здесь (пара B) доступа стороне НЕ теряет, а карточка с базой на другом компьютере его не даёт.
+    /// Допущенный поток даёт стороне доступ и без записи зачисления — а база на другом компьютере не даёт его никому.
     ///
-    /// Чем опасен случай (Critical ревью задачи 2): живой приём мерит одно — база здесь (`Cards::serving_named`), — и допускает
-    /// поток вызовов и у карточки «подключаюсь сам»: в паре B база стоит именно у звонящего. Сузь условие до сочетания
-    /// «принимаю подключения», и пара B осталась бы без инструментов ЦЕЛИКОМ — то есть переходник ответил бы УЖЕ замка, а закон
-    /// «не шире замка» читается в обе стороны. Вторая половина пробы — та, ради которой условие вообще есть: у карточки с базой на
-    /// другом компьютере базы как записи не бывает вовсе, и доступа к ней эта книга не даёт никому.
+    /// Чем опасен случай (Critical ревью задачи 2): единственный продуктовый писатель книги зачислений стоит у ПРИНИМАЮЩЕЙ машины
+    /// (`enroll::accept_side`), а в паре B база у ЗВОНЯЩЕГО — он никого не зачисляет, зачисляют его. Записи о стороне у владельца
+    /// базы там не бывает вовсе, и книга, построенная по одним зачислениям, сняла бы у неё инструменты ЦЕЛИКОМ. Настоящая мера на
+    /// этой дороге — живой допуск, и переходник берёт право оттуда же. Книга зачислений здесь пуста НАРОЧНО: это и есть состояние
+    /// пары B, а не недосмотр стенда. Круг пары B, построенный так, как его строит продукт, идёт пробой у двери
+    /// (`door::tests::pair_b_gives_the_party_access_without_any_enrolment_record`).
+    ///
+    /// Вторая половина — та, ради которой условие карточки вообще есть: у базы на другом компьютере записи базы не бывает, и
+    /// допуск её не выдумывает.
     #[test]
-    fn a_dialling_card_with_the_base_here_still_gives_a_party_access() {
+    fn an_admitted_stream_gives_a_party_access_without_an_enrolment_record() {
         let dir = stand("pair-b", "");
         let key = a_key(43);
         let mut dialling = a_cfg(true, "read_write");
         dialling.current_mut().role = "dial".into();
+        let empty = crate::enrolled::Book::open(&dir).expect("книга допуска у владельца базы в паре B пуста");
+        assert!(empty.of(&dialling.current().id()).is_empty(), "пара B записи о стороне не производит — на ней проба и стоит");
 
-        let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
-        enrolled.enroll(&dialling.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&dialling, Some(&enrolled));
+        let book = from_live(&dialling, Some(&empty), Some(Identity::Key(key)));
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::Yes,
-            "пара B: база здесь у звонящего, и живой приём эту сторону пускает — книга обязана отвечать так же"
+            "право стороне даёт допущенный поток: записи зачисления в паре B нет и быть не может"
         );
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::WriteData, &Ability::every()),
             Verdict::Yes,
-            "и выданное умение у неё то же, что у любой другой стороны этой базы"
+            "и набор у неё тот же, что у стороны из книги: состав один"
+        );
+        assert_eq!(
+            book.can(&Identity::Key(a_key(44)), base, Ability::ReadData, &Ability::every()),
+            Verdict::NoAccess,
+            "и ровно тому ключу, чей поток пущен, а не всякому: допуск — про один ключ"
         );
 
-        let elsewhere = a_cfg(false, "read_write");
-        let far = from_live(&elsewhere, Some(&enrolled));
+        let far = from_live(&a_cfg(false, "read_write"), Some(&empty), Some(Identity::Key(key)));
         assert!(far.bases().is_empty(), "базы на другом компьютере как записи не бывает вовсе");
         assert_eq!(far.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
         assert_eq!(far.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
     }
 
-    /// Без книги допуска сторон не бывает, а агенты этого компьютера на месте.
+    /// Без книги допуска и без допущенного потока сторон не бывает, а агенты этого компьютера на месте.
     ///
     /// Чем опасен случай (находка ревью задачи 2): дверь читает зачисления только для того тождества, которому они нужны, — иначе
     /// негодный `enrolled.toml` снимал бы инструменты и у МЕСТНОГО агента, которому зачисления не нужны вовсе. Здесь сторожится
-    /// половина этого правила, которая живёт в переходнике: `None` значит «про стороны не спрашивают», а не «сторонам разрешено».
+    /// половина этого правила, которая живёт в переходнике: ни книга, ни допуск сами по себе не значат «сторонам разрешено».
     #[test]
-    fn without_the_enrolment_book_there_are_no_parties_but_my_agents_remain() {
+    fn without_a_book_and_without_an_admitted_stream_there_are_no_parties() {
         let cfg = a_cfg(true, "read_write");
-        let book = from_live(&cfg, None);
+        let book = from_live(&cfg, None, None);
         let base = book.bases()[0].id;
         assert_eq!(book.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::Yes);
         assert_eq!(book.can(&Identity::Key(a_key(46)), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
         assert!(book.edges().iter().all(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })), "рёбер стороны при этом нет");
+
+        // Допущено тождество «агенты этого компьютера» — ребра стороны от этого не заводится: вариант у допуска разбирается, а не
+        // проглатывается, и ключ от «меня» отличается типом.
+        let mine = from_live(&cfg, None, Some(Identity::Me));
+        assert!(mine.edges().iter().all(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })));
     }
 
     /// Отзыв, сделанный ДРУГИМ экземпляром книги допуска, доезжает до «можно ли» на следующем же сборе.
@@ -1979,15 +2018,15 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         let key = a_key(44);
         let mut first = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         first.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let base = from_live(&cfg, Some(&first)).bases()[0].id;
-        assert_eq!(from_live(&cfg, Some(&first)).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
+        let base = from_live(&cfg, Some(&first), None).bases()[0].id;
+        assert_eq!(from_live(&cfg, Some(&first), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
 
         let mut second = crate::enrolled::Book::open(&dir).expect("второй экземпляр той же книги");
         second.revoke(&card, key).expect("отзыв");
 
         let fresh = crate::enrolled::Book::open(&dir).expect("книга допуска перечитана, как её перечитывает дверь");
         assert_eq!(
-            from_live(&cfg, Some(&fresh)).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            from_live(&cfg, Some(&fresh), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "отзыв обязан доехать на следующем же сборе — иначе переход внёс бы окно, которого не было"
         );

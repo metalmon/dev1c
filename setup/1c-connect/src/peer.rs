@@ -1729,7 +1729,7 @@ fn may_have_project_files(kit: &Kit, cfg: &crate::cfg::Cfg, card: &CardId, admit
         who: crate::access::Asker::Admitted(admits.proof),
         agreed: crate::access::Ability::every(),
     };
-    match crate::door::may(kit, cfg, card, &asking, crate::access::Ability::ProjectFiles) {
+    match crate::door::may_project_files(kit, cfg, card, &asking) {
         crate::access::Verdict::Yes => Ok(()),
         crate::access::Verdict::NoAccess => Err(crate::folder::exchange::NOT_HELD.to_string()),
         crate::access::Verdict::Paused => Err(crate::folder::exchange::PAUSED.to_string()),
@@ -2698,6 +2698,59 @@ mod tests {
         enrolled.enroll(&card, them, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление стороны");
         let admits = live.admits(them, &card).expect("поток тот же");
         may_have_project_files(&kit, &cfg, &card, admits).expect("зачисленной стороне папка отдаётся");
+    }
+
+    /// **Папку МОЕЙ копии чужой базы её владелец забирает, а чужой ключ — нет** (ревью задачи 2б, круг 3).
+    ///
+    /// Чем опасен случай: на карточке с базой на той стороне у меня нет ни базы, ни права, которое кто-то мне выдал, — и первая
+    /// редакция двери отвечала такому ключу отказом на всё. Обмен папкой пары B от этого сломался бы ровно там, где его гоняли
+    /// живьём двумя машинами: владелец базы не смог бы забрать у меня папку проекта. Папка — единственное, что у этого ребра лежит
+    /// на моей стороне, и единственное, до чего дальний конец вправе дотянуться.
+    ///
+    /// **Все три дороги обмена меряются одной пробой нарочно:** право у них одно выражение (`may_have_project_files`), и две
+    /// похожих проверки рядом разошлись бы — одна отдавала бы опись, а другая файлы, которых в этой описи быть не должно. Что
+    /// каждая из трёх зовёт именно его, сторожит сборка: другого пути к `conn.project` у них нет.
+    ///
+    /// Карточка здесь НЕ текущая — вторая в списке: обмен идёт по карточке из кадра той стороны, и привязка к текущей отняла бы
+    /// папку у законного разговора по соседней.
+    #[test]
+    fn the_owner_of_a_far_base_takes_the_project_folder_and_a_stranger_does_not() {
+        use common::kit::Kit;
+
+        let dir = std::env::temp_dir().join(format!("onec-far-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kit = Kit::at(&dir);
+
+        // Две карточки: текущая — «Бухгалтерия» с базой здесь, спрашиваем про «Торговлю», чья база на той стороне.
+        let mut cfg = crate::cfg::filled_for_test();
+        let mut far = cfg.current().clone();
+        far.name = "Торговля".into();
+        far.base_here = false;
+        far.project = r"C:\proj\trade".into();
+        cfg.connections.push(far);
+        let card = cfg.connections.iter().find(|c| c.name == "Торговля").unwrap().id();
+        assert_ne!(cfg.current().id(), card, "карточка обмена нарочно НЕ текущая");
+
+        let owner = iroh::SecretKey::from_bytes(&[41u8; 32]).public();
+        let stranger = iroh::SecretKey::from_bytes(&[43u8; 32]).public();
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled
+            .enroll(&card, owner, "станция", true, crate::wire::Side::WithBase, Some(&crate::wire::CardRef::new("trade-7c21")))
+            .expect("зачисление владельца базы к этой карточке");
+
+        let live = Live::default();
+        live.remember(owner, Some(card.clone()), None, Ceiling::Full, true);
+        live.remember(stranger, Some(card.clone()), None, Ceiling::Full, true);
+
+        let his = live.admits(owner, &card).expect("поток владельца базы держится");
+        may_have_project_files(&kit, &cfg, &card, his).expect("владелец базы вправе забрать папку моей копии");
+
+        let theirs = live.admits(stranger, &card).expect("поток чужого ключа тоже держится");
+        assert_eq!(
+            may_have_project_files(&kit, &cfg, &card, theirs).expect_err("чужой ключ до моей копии не дотягивается"),
+            crate::folder::exchange::NOT_HELD
+        );
     }
 
     /// **Отзыв обрывает и ДОЗВОНЕННЫЙ разговор: доказательство допуска умирает вместе с записью учёта** (задача 2б).

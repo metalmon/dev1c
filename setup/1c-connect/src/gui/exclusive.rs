@@ -63,11 +63,7 @@ type OffHandler = Rc<dyn Fn(&[usize], &mut App)>;
 pub fn would_turn_off(cards: &[Connection], turning_on: usize, link: &dyn Fn(&str) -> Option<State>) -> Vec<usize> {
     for (_, members) in kinds::group(cards) {
         if members.contains(&turning_on) {
-            return members
-                .into_iter()
-                .filter(|&i| i != turning_on)
-                .filter(|&i| link(&cards[i].name).is_some_and(|s| s.is_on()))
-                .collect();
+            return members.into_iter().filter(|&i| i != turning_on).filter(|&i| link(&cards[i].name).is_some_and(|s| s.is_on())).collect();
         }
     }
     Vec::new()
@@ -119,13 +115,11 @@ pub fn ask_before_turning_on(
         let (on, off, neighbours, says) = (on.clone(), off.clone(), neighbours.clone(), says.clone());
         Dialog::new("exclusive-switch", "Включить соединение")
             .says(says)
-            .action(
-                Button::new("exclusive-switch-confirm", "Включить").primary().on_click(move |_event, window, cx| {
-                    window.close_dialog(cx);
-                    on(cx);
-                    off(&neighbours, cx);
-                }),
-            )
+            .action(Button::new("exclusive-switch-confirm", "Включить").primary().on_click(move |_event, window, cx| {
+                window.close_dialog(cx);
+                on(cx);
+                off(&neighbours, cx);
+            }))
             .on_close(|_, _, _| {})
             .apply(dialog)
     });
@@ -197,11 +191,7 @@ mod tests {
     #[test]
     fn a_live_connection_of_another_kind_is_not_touched() {
         let other_kind = 2;
-        let cards = [
-            card("Заказчик", "tunnel", "dial"),
-            card("Заказчик Б", "tunnel", "dial"),
-            card("Контора", "local", "accept"),
-        ];
+        let cards = [card("Заказчик", "tunnel", "dial"), card("Заказчик Б", "tunnel", "dial"), card("Контора", "local", "accept")];
         let got = would_turn_off(&cards, 0, &live(&["Заказчик Б", "Контора"]));
         assert_eq!(got, vec![1], "живой сосед своего рода назван");
         assert!(!got.contains(&other_kind), "исключение идёт по роду: живой сосед из другого рода не тронут");
@@ -289,12 +279,10 @@ mod tests {
     fn canceling_the_dialog_never_reaches_the_on_or_off_closures() {
         let body = ask_before_turning_on_body();
 
-        let click_at = body
-            .find(".on_click(")
-            .unwrap_or_else(|| panic!("в ask_before_turning_on нет .on_click(...) — сторож остался без предмета"));
-        let close_at = body
-            .find(".on_close(")
-            .unwrap_or_else(|| panic!("в ask_before_turning_on нет .on_close(...) — сторож остался без предмета"));
+        let click_at =
+            body.find(".on_click(").unwrap_or_else(|| panic!("в ask_before_turning_on нет .on_click(...) — сторож остался без предмета"));
+        let close_at =
+            body.find(".on_close(").unwrap_or_else(|| panic!("в ask_before_turning_on нет .on_close(...) — сторож остался без предмета"));
         assert!(click_at < close_at, "порядок в коде поменялся — подтверждение стояло раньше отмены, сторож на это и опирается");
 
         let click_body = &body[click_at + ".on_click(".len()..close_at];

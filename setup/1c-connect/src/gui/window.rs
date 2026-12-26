@@ -991,7 +991,10 @@ mod tests {
         assert!(body.contains("Chrome::new("), "полосу обязан собирать `okta_ui::Chrome`: {body}");
         assert!(body.contains(".standard(false)"), "своя полоса набора, а не стандартная — выбор обязан быть виден в коде: {body}");
         assert!(body.contains(".maximize(false)"), "разворота у набора выключателя нет — кнопка не положена: {body}");
-        assert!(body.contains(".on_close("), "крестик обязан получить свой обработчик, иначе орган отдаст кнопку системе и она закроет окно по-настоящему: {body}");
+        assert!(
+            body.contains(".on_close("),
+            "крестик обязан получить свой обработчик, иначе орган отдаст кнопку системе и она закроет окно по-настоящему: {body}"
+        );
         assert!(body.contains("hide_window"), "обработчик крестика обязан прятать окно в трей, а не закрывать его: {body}");
         assert!(
             body.contains(".close_tip(\"Скрыть (Esc). Программа остаётся в трее\")"),

@@ -58,8 +58,6 @@ use gpui_kit::*;
 use std::sync::atomic::Ordering;
 use std::time::{Instant, SystemTime};
 
-
-
 /// Поля вкладки «Связь». Рабочее место — обычный ввод, а не список:
 /// логины среды заводят позже, допустимые значения стережёт `cfg::validate`.
 /// Адреса публикации в окне нет — он считается от каталога базы
@@ -2401,12 +2399,7 @@ fn ask_side(p: &crate::gui::ask::Party) -> okta_ui::Side {
             said_name: Some(p.name.clone().into()),
             thing: thing.clone().into(),
         },
-        None => okta_ui::Side {
-            who,
-            print: p.print.clone().map(Into::into),
-            said_name: None,
-            thing: p.name.clone().into(),
-        },
+        None => okta_ui::Side { who, print: p.print.clone().map(Into::into), said_name: None, thing: p.name.clone().into() },
     }
 }
 
@@ -3776,9 +3769,7 @@ fn card_pairs(c: &Connection) -> Vec<CardPair> {
 /// пар решает только `card_pairs` — здесь нет второго условия ни для одной
 /// из них.
 pub fn card_rows(c: &Connection) -> Rows {
-    card_pairs(c)
-        .into_iter()
-        .fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
+    card_pairs(c).into_iter().fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
 }
 
 /// Есть ли у карточки папка, которую вообще можно открыть. Закон окна
@@ -5054,9 +5045,8 @@ impl Panel {
                     .into_iter()
                     .map(|(label, answer)| {
                         let name = name.clone();
-                        let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                            answer_card(cx, &name, Question::Topology, answer)
-                        });
+                        let act: Act =
+                            std::rc::Rc::new(move |_: &mut Window, cx: &mut App| answer_card(cx, &name, Question::Topology, answer));
                         (SharedString::from(label), act)
                     })
                     .collect(),
@@ -5069,29 +5059,33 @@ impl Panel {
         // Задача 7: `with_permissions = false` (панель правки, `edit_card`) не считает ни то, ни другое вовсе — не затем, чтобы
         // спрятать уже посчитанное, а затем, чтобы не ходить за кодом/зачислениями/агентами там, где `card_view` всё равно их
         // отбросит (`None` ниже не кладёт `Group::Accepting`/`Group::Dialling` в список, см. докстроку `card_view`).
-        let block = with_permissions.then(|| {
-            let ui = cx.global::<Ui>();
-            let e = gui::enrollment(cx);
-            // Только ЖИВОЙ код (`live_code`): мёртвую строку показывать и
-            // предлагать передать на ту сторону нельзя (Important 1 ревью).
-            // Миг один на всё, что в этом кадре спрашивают о сроках: и код
-            // карточки, и ключ для агента.
-            let now = SystemTime::now();
-            let code = live_code(ui, e, &card_name, now);
-            // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
-            // `accepting_block` говорит про такой случай своими словами.
-            let parties = e.book.as_ref().map(|b| b.of(&c.id()));
-            let agents = agents_now(ui, conn(cx), e, &c, now);
-            accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents)
-        }).flatten();
-        let dialling = with_permissions.then(|| {
-            let partner = gui::enrollment(cx)
-                .partners
-                .iter()
-                .find(|(card, _)| card == &c.id())
-                .map(|(_, key)| crate::enroll::short_key(&key.to_string()));
-            dialling_block(&c, partner)
-        }).flatten();
+        let block = with_permissions
+            .then(|| {
+                let ui = cx.global::<Ui>();
+                let e = gui::enrollment(cx);
+                // Только ЖИВОЙ код (`live_code`): мёртвую строку показывать и
+                // предлагать передать на ту сторону нельзя (Important 1 ревью).
+                // Миг один на всё, что в этом кадре спрашивают о сроках: и код
+                // карточки, и ключ для агента.
+                let now = SystemTime::now();
+                let code = live_code(ui, e, &card_name, now);
+                // `None` — книга не прочиталась, и это НЕ «никого не зачислили»:
+                // `accepting_block` говорит про такой случай своими словами.
+                let parties = e.book.as_ref().map(|b| b.of(&c.id()));
+                let agents = agents_now(ui, conn(cx), e, &c, now);
+                accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents)
+            })
+            .flatten();
+        let dialling = with_permissions
+            .then(|| {
+                let partner = gui::enrollment(cx)
+                    .partners
+                    .iter()
+                    .find(|(card, _)| card == &c.id())
+                    .map(|(_, key)| crate::enroll::short_key(&key.to_string()));
+                dialling_block(&c, partner)
+            })
+            .flatten();
         for group in card_view(&c, shown, block, dialling) {
             // Распорка перед новым блоком — и ТОЛЬКО перед ним. Линии карточка не держит (закон окна её не требует, а на плоском
             // полотне она добавила бы границу там, где нет предмета); разделяет пустота, и разделять ей есть что только на стыке.
@@ -5156,18 +5150,22 @@ impl Panel {
                         h_flex()
                             .gap_3()
                             .child(div().flex_1().child(okta_ui::Field::new("Пользователь базы", &f.db_user).needed(wants("db_user"))))
-                            .child(div().flex_1().child(okta_ui::Field::new("Пароль", &f.db_password)
-                                    // Род — всегда: показанный пароль остаётся
-                                    // паролем и для чтения с экрана, и для
-                                    // хранилища. Скрытость — отдельно.
-                                    .secret(true)
-                                    .hidden(self.password_hidden)
-                                    .on_reveal(cx.listener(|this, hide: &bool, window, cx| {
-                                        this.password_hidden = *hide;
-                                        let field = this.fields.db_password.clone();
-                                        field.update(cx, |s, cx| s.set_masked(*hide, window, cx));
-                                        cx.notify();
-                                    })))),
+                            .child(
+                                div().flex_1().child(
+                                    okta_ui::Field::new("Пароль", &f.db_password)
+                                        // Род — всегда: показанный пароль остаётся
+                                        // паролем и для чтения с экрана, и для
+                                        // хранилища. Скрытость — отдельно.
+                                        .secret(true)
+                                        .hidden(self.password_hidden)
+                                        .on_reveal(cx.listener(|this, hide: &bool, window, cx| {
+                                            this.password_hidden = *hide;
+                                            let field = this.fields.db_password.clone();
+                                            field.update(cx, |s, cx| s.set_masked(*hide, window, cx));
+                                            cx.notify();
+                                        })),
+                                ),
+                            ),
                     );
                 }
                 // «Публикация базы» — ПОСЛЕ самой базы (находка 28 осмотра 10.11:
@@ -5270,7 +5268,8 @@ impl Panel {
                         // формы»; вторая — значок справа от поля, им здесь сделано копирование). Короткая кнопка посреди строки была третьей
                         // формой, которой не бывает.
                         col = col.child(
-                            okta_ui::Button::new("new-code", label).full()
+                            okta_ui::Button::new("new-code", label)
+                                .full()
                                 .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewCode, &card))),
                         );
                     }
@@ -5299,7 +5298,8 @@ impl Panel {
                         // поля над кнопкой, а уже разрешённые агенты работают дальше. Второго органа — вопроса или диалога —
                         // закон окна не допускает, а у группы кода не бывает и пояснений строкой.
                         col = col.child(
-                            okta_ui::Button::new("new-agent-key", REISSUE_KEY).full()
+                            okta_ui::Button::new("new-agent-key", REISSUE_KEY)
+                                .full()
                                 .tooltip(REISSUE_KEY_PRICE)
                                 .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewAgentKey, &card))),
                         );
@@ -5502,28 +5502,24 @@ impl Panel {
             // ряд-ребёнок ехал под последним полем — и на короткой форме
             // кнопки висели посреди пустоты. Поймал владелец на снимке.
             panel = panel
-                .second(okta_ui::Button::new("create-cancel", "Отмена").foot().on_click(cx.listener(
-                    move |_, _, window, cx| {
-                        // «Удалить соединение?» здесь звучало бы неверно — человек ничего не удаляет, он передумал
-                        // создавать (поправка владельца через координатора, задача 7). Исполнение то же самое
-                        // (`delete_with_question`), слова — свои (`cancel_creation_question_text`).
-                        let (message, detail) = cancel_creation_question_text(&cancel_name);
-                        delete_with_question(window, cx, &cancel_name, &message, &detail, "Да, отменить");
-                    },
-                )))
-                .action(okta_ui::Button::new("create-save", "Создать").primary().foot().on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.save_card(window, cx);
-                        this.creating = false;
-                        this.hide_password(window, cx);
-                        // Заведение КОНЧИЛОСЬ: карточка записана и дальше
-                        // читается, а не правится. Прежде снимался только
-                        // признак «только что заведена», а `expanded`
-                        // оставался, и человек получал ту же форму с
-                        // «Сохранить» — будто ничего не произошло.
-                        this.expanded = false;
-                    },
-                )))
+                .second(okta_ui::Button::new("create-cancel", "Отмена").foot().on_click(cx.listener(move |_, _, window, cx| {
+                    // «Удалить соединение?» здесь звучало бы неверно — человек ничего не удаляет, он передумал
+                    // создавать (поправка владельца через координатора, задача 7). Исполнение то же самое
+                    // (`delete_with_question`), слова — свои (`cancel_creation_question_text`).
+                    let (message, detail) = cancel_creation_question_text(&cancel_name);
+                    delete_with_question(window, cx, &cancel_name, &message, &detail, "Да, отменить");
+                })))
+                .action(okta_ui::Button::new("create-save", "Создать").primary().foot().on_click(cx.listener(|this, _, window, cx| {
+                    this.save_card(window, cx);
+                    this.creating = false;
+                    this.hide_password(window, cx);
+                    // Заведение КОНЧИЛОСЬ: карточка записана и дальше
+                    // читается, а не правится. Прежде снимался только
+                    // признак «только что заведена», а `expanded`
+                    // оставался, и человек получал ту же форму с
+                    // «Сохранить» — будто ничего не произошло.
+                    this.expanded = false;
+                })))
                 .child(content);
         } else {
             let dirty = self.dirty_now(cx);
@@ -5599,7 +5595,7 @@ impl Panel {
     /// 2 px снизу (как `input:focus` в прежнем `app.css`).
     ///
     /// Текст — всегда прижат влево. Центрирование было у «Имени» одного
-     /// Значок «копировать» справа от поля — ОДНА сборка на все три поля группы
+    /// Значок «копировать» справа от поля — ОДНА сборка на все три поля группы
     /// «Код»: код, адрес для агента, ключ для агента.
     ///
     /// Своей сборки у каждого поля быть не должно, и это не чистота ради
@@ -5640,16 +5636,16 @@ impl Panel {
     ) -> okta_ui::IconButton {
         let nothing = copied(&from.read(cx).value()).is_none();
         let from = from.clone();
-        okta_ui::IconButton::bare(id, "icons/copy.svg")
-            .tooltip(if nothing { COPY_NOTHING } else { tooltip })
-            .on_click(cx.listener(move |_, _, _, cx| {
+        okta_ui::IconButton::bare(id, "icons/copy.svg").tooltip(if nothing { COPY_NOTHING } else { tooltip }).on_click(cx.listener(
+            move |_, _, _, cx| {
                 let value = from.read(cx).value().to_string();
                 // Копировать нечего — и сказать об удаче нечем: ни буфера, ни строки журнала. Слова об этом человек прочёл
                 // подсказкой до щелчка.
                 let Some(text) = copied(&value) else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                 gui::note_line(cx, Line { kind: Kind::Ok, text: said.into() });
-            }))
+            },
+        ))
     }
 }
 
@@ -5819,9 +5815,7 @@ impl Render for Work {
             // посреди пустого места — это ровно то, для чего орган и
             // заведён. Факт — той же строкой, что у онбординга
             // (`ONBOARDING_ASK`, один носитель).
-            return okta_ui::Blank::new(ONBOARDING_ASK)
-                .note("Заведите первое плюсом у заголовка")
-                .into_any_element();
+            return okta_ui::Blank::new(ONBOARDING_ASK).note("Заведите первое плюсом у заголовка").into_any_element();
         }
 
         let current_name = cfg.current().name.clone();
@@ -5897,9 +5891,18 @@ impl Render for Work {
                             let panel = panel.clone();
                             let cfg = cfg.clone();
                             let name = name.clone();
-                            gui::ask_yes_no(window, cx, message, detail, "Да, перейти", "Остаться", true, move |window, cx| {
-                                panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
-                            });
+                            gui::ask_yes_no(
+                                window,
+                                cx,
+                                message,
+                                detail,
+                                "Да, перейти",
+                                "Остаться",
+                                true,
+                                move |window, cx| {
+                                    panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
+                                },
+                            );
                         } else {
                             panel.update(cx, |this, cx| this.select(&cfg, &name, window, cx));
                         }
@@ -6013,9 +6016,8 @@ impl Render for Head {
         // Орган добавления стоит у заголовка раздела — он относится к списку
         // целиком, а не к открытой карточке. Только на «Связи»: на прочих
         // вкладках добавлять нечего, и пустого меню не бывает.
-        let mut add_menu = Menu::new("add-link-menu")
-            .trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение"))
-            .right();
+        let mut add_menu =
+            Menu::new("add-link-menu").trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение")).right();
         for (label, role) in link::topology_answers() {
             add_menu = add_menu.item(label, move |window, cx| add_link(window, cx, role));
         }
@@ -6025,12 +6027,7 @@ impl Render for Head {
             .py_4()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .text_size(okta_ui::theme::size::SECTION)
-                    .font_weight(okta_ui::theme::weight::HEADING)
-                    .child(title),
-            )
+            .child(div().text_size(okta_ui::theme::size::SECTION).font_weight(okta_ui::theme::weight::HEADING).child(title))
             .when(tab == gui::Tab::Link, |this| this.child(add_menu))
     }
 }
@@ -6087,10 +6084,7 @@ impl Panel {
     /// разряд «две меры на один вопрос», за который этот проект себя и
     /// ругает.
     fn card_open(&self, cx: &App) -> bool {
-        gui::view(cx).tab == gui::Tab::Link
-            && self.card_shown
-            && !link::onboarding_shown(&cx.global::<Ui>().cfg)
-            && !question_waits(cx)
+        gui::view(cx).tab == gui::Tab::Link && self.card_shown && !link::onboarding_shown(&cx.global::<Ui>().cfg) && !question_waits(cx)
     }
 
     /// Карточка выбранного соединения — содержимое висячей панели.
@@ -6123,28 +6117,20 @@ impl Panel {
                 // **Главное действие карточки — в подвале САМОЙ карточки.**
                 // Прежде оно жило в общем подвале панели и гасилось у
                 // существующего соединения.
-                let main = main_button(
-                    cx.global::<Ui>(),
-                    conn(cx),
-                    gui::enrollment(cx),
-                    &self.selected,
-                    self.dirty_now(cx),
-                );
+                let main = main_button(cx.global::<Ui>(), conn(cx), gui::enrollment(cx), &self.selected, self.dirty_now(cx));
                 let busy_now = conn(cx).busy.is_some();
                 let act = main.act;
                 let subject = main.subject.clone();
                 // Пустая подпись значит, что действия НЕТ ВОВСЕ (докстрока
                 // `main_button`), и кнопки тогда не бывает.
                 let action = (!main.label.is_empty()).then(|| {
-                    okta_ui::Button::new("card-main", main.label)
-                        .primary()
-                        .foot()
-                        .enabled(act.is_some() && !busy_now)
-                        .on_click(cx.listener(move |panel, _, window, cx| {
+                    okta_ui::Button::new("card-main", main.label).primary().foot().enabled(act.is_some() && !busy_now).on_click(
+                        cx.listener(move |panel, _, window, cx| {
                             if let Some(act) = act {
                                 panel.ask(act, &subject, window, cx);
                             }
-                        }))
+                        }),
+                    )
                 });
                 read_card(&selected, |_window, cx| {
                     if let Some(panel) = cx.global::<Ui>().panel.clone() {
@@ -6363,9 +6349,7 @@ impl Panel {
                 .mark(mark_of(c.dot))
                 // «Прервать» — перед полозом, только пока можно отменить
                 // (git-обмен; cf_decompile/cf_load не прерываются).
-                .when(c.cancel, |chip| {
-                    chip.action(okta_ui::Button::new("cancel", "Прервать").on_click(|_, _, cx| gui::cancel_op(cx)))
-                })
+                .when(c.cancel, |chip| chip.action(okta_ui::Button::new("cancel", "Прервать").on_click(|_, _, cx| gui::cancel_op(cx))))
                 .switch(link.is_on())
                 .on_switch(|_, _, cx| gui::toggle_link(cx))
                 // Причина замка словами — у самого полоза, и она же стоит,
@@ -6484,13 +6468,10 @@ impl Panel {
                         )
                         // **Действия — здесь, на вкладке, кнопками во всю ширину** (закон окна, «Кнопки в карточке: ровно две формы»).
                         .child(v_flex().gap_2().children(actions.into_iter().map(|w| {
-                            okta_ui::Button::new(
-                                SharedString::from(format!("tool-{}", project_label(w))),
-                                project_label(w),
-                            )
-                            .full()
-                            .enabled(!busy_now)
-                            .on_click(move |_, window, cx| run_project_op(window, cx, w))
+                            okta_ui::Button::new(SharedString::from(format!("tool-{}", project_label(w))), project_label(w))
+                                .full()
+                                .enabled(!busy_now)
+                                .on_click(move |_, window, cx| run_project_op(window, cx, w))
                         })))
                         .when_some(empty, |this, say| this.child(okta_ui::Blank::new(say)))
                         .when_some(facts_block, |this, block| this.child(block))
@@ -6567,7 +6548,6 @@ impl Panel {
         // `editing_now` рядом с `reading_now`.
         let own_panel_now = tab == gui::Tab::Link && matches!(view, LinkView::Reading | LinkView::Editing);
 
-
         let foot_actions: AnyElement = match tab {
             // **Подвал «Связи» сюда не доходит.** Главное действие карточки
             // стоит в подвале самой карточки (`Panel::card` → `Panel::action`),
@@ -6625,9 +6605,7 @@ impl Panel {
                                     let _ = (label, w);
                                     menu
                                 }
-                                ProjectMenu::Item(label, w) => {
-                                    menu.item(label, move |window, cx| run_project_op(window, cx, w))
-                                }
+                                ProjectMenu::Item(label, w) => menu.item(label, move |window, cx| run_project_op(window, cx, w)),
                             };
                         }
                         d.children((!menu.is_empty()).then_some(menu))
@@ -6652,10 +6630,10 @@ impl Panel {
                 // приходится: кнопки «Ещё» без ответа на вопрос «а есть ли что предложить» эта отрисовка больше не умеет.
                 .child({
                     let menu = okta_ui::Menu::new("more-log").right();
-                        // «Открыть отчёт last-check.txt» убран (заказчик
-                        // 2026-10-20: зачем два пункта) — файл остаётся, на него
-                        // называет сама строка в журнале после проверки
-                        // (`Ev::Checks` в `mod.rs`).
+                    // «Открыть отчёт last-check.txt» убран (заказчик
+                    // 2026-10-20: зачем два пункта) — файл остаётся, на него
+                    // называет сама строка в журнале после проверки
+                    // (`Ev::Checks` в `mod.rs`).
                     menu.item("Открыть журнал", |_, cx| {
                         let path = cx.global::<Ui>().kit.state_path(journal::LOG_FILE);
                         gui::open_path(cx, &path);
@@ -6957,19 +6935,15 @@ mod tests {
     use super::{
         accepting_block, adopt_needed, adopt_topology, agents_now, asking_now, axis_of, axis_plan, base_here_answers, base_here_label,
         can_save, card, card_menu, card_pairs, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
-        edit_field_names, enroll_facts, estimated_card_height, estimated_edit_height, fact_rows, fields_differ,
-        folder_label, found_text, has_project_folder, issue_code, leave_question, link_menu, link_view, live_code,
-        local_access, main_button,
-        mark_of, mark_of_kind, masked_password, neighbours_to_turn_off, new_agent_key,
-        nothing_to_show, op_question, pastes_a_code, pick_face, profile_label, project_facts, project_menu, project_rows,
-        publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint, should_turn_off_current, shown_base_url,
-        shown_fields,
-        skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line, AgentRow, Agents,
-        Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, LinkView, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE,
-        COPY_NOTHING,
-        DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK,
-        PANEL_BODY_HEIGHT, REISSUE,
-        REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
+        edit_field_names, enroll_facts, estimated_card_height, estimated_edit_height, fact_rows, fields_differ, folder_label, found_text,
+        has_project_folder, issue_code, leave_question, link_menu, link_view, live_code, local_access, main_button, mark_of, mark_of_kind,
+        masked_password, neighbours_to_turn_off, new_agent_key, nothing_to_show, op_question, pastes_a_code, pick_face, profile_label,
+        project_facts, project_menu, project_rows, publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint,
+        should_turn_off_current, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions,
+        tools_subject, undecryptable_line, AgentRow, Agents, Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, LinkView, Mark,
+        ProjectMenu, AGENT_ADDRESS, AGENT_KEY, BOOK_UNREAD_NOTE, COPY_NOTHING, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD,
+        LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD, ONBOARDING_ASK, PANEL_BODY_HEIGHT, REISSUE, REISSUE_KEY, REISSUE_KEY_PRICE,
+        REISSUE_MACHINE, ROLE_UNKNOWN_NOTE,
     };
     use crate::cfg;
     use crate::cfg::{cfg_with, Connection};
@@ -7081,7 +7055,8 @@ mod tests {
             ..Connection::default()
         };
         let names: Vec<&str> = card_pairs(&there).iter().map(|p| p.what).collect();
-        for hidden in ["База", "Пользователь базы", "Пароль", "Адрес публикации", "Публикация базы"] {
+        for hidden in ["База", "Пользователь базы", "Пароль", "Адрес публикации", "Публикация базы"]
+        {
             assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
         }
         assert!(names.contains(&"Это соединение"));
@@ -7094,11 +7069,7 @@ mod tests {
     #[test]
     fn a_password_is_masked_by_a_fixed_string_not_by_its_own_length() {
         assert_eq!(masked_password(""), "", "пустой пароль — пустая строка, а не маска того, чего нет");
-        assert_eq!(
-            masked_password("секрет"),
-            masked_password("другой-секрет-гораздо-длиннее"),
-            "маска не выдаёт даже число знаков пароля"
-        );
+        assert_eq!(masked_password("секрет"), masked_password("другой-секрет-гораздо-длиннее"), "маска не выдаёт даже число знаков пароля");
         assert_ne!(masked_password("секрет"), "секрет", "пароль на экране чтения не показывается содержимым");
     }
 
@@ -7377,10 +7348,7 @@ mod tests {
         // решений: пропади любое, человек останется без ответа.
         assert_eq!(checked, 1, "ответ шлётся не из одного места, а из {checked}: взведённость придётся сторожить у каждого");
         for decision in ["Decision::Deny", "Decision::Allow"] {
-            assert!(
-                render.contains(decision),
-                "на экране вопроса нет решения `{decision}` — одна из кнопок ответа ничего не делает"
-            );
+            assert!(render.contains(decision), "на экране вопроса нет решения `{decision}` — одна из кнопок ответа ничего не делает");
         }
     }
 
@@ -7575,16 +7543,13 @@ mod tests {
     #[test]
     fn the_permission_question_is_checked_before_any_tab() {
         let body = work_render_body();
-        let question = body.find("question_waits").unwrap_or_else(|| {
-            panic!("`Work::render` не спрашивает про вопрос вовсе — заявка не нарисуется на «Связи»: {body}")
-        });
+        let question = body
+            .find("question_waits")
+            .unwrap_or_else(|| panic!("`Work::render` не спрашивает про вопрос вовсе — заявка не нарисуется на «Связи»: {body}"));
         let tab = body
             .find("gui::view(cx).tab")
             .unwrap_or_else(|| panic!("`Work::render` не разводит по вкладке — сторож остался без предмета: {body}"));
-        assert!(
-            question < tab,
-            "вкладка спрашивается раньше вопроса: заявка на «Связи» уйдёт в дерево и не покажется: {body}"
-        );
+        assert!(question < tab, "вкладка спрашивается раньше вопроса: заявка на «Связи» уйдёт в дерево и не покажется: {body}");
     }
 
     /// Пока вопрос на экране, висячей карточки нет: она закрыла бы собой и
@@ -7594,10 +7559,7 @@ mod tests {
         const SRC: &str = include_str!("panel.rs");
         let from = SRC.find("fn card_open(").expect("мера «открыта ли карточка» на месте");
         let body = strip_comments(&SRC[from..from + SRC[from..].find("\n    }").expect("конец `card_open`")]);
-        assert!(
-            body.contains("question_waits"),
-            "`card_open` не спрашивает про вопрос — карточка ляжет поверх экрана заявки: {body}"
-        );
+        assert!(body.contains("question_waits"), "`card_open` не спрашивает про вопрос — карточка ляжет поверх экрана заявки: {body}");
     }
 
     /// Своего перечня родов `Work` не заводит (брифа задачи 4: «своего
@@ -7628,7 +7590,8 @@ mod tests {
     /// становится: служебная запись перечисляется, а не судится.
     #[test]
     fn mark_of_kind_turns_a_service_line_into_no_verdict() {
-        let pairs = [(Kind::Ok, Mark::Ok), (Kind::Warn, Mark::Warn), (Kind::Fail, Mark::Bad), (Kind::Say, Mark::None), (Kind::Head, Mark::None)];
+        let pairs =
+            [(Kind::Ok, Mark::Ok), (Kind::Warn, Mark::Warn), (Kind::Fail, Mark::Bad), (Kind::Say, Mark::None), (Kind::Head, Mark::None)];
         for (k, m) in pairs {
             assert_eq!(mark_of_kind(k), m, "{k:?} обязан показываться как {m:?}");
         }
@@ -7655,7 +7618,9 @@ mod tests {
         const SRC: &str = include_str!("panel.rs");
         let product = SRC.split("#[cfg(test)]").next().expect("у panel.rs есть текст до проб");
         let product = strip_comments(product);
-        for forbidden in ["t.success", "t.warning", "t.danger", "theme.success", "theme.warning", "theme.danger", "with_animation", "Switch::new"] {
+        for forbidden in
+            ["t.success", "t.warning", "t.danger", "theme.success", "theme.warning", "theme.danger", "with_animation", "Switch::new"]
+        {
             assert!(
                 !product.contains(forbidden),
                 "в окне снова рисуют своё: «{forbidden}». Цвет состояния выводит орган из `Mark`, полосу хода рисует `okta_ui::Pace`, полоз — чип"
@@ -7674,10 +7639,7 @@ mod tests {
         // Диалог открылся, когда «Сосед» стояла первой и была текущей:
         // снимок берёт её `id()` в этот самый момент.
         let off_ids = vec![cfg.connections[0].id()];
-        assert!(
-            should_turn_off_current(&cfg.current().id(), &off_ids),
-            "пока список не сдвинулся, сравнение по id() верно и так"
-        );
+        assert!(should_turn_off_current(&cfg.current().id(), &off_ids), "пока список не сдвинулся, сравнение по id() верно и так");
 
         // Пока человек отвечал на вопрос, список сдвинулся: «Сосед» встала
         // на второе место, но осталась ТЕКУЩЕЙ — выбор человек не менял.
@@ -7759,9 +7721,14 @@ mod tests {
         let head = SRC
             .find("impl Render for Head {")
             .unwrap_or_else(|| panic!("нет сущности заголовка раздела — слот `Shell::work_head` некому заполнить"));
-        let head = &SRC[head..head + SRC[head..].find("
+        let head = &SRC[head..head
+            + SRC[head..]
+                .find(
+                    "
 }
-").expect("конец `impl Render for Head`")];
+",
+                )
+                .expect("конец `impl Render for Head`")];
         assert!(
             head.contains("add-link-trigger"),
             "органа добавления нет в заголовке раздела: пустой список останется экраном без выхода: {head}"
@@ -7787,12 +7754,10 @@ mod tests {
     #[test]
     fn the_question_on_screen_is_one_measure_for_everyone() {
         const SRC: &str = include_str!("panel.rs");
-        let code: String = SRC
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("
-");
+        let code: String = SRC.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join(
+            "
+",
+        );
         assert!(
             code.contains("fn question_waits("),
             "общей меры «на экране вопрос» нет вовсе — спрашивающие снова напишут по своему условию"
@@ -7807,21 +7772,27 @@ mod tests {
             tail[..tail.find(to).unwrap_or(tail.len())].to_string()
         };
         for (what, from, to) in [
-            ("середина", "let Some(panel) = self.0.upgrade() else { return div().into_any_element() };", "let cfg = cx.global::<Ui>().cfg.clone();"),
-            ("слот карточки", "fn card_open(", "
-    }"),
-            ("слот заголовка", "Shell::new(self.work.clone())", "
-    }"),
+            (
+                "середина",
+                "let Some(panel) = self.0.upgrade() else { return div().into_any_element() };",
+                "let cfg = cx.global::<Ui>().cfg.clone();",
+            ),
+            (
+                "слот карточки",
+                "fn card_open(",
+                "
+    }",
+            ),
+            (
+                "слот заголовка",
+                "Shell::new(self.work.clone())",
+                "
+    }",
+            ),
         ] {
             let body = cut(from, to);
-            assert!(
-                !body.contains("asking_now("),
-                "{what} спрашивает `asking_now` напрямую вместо общей меры `question_waits`: {body}"
-            );
-            assert!(
-                body.contains("question_waits(") || body.contains("asking"),
-                "{what} не спрашивает про вопрос вовсе: {body}"
-            );
+            assert!(!body.contains("asking_now("), "{what} спрашивает `asking_now` напрямую вместо общей меры `question_waits`: {body}");
+            assert!(body.contains("question_waits(") || body.contains("asking"), "{what} не спрашивает про вопрос вовсе: {body}");
         }
     }
 
@@ -7830,14 +7801,17 @@ mod tests {
     fn the_section_head_hides_while_a_question_waits() {
         const SRC: &str = include_str!("panel.rs");
         let from = SRC.find("Shell::new(self.work.clone())").expect("сборка оболочки на месте");
-        let body = &SRC[from..from + SRC[from..].find("
-    }").expect("конец сборки оболочки")];
-        let body: String = body
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("
-");
+        let body = &SRC[from..from
+            + SRC[from..]
+                .find(
+                    "
+    }",
+                )
+                .expect("конец сборки оболочки")];
+        let body: String = body.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join(
+            "
+",
+        );
         assert!(
             body.contains(".when(!asking, |shell| shell.work_head("),
             "слот заголовка заполняется безусловно: над вопросом останутся имя раздела и плюс, которым заводят соединение: {body}"
@@ -7866,8 +7840,12 @@ mod tests {
         let keys: Vec<&str> = {
             let at = NEED.find("pub fn key(self)").expect("словарь ключей на месте");
             let tail = &NEED[at..];
-            tail[..tail.find("
-    }").expect("конец `fn key`")]
+            tail[..tail
+                .find(
+                    "
+    }",
+                )
+                .expect("конец `fn key`")]
                 .lines()
                 .filter_map(|line| {
                     let line = line.trim();
@@ -7879,13 +7857,14 @@ mod tests {
         let card = {
             let at = SRC.find("fn link_card(").expect("отрисовка карточки на месте");
             let tail = &SRC[at..];
-            &tail[..tail.find("
-    }").expect("конец `link_card`")]
+            &tail[..tail
+                .find(
+                    "
+    }",
+                )
+                .expect("конец `link_card`")]
         };
-        let lost: Vec<&str> = keys
-            .into_iter()
-            .filter(|key| !card.contains(&format!("wants(\"{key}\")")))
-            .collect();
+        let lost: Vec<&str> = keys.into_iter().filter(|key| !card.contains(&format!("wants(\"{key}\")"))).collect();
         assert!(
             lost.is_empty(),
             "дело может назвать эти поля незаполненными, а карточка им этого не говорит: {lost:?} — подсветка обязательных у них потеряна"
@@ -7905,34 +7884,34 @@ mod tests {
     #[test]
     fn a_revealed_password_does_not_travel_to_the_next_card() {
         const SRC: &str = include_str!("panel.rs");
-        let code: String = SRC
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("
-");
-        assert!(
-            code.contains("fn hide_password("),
-            "помощника, прячущего пароль, нет — прятать его станут по месту и однажды забудут"
+        let code: String = SRC.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join(
+            "
+",
         );
+        assert!(code.contains("fn hide_password("), "помощника, прячущего пароль, нет — прятать его станут по месту и однажды забудут");
         // Скрытость ставят РОВНО ДВОЕ: глазок (по просьбе человека) и
         // помощник (когда уходят из правки). Третий зов — это второе
         // написание того же правила, и оно разойдётся с признаком окна.
         //
         // Считается продуктовая половина файла, без проб: их собственные
         // упоминания имени — не зовы.
-        let product = &code[..code.rfind("#[cfg(test)]
-mod tests {").expect("модуль проб на месте")];
+        let product = &code[..code
+            .rfind(
+                "#[cfg(test)]
+mod tests {",
+            )
+            .expect("модуль проб на месте")];
         let direct = product.matches("set_masked(").count();
-        assert_eq!(
-            direct, 2,
-            "`set_masked` зовут {direct} раз вместо двух (глазок и помощник): лишний зов разойдётся с признаком окна"
-        );
+        assert_eq!(direct, 2, "`set_masked` зовут {direct} раз вместо двух (глазок и помощник): лишний зов разойдётся с признаком окна");
         let helper = {
             let at = product.find("fn hide_password(").expect("помощник на месте");
             let tail = &product[at..];
-            &tail[..tail.find("
-    }").expect("конец помощника")]
+            &tail[..tail
+                .find(
+                    "
+    }",
+                )
+                .expect("конец помощника")]
         };
         assert!(
             helper.contains("set_masked(true,"),

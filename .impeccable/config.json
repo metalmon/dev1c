@@ -1,0 +1,125 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "design-system-font",
+        "value": "text\",system-ui,sans-serif",
+        "createdAt": "2026-12-22T21:23:08.417Z",
+        "reason": "стек ровно тот, что объявлен в okta-ui/DESIGN.md (Golos Text, system-ui, sans-serif); сам DESIGN.md лежит в отдельном репозитории github.com/metalmon/okta-ui и детектору в dev1C не виден"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/reference.html"
+        ],
+        "createdAt": "2026-12-22T21:40:19.835Z",
+        "reason": "caption text sits on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "jetbrains mono",
+        "createdAt": "2026-12-22T21:48:58.111Z",
+        "reason": "mono_font.family of the Okta theme; declared in theme/okta.json"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/okta-idiom.html"
+        ],
+        "createdAt": "2026-12-22T21:48:58.308Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/widths-okta.html"
+        ],
+        "createdAt": "2026-12-22T22:03:14.951Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/densest.html"
+        ],
+        "createdAt": "2026-12-22T22:06:06.522Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/states.html"
+        ],
+        "createdAt": "2026-12-22T22:17:58.584Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/permissions.html"
+        ],
+        "createdAt": "2026-12-22T22:53:44.617Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/title-edit.html"
+        ],
+        "createdAt": "2026-12-22T22:56:10.730Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "golos text",
+        "createdAt": "2026-12-22T22:59:59.094Z",
+        "reason": "font.family of the Okta theme; declared in okta-ui theme/okta.json"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/zzz-index.html"
+        ],
+        "createdAt": "2026-12-22T23:01:44.849Z",
+        "reason": "index sits on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/zzzz-dialogs.html"
+        ],
+        "createdAt": "2026-12-22T23:05:47.824Z",
+        "reason": "captions sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/zzzzz-palette.html"
+        ],
+        "createdAt": "2026-12-22T23:11:27.793Z",
+        "reason": "captions and measurement table sit on the companion dark frame; detector assumes a light ground"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/170611-1797974156/content/zzzzzz-focus.html"
+        ],
+        "createdAt": "2026-12-22T23:21:10.800Z",
+        "reason": "state captions and companion captions sit on the dark frame; detector assumes a light ground"
+      }
+    ]
+  }
+}

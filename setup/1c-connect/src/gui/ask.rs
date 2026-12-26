@@ -256,7 +256,6 @@ fn term_words(left: Duration) -> String {
     format!("Ответить можно ещё {m} {}.", minutes(m))
 }
 
-
 fn minutes(n: u64) -> &'static str {
     plural(n, "минуту", "минуты", "минут")
 }

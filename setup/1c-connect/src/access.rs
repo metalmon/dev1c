@@ -157,11 +157,15 @@ pub enum Edge {
     Mine { base: BaseId, holder: Holder },
     /// Чужая база — ближний конец чужой. Ни каталога, ни пароля тут нет: править чужую базу невыразимо, а не запрещено.
     Theirs {
-        /// Отпечаток владельца базы.
+        /// Отпечаток владельца базы — ЕДИНСТВЕННОЕ проверенное тождество этого конца.
         owner: EndpointId,
+        /// Как назвал себя сам компьютер владельца. Строка чужая и непроверенная — проверенное здесь только `owner`, — и на экране она стоит **в кавычках** именно поэтому; пометки рядом не бывает, кавычки и есть пометка.
+        ///
+        /// **Поле обязано лежать ЗДЕСЬ, а не в книге зачислений.** Экран называет чужую машину самоназванием и отпечатком (замысел, раздел 8), и взять самоназвание больше неоткуда: `enrolled::Book` уходит задачей 6, а оставить её жить ради одних только имён значило бы оставить второго носителя того же отношения — ровно то, что этот снос сносит. Тот же разбор и тот же довод, что у `Holder::Party::says_name`: у двух концов ребра поля зеркальные, и зеркальность не случайна.
+        says_owner: String,
         /// Номер базы У ВЛАДЕЛЬЦА — в моё пространство имён он не переводится.
         their_base: BaseId,
-        /// Как владелец назвал свою базу. Строка чужая, потому и `says_`.
+        /// Как владелец назвал свою базу. Строка чужая и непроверенная по тому же доводу, что `says_owner`.
         says_base: String,
         /// ПАМЯТКА о выданном мне. Правду о нём знает дверь владельца; расходиться они могут, и спор решается её ответом, а не этим полем.
         allowed: Abilities,
@@ -201,8 +205,8 @@ impl Edge {
                     )
                 }
             },
-            Edge::Theirs { owner, their_base, says_base, .. } => {
-                format!("доступ к базе «{says_base}» №{} на компьютере с отпечатком {}", their_base.0, short(owner))
+            Edge::Theirs { owner, says_owner, their_base, says_base, .. } => {
+                format!("доступ к базе «{says_base}» №{} на компьютере «{says_owner}» (отпечаток {})", their_base.0, short(owner))
             }
         }
     }
@@ -287,31 +291,35 @@ impl AccessBook {
         let mut undecryptable = Vec::new();
         let bases: Vec<Base> = file.base.into_iter().map(|row| row.into_base(store, &mut undecryptable)).collect();
 
+        // Номер записи у каждого ребра ОДИН и считается здесь — по порядку строк в файле, до всякого отсева. Человек, которого отказ посылает
+        // к записи, смотрит в ФАЙЛ, и второй счёт (по месту в отфильтрованной памяти) послал бы его не туда: истёкший код выше по файлу
+        // сдвигает все номера под собой. Поэтому номер едет рядом с ребром до самого отказа, а в книгу не попадает — там он не нужен.
         let now = SystemTime::now();
-        let mut edges: Vec<Edge> = Vec::with_capacity(file.edge.len());
-        for (no, row) in file.edge.into_iter().enumerate() {
-            let edge = row.into_edge(no + 1)?;
+        let mut found: Vec<(usize, Edge)> = Vec::with_capacity(file.edge.len());
+        for (at, row) in file.edge.into_iter().enumerate() {
+            let no = at + 1;
+            let edge = row.into_edge(no)?;
             if let Edge::Mine { holder: Holder::Awaited { good_until, .. }, .. } = &edge {
                 if *good_until <= now {
                     continue;
                 }
             }
-            edges.push(edge);
+            found.push((no, edge));
         }
 
-        let mut index: HashMap<EdgeKey, usize> = HashMap::with_capacity(edges.len());
-        for (at, edge) in edges.iter().enumerate() {
-            if let Some(first) = index.insert(edge.key(), at) {
+        let mut index: HashMap<EdgeKey, usize> = HashMap::with_capacity(found.len());
+        for (place, (no, edge)) in found.iter().enumerate() {
+            if let Some(first) = index.insert(edge.key(), place) {
                 return Err(format!(
-                    "в файле доступа {} дважды описан {}: записи доступа {} и {}. Оставьте одну — права доступа у этих записей могут быть разными, и выбрать за вас мы не вправе.",
+                    "в файле доступа {} дважды описан {}: записи доступа {} и {no}. Оставить нужно одну: права доступа у этих записей могут быть разными, и выбор между ними программе не принадлежит.",
                     path.display(),
                     edge.place_words(),
-                    first + 1,
-                    at + 1
+                    found[first].0,
                 ));
             }
         }
 
+        let edges: Vec<Edge> = found.into_iter().map(|(_, edge)| edge).collect();
         Ok(AccessBook { path, bases, edges, index, working: file.working.into(), undecryptable })
     }
 
@@ -410,104 +418,115 @@ struct BookFile {
     edge: Vec<EdgeRow>,
 }
 
-/// Запечатанное значение — пароль, каким он лежит на диске.
+/// Запечатанный пароль живёт ОТДЕЛЬНЫМ подмодулем, и это единственное место во всём файле, откуда до его содержимого можно дотянуться.
 ///
-/// **Открытого текста внутрь не попадает ни одной дорогой.** Поле приватное, конструктора из строки нет, а из `serde` сюда приходит только то, что уже записано в файле. Единственный способ ЗАВЕСТИ такое значение — `secrets::Store::seal`; появится он тогда же, когда появится писатель книги (задача 2), и другого пути ему не оставлено нарочно: именно так открытый пароль однажды и оказывался в файле — не злым умыслом, а тем, что поле было обычной строкой.
-#[derive(Debug, Clone, Serialize)]
-#[serde(transparent)]
-struct Sealed(String);
-
-/// Единственные слова отказа для этого поля — ПОСТОЯННЫЕ, без значения из файла.
+/// **Чем куплено (круг починки 3, Important ревью).** Докстрока обещала больше, чем давал код: «открытого текста внутрь не попадает ни одной дорогой, конструктора из строки нет» — а поле было видно всему `access.rs`, и `Sealed(пароль)` там собирался и компилировался. Писателя книги (задача 2) напишут в ЭТОМ же файле, и прочтёт он ровно ту докстроку, которую код не держал. Подмодуль делает обещание правдой устройством: поле видно только изнутри, конструктора из открытого текста нет вовсе, а появится он — появится здесь, рядом с этими словами, и только через `secrets::Store::seal`.
 ///
-/// **Чем куплено (круг починки 2, находка ревью безопасности).** Отрывок исходной строки из отказа убрали (`parse_refusal`), а значение пришло вторым путём: сообщение `serde` об ошибке типа несёт его само — «invalid type: integer `12345678`, expected a string». Пароль из одних цифр человек запишет без кавычек не нарочно, а потому что toml это позволяет, — и отказ с его паролем уедет на экран и в журнал.
-///
-/// Чинить осмотром каждого сообщения нельзя: сообщений у `serde` много, и следующее напишут не здесь. Поэтому путь закрыт УСТРОЙСТВОМ — своим посетителем (ниже), который на всякий нестроковый вид значения отвечает этой строкой. Сообщения `serde` про это поле после этого не бывает вовсе.
-const A_PASSWORD_MUST_BE_A_QUOTED_STRING: &str = "db_password обязан быть строкой в кавычках";
+/// Так открытый пароль однажды и оказывался в файле: не умыслом, а тем, что поле было обычной строкой, до которой дотягивался всякий.
+mod sealed {
+    use serde::{Deserialize, Serialize};
 
-impl<'de> Deserialize<'de> for Sealed {
-    /// Разбор идёт через `deserialize_any`, а не `deserialize_str`, и это существенно: попроси мы у `toml` сразу строку — об ошибке типа сказал бы ОН, своими словами и со значением внутри, и посетитель до этого не дожил бы. С `deserialize_any` всякое прочитанное значение приходит сюда, и отвечаем на него мы.
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Sealed, D::Error> {
-        d.deserialize_any(SealedVisitor)
-    }
-}
+    /// Запечатанное значение — пароль, каким он лежит на диске. Внутрь попадает только то, что уже записано в файле: единственный путь сюда — `Deserialize` ниже.
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(transparent)]
+    pub struct Sealed(String);
 
-/// Посетитель запечатанного значения: строку берёт, на всё остальное отвечает одним и тем же текстом.
-///
-/// Отвергнуты ВСЕ нестроковые виды поимённо, а не только те, чьё умолчание `serde` печатает со значением. Разбирать, какое из умолчаний значение несёт, а какое нет, — это осмотр, который переживёт ровно до следующей версии `serde`; здесь правило одно на все виды, и проверять в нём нечего.
-struct SealedVisitor;
-
-impl<'de> serde::de::Visitor<'de> for SealedVisitor {
-    type Value = Sealed;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(A_PASSWORD_MUST_BE_A_QUOTED_STRING)
-    }
-
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Sealed, E> {
-        Ok(Sealed(v.to_string()))
-    }
-
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_u128<E: serde::de::Error>(self, _: u128) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_char<E: serde::de::Error>(self, _: char) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_none<E: serde::de::Error>(self) -> Result<Sealed, E> {
-        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
-        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
-        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-
-    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
-        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
-    }
-}
-
-impl Sealed {
-    /// Распечатывает пароль хранилищем. `field` — имя поля, то же, что было у `seal`: без него шифртексты двух полей одного файла взаимозаменяемы (см. `secrets::Store::seal`).
+    /// Единственные слова отказа для этого поля — ПОСТОЯННЫЕ, без значения из файла.
     ///
-    /// Значение без префикса `secrets::PREFIX` возвращается как есть — так устроен `Store::open`, и это сознательно: владелец, заполнивший `access.toml` руками, пишет пароль открытым, и первая же запись книги его запечатает. Миграцией это не является — старых файлов у этой книги не бывает вовсе.
-    fn open(&self, store: &crate::secrets::Store) -> Result<String, crate::secrets::OpenError> {
-        store.open("db_password", &self.0)
+    /// **Чем куплено (круг починки 2, находка ревью безопасности).** Отрывок исходной строки из отказа убрали (`parse_refusal`), а значение пришло вторым путём: сообщение `serde` об ошибке типа несёт его само — «invalid type: integer `12345678`, expected a string». Пароль из одних цифр человек запишет без кавычек не нарочно, а потому что toml это позволяет, — и отказ с его паролем уедет на экран и в журнал.
+    ///
+    /// Чинить осмотром каждого сообщения нельзя: сообщений у `serde` много, и следующее напишут не здесь. Поэтому путь закрыт УСТРОЙСТВОМ — своим посетителем (ниже), который на всякий нестроковый вид значения отвечает этой строкой. Сообщения `serde` про это поле после этого не бывает вовсе.
+    const A_PASSWORD_MUST_BE_A_QUOTED_STRING: &str = "db_password обязан быть строкой в кавычках";
+
+    impl<'de> Deserialize<'de> for Sealed {
+        /// Разбор идёт через `deserialize_any`, а не `deserialize_str`, и это существенно: попроси мы у `toml` сразу строку — об ошибке типа сказал бы ОН, своими словами и со значением внутри, и посетитель до этого не дожил бы. С `deserialize_any` всякое прочитанное значение приходит сюда, и отвечаем на него мы.
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Sealed, D::Error> {
+            d.deserialize_any(SealedVisitor)
+        }
+    }
+
+    /// Посетитель запечатанного значения: строку берёт, на всё остальное отвечает одним и тем же текстом.
+    ///
+    /// Отвергнуты ВСЕ нестроковые виды поимённо, а не только те, чьё умолчание `serde` печатает со значением. Разбирать, какое из умолчаний значение несёт, а какое нет, — это осмотр, который переживёт ровно до следующей версии `serde`; здесь правило одно на все виды, и проверять в нём нечего.
+    struct SealedVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for SealedVisitor {
+        type Value = Sealed;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(A_PASSWORD_MUST_BE_A_QUOTED_STRING)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Sealed, E> {
+            Ok(Sealed(v.to_string()))
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_u128<E: serde::de::Error>(self, _: u128) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_char<E: serde::de::Error>(self, _: char) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Sealed, E> {
+            Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+            Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+            Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+
+        fn visit_enum<A: serde::de::EnumAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+            Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+        }
+    }
+
+    impl Sealed {
+        /// Распечатывает пароль хранилищем.
+        ///
+        /// Имя поля (`"db_password"`) зашито здесь, а не спрашивается у вызывающего, и это сознательно: хранилище подмешивает имя как связанные данные, и шифртекст, запечатанный под одним именем, под другим не откроется (`secrets::Store::seal`). Будь имя доводом, запись и чтение могли бы назвать его по-разному — две меры одного имени, расходящиеся молча. Поле здесь одно, значит и имя одно, и живёт оно в одной строке кода.
+        ///
+        /// Значение без префикса `secrets::PREFIX` возвращается как есть — так устроен `Store::open`, и это сознательно: владелец, заполнивший `access.toml` руками, пишет пароль открытым, и первая же запись книги его запечатает. Миграцией это не является — старых файлов у этой книги не бывает вовсе.
+        pub fn open(&self, store: &crate::secrets::Store) -> Result<String, crate::secrets::OpenError> {
+            store.open("db_password", &self.0)
+        }
     }
 }
+
+use sealed::Sealed;
 
 /// Информационная база на диске: то же, что `Base`, но с запечатанным паролем.
 ///
@@ -617,6 +636,7 @@ enum EdgeRow {
     },
     Owner {
         owner: EndpointId,
+        says_owner: String,
         their_base: BaseId,
         says_base: String,
         allowed: Abilities,
@@ -646,8 +666,8 @@ impl EdgeRow {
                     holder: Holder::Awaited { code_hash, good_until: UNIX_EPOCH + Duration::from_secs(good_until), allowed },
                 }
             }
-            EdgeRow::Owner { owner, their_base, says_base, allowed, used, project } => {
-                Edge::Theirs { owner, their_base, says_base, allowed, used, project }
+            EdgeRow::Owner { owner, says_owner, their_base, says_base, allowed, used, project } => {
+                Edge::Theirs { owner, says_owner, their_base, says_base, allowed, used, project }
             }
         })
     }
@@ -954,5 +974,188 @@ db_password = 12345678
         let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("пароль без кавычек — беда файла");
         assert!(!refusal.contains("12345678"), "значение из файла в отказ не уходит ни одним путём: {refusal}");
         assert!(refusal.contains("db_password"), "но поле отказ называет — иначе человеку нечего искать: {refusal}");
+    }
+
+    /// Главная ветвь: умение в наборе — это «да», умения в наборе нет — это «не разрешено», и названо ИМЕННО ТО, чего не хватило.
+    ///
+    /// Чем опасен случай: это единственный ответчик замысла, и до этой пробы его «да» держалось на чтении глазами — подмени тело `can` на «приостановлен или нет доступа», и все прежние пробы остались бы зелёными (Important ревью круга 3). Держится здесь обе стороны ответа и оба держателя сразу: у `Me` набор лежит в самом варианте, у `Party` — внутри состояния права, и ответ обязан не зависеть от того, где он лежит. Имя недостающего права в приговоре — не украшение: «не разрешено» без имени не говорит человеку, о чём просить владельца.
+    #[test]
+    fn an_ability_in_the_set_answers_yes_and_one_outside_it_is_named() {
+        let key = a_key(5);
+        let dir = stand(
+            "yes-and-no",
+            &format!(
+                r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+
+[[edge]]
+holder = "me"
+base = 1
+allowed = ["read_data", "read_configuration"]
+
+[[edge]]
+holder = "party"
+base = 1
+key = "{key}"
+says_name = "ноутбук"
+right = "acts"
+allowed = ["read_data"]
+"#
+            ),
+        );
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("обычная книга");
+
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadConfiguration), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::WriteData), Verdict::NotAllowed(Ability::WriteData));
+        assert_eq!(
+            book.can(&Identity::Me, BaseId(1), Ability::DumpConfiguration),
+            Verdict::NotAllowed(Ability::DumpConfiguration),
+            "приговор называет то умение, о котором спросили, а не первое попавшееся"
+        );
+
+        assert_eq!(
+            book.can(&Identity::Key(key), BaseId(1), Ability::ReadData),
+            Verdict::Yes,
+            "у стороны набор лежит внутри состояния права"
+        );
+        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles), Verdict::NotAllowed(Ability::ProjectFiles));
+        assert_eq!(
+            book.can(&Identity::Key(a_key(6)), BaseId(1), Ability::ReadData),
+            Verdict::NoAccess,
+            "чужой отпечаток не подбирает чужое ребро: ключ — пара, а не один номер базы"
+        );
+    }
+
+    /// Отказ о повторе ключа считает записи ФАЙЛА, а не места в памяти.
+    ///
+    /// Чем опасен случай: истёкший код до памяти не доживает, и нумерация по отфильтрованному списку сдвигается — человека с «записи доступа 1 и 2» послали бы к строкам 2 и 3, то есть мимо. Мера на один вопрос обязана остаться одна: номер считается по порядку строк файла, до всякого отсева, и он же едет в отказ. Истёкшая строка стоит здесь ПЕРВОЙ нарочно — без неё проба прошла бы и при двух счётах.
+    #[test]
+    fn the_refusal_about_a_double_key_counts_rows_of_the_file_not_of_memory() {
+        let key = a_key(7);
+        let dir = stand(
+            "shifted",
+            &format!(
+                r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+
+[[edge]]
+holder = "awaited"
+base = 1
+code_hash = "{}"
+good_until = 1
+allowed = ["read_data"]
+
+[[edge]]
+holder = "party"
+base = 1
+key = "{key}"
+says_name = "ноутбук"
+right = "acts"
+allowed = ["read_data"]
+
+[[edge]]
+holder = "party"
+base = 1
+key = "{key}"
+says_name = "ноутбук"
+right = "paused"
+allowed = ["read_data"]
+"#,
+                "ef".repeat(32)
+            ),
+        );
+        let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("повтор ключа обязан остановить чтение");
+        assert!(
+            refusal.contains("записи доступа 2 и 3"),
+            "названы записи ФАЙЛА: истёкший код выше по файлу нумерацию не сдвигает: {refusal}"
+        );
+    }
+
+    /// Неизвестный ключ в строке ребра отвергается, и отказ называет его.
+    ///
+    /// Чем опасен случай: миграций мы не пишем, и старые ключи умершей модели (`mode`, `role`, `base_here`) обязаны отвергаться с называнием новых. Держит это `deny_unknown_fields`, но на ВНУТРЕННЕ ТЕГИРОВАННОМ перечислении его поведение неочевидно: тег читается отдельным проходом, и легко было бы получить молчаливое проглатывание чужих ключей вместо отказа. Проверено живьём, а не прочитано по документации.
+    #[test]
+    fn an_unknown_key_in_an_edge_is_refused_by_name() {
+        let dir = stand(
+            "unknown-key",
+            r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+
+[[edge]]
+holder = "me"
+base = 1
+mode = "tunnel"
+allowed = ["read_data"]
+"#,
+        );
+        let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("ключ умершей модели обязан быть отвергнут");
+        assert!(refusal.contains("mode"), "отказ называет неизвестный ключ — иначе человек не поймёт, что править: {refusal}");
+    }
+
+    /// Чужое ребро читается целиком: оба имени, оба набора и каталог моей копии.
+    ///
+    /// Чем опасен случай: у чужого ребра полей больше, чем у любого другого, и ни одно из них не участвует в `может` — значит молчаливая потеря поля при разборе не упала бы ни на одной другой пробе. Самоназвание владельца особенно: без него экран не сможет назвать чужую машину, и задачам 2–6 пришлось бы оставить книгу зачислений вторым носителем имён (находка 0 ревью круга 3).
+    #[test]
+    fn a_foreign_edge_is_read_with_both_names_and_both_sets() {
+        let owner = a_key(11);
+        let dir = stand(
+            "foreign-edge",
+            &format!(
+                r#"
+[[edge]]
+holder = "owner"
+owner = "{owner}"
+says_owner = "станция"
+their_base = 2
+says_base = "Торговля"
+allowed = ["read_data", "write_data"]
+used = ["read_data"]
+project = 'C:\proj\trade'
+"#
+            ),
+        );
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("чужое ребро — обычная запись книги");
+        let Some(Edge::Theirs { owner: read_owner, says_owner, their_base, says_base, allowed, used, project }) = book.edges().first()
+        else {
+            panic!("чужое ребро обязано прочитаться своим вариантом");
+        };
+        assert_eq!(*read_owner, owner);
+        assert_eq!(says_owner, "станция");
+        assert_eq!(*their_base, BaseId(2));
+        assert_eq!(says_base, "Торговля");
+        assert_eq!(allowed.len(), 2, "памятка о выданном");
+        assert_eq!(used, &Abilities::from([Ability::ReadData]), "самоограничение держателя — набор отдельный, и он уже выданного");
+        assert_eq!(project, r"C:\proj\trade");
+        assert!(book.bases().is_empty(), "чужой базы как записи не бывает вовсе — только дальний конец ребра");
+    }
+
+    /// Ссылка «подключена» читается во всех трёх своих состояниях.
+    ///
+    /// Чем опасен случай: три состояния выражены ОДНОЙ строкой файла — раздела нет, отпечатка нет, отпечаток есть, — и отличает их не отдельный ключ, а наличие полей. Ошибись разбор, и «агенты не подключены» стало бы неотличимо от «подключены к своей базе №0»; второй ключ «подключена ли» завёл бы второго носителя и мог бы спорить с номером.
+    #[test]
+    fn the_working_link_reads_as_none_mine_or_theirs() {
+        let owner = a_key(13);
+        let none = stand("working-none", "");
+        assert_eq!(
+            AccessBook::open(&none, &crate::secrets::Store::file(&none)).unwrap().working(),
+            Working::None,
+            "раздела нет — агенты не подключены"
+        );
+
+        let mine = stand("working-mine", "[working]\nbase = 3\n");
+        assert_eq!(AccessBook::open(&mine, &crate::secrets::Store::file(&mine)).unwrap().working(), Working::Mine(BaseId(3)));
+
+        let theirs = stand("working-theirs", &format!("[working]\nbase = 2\nowner = \"{owner}\"\n"));
+        assert_eq!(AccessBook::open(&theirs, &crate::secrets::Store::file(&theirs)).unwrap().working(), Working::Theirs(owner, BaseId(2)));
     }
 }

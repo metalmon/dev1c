@@ -74,8 +74,12 @@ pub struct Ask {
     /// прав на неё экран не обещает вовсе (закон окна, «Имя компьютера над колонкой стоит, только если оно правда известно»).
     /// Выдумать тут «только чтение» значило бы объяснить человеку запрет, которого никто не ставил.
     pub means: Vec<String>,
-    /// Ждут ли ответа другие запросы. Вопрос на экране всё равно один (закон): второй закрыл бы собою первый.
-    pub queue: Option<String>,
+    /// Сколько ещё заявок ждёт ответа КРОМЕ этой. Вопрос на экране всё равно один (закон): второй закрыл бы собою первый.
+    ///
+    /// Числом, а не готовой строкой: строку о очереди составляет орган ящика
+    /// (`okta_ui::Ask::queued`) — вместе со склонением. Две копии одной фразы
+    /// расходятся на первой же правке слова.
+    pub others: usize,
     /// Сколько осталось на ответ — срок ЗАЯВКИ (`enroll::DECISION`), а не срок двери (`guest::RECEPTION`). Смешивать их нельзя:
     /// человек отвечает на заявку.
     pub term: String,
@@ -112,7 +116,6 @@ pub fn armed(shown_for: Duration) -> bool {
 /// `others` — сколько ещё заявок ждёт ответа КРОМЕ этой; `left` — остаток срока этой (`Pending::left`).
 pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
     let print = r.who.short();
-    let queue = (others > 0).then(|| format!("Следом ждут ответа ещё {others} {}. О них спросят после этого.", requests(others)));
     let term = term_words(left);
     match &r.about {
         // Гость: карточки у него нет вовсе, и просит он ту базу, которая открыта сейчас. Имени у него тоже нет — его протокол
@@ -126,7 +129,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 right: base_party(Some(crate::cfg::base_name(&c.base_path))),
                 toward: Toward::Base,
                 means: vec![rights_here("агент", cfg.may_write(c))],
-                queue,
+                others,
                 term,
             }
         }
@@ -167,7 +170,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 right: base_party(base),
                 toward: Toward::Base,
                 means: here.map(|c| vec![rights_here(AGENT_CLIENT, cfg.may_write(c))]).unwrap_or_default(),
-                queue,
+                others,
                 term,
             }
         }
@@ -188,7 +191,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                     right: base_party(Some(name)),
                     toward: Toward::Base,
                     means: vec![rights_here("агенты того компьютера", here.is_some_and(|c| cfg.may_write(c)))],
-                    queue,
+                    others,
                     term,
                 }
             } else {
@@ -204,7 +207,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                         "После разрешения агенты этого компьютера смогут работать с базой на том компьютере.".into(),
                         "Только чтение или чтение и запись — решает тот, у кого стоит база.".into(),
                     ],
-                    queue,
+                    others,
                     term,
                 }
             }
@@ -253,16 +256,15 @@ fn term_words(left: Duration) -> String {
     format!("Ответить можно ещё {m} {}.", minutes(m))
 }
 
-/// Русское число: «1 запрос», «2 запроса», «5 запросов».
-fn requests(n: usize) -> &'static str {
-    plural(n as u64, "запрос", "запроса", "запросов")
-}
 
 fn minutes(n: u64) -> &'static str {
     plural(n, "минуту", "минуты", "минут")
 }
 
-fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+/// `pub(crate)`, а не частной: задача 4 плана «Окно в okta-ui» склоняет тот
+/// же счёт у подписи узла дерева соединений (`link::kind_note`) — второй
+/// функции русского склонения рядом не заводим.
+pub(crate) fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     let (last, two) = (n % 10, n % 100);
     if (11..=14).contains(&two) {
         return many;
@@ -307,7 +309,7 @@ mod tests {
         assert_eq!(a.right.what.as_deref(), Some("база"));
         assert_eq!(a.toward, Toward::Base, "стрелка смотрит на базу");
         assert_eq!(a.term, "Ответить можно ещё 4 минуты.", "срок ЗАЯВКИ, а не двери");
-        assert!(a.queue.is_none(), "у гостя очереди не бывает: второго незнакомца дверь не принимает");
+        assert_eq!(a.others, 0, "у гостя очереди не бывает: второго незнакомца дверь не принимает");
         for word in ["оттуда", "отсюда", "пойд", "просится", "второй компьютер", "со второго"]
         {
             let all = format!("{} {} {:?} {:?}", a.event, a.means.join(" "), a.left, a.right).to_lowercase();
@@ -327,12 +329,16 @@ mod tests {
 
     /// **Очередь — строка внутри вопроса, а не второй вопрос** (находка владельца 8.12: второй полноэкранный вопрос закрыл бы
     /// собою первый, и совет «сначала ответьте на первый» стало бы нечем исполнить).
+    ///
+    /// Проверяется СЧЁТ, а не слова: саму строку (вместе со склонением)
+    /// составляет орган ящика (`okta_ui::Ask::queued`), и второй копии этой
+    /// фразы здесь не заводится.
     #[test]
     fn a_queue_is_a_line_inside_the_question() {
         let one = ask_of(&guest(7), &cfg_with_base(true, true), 1, Duration::from_secs(300));
-        assert_eq!(one.queue.as_deref(), Some("Следом ждут ответа ещё 1 запрос. О них спросят после этого."));
+        assert_eq!(one.others, 1);
         let five = ask_of(&guest(7), &cfg_with_base(true, true), 5, Duration::from_secs(300));
-        assert!(five.queue.as_deref().is_some_and(|q| q.contains("5 запросов")), "{:?}", five.queue);
+        assert_eq!(five.others, 5);
     }
 
     /// **Что экран говорит о той стороне — и чего не говорит.** Защита перенята у прежнего диалога разрешения (он снят 8.12:

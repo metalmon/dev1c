@@ -211,16 +211,123 @@ async fn answers_arm_exactly_one_second_after_the_question_appears(cx: &mut gpui
     // окна в прогоне нет (`show_window` открывает флайаут рабочего стола), и
     // проверить это живьём нечем. Тем же приёмом стоят сторожа проводки в
     // `panel.rs` и сторож состава рядом.
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    // Дерева исходников рядом с бинарником прогона может не быть вовсе —
-    // сторожить тогда нечего (тот же довод, что у сторожа состава).
-    if src.is_dir() {
-        let text = std::fs::read_to_string(src.join("gui/window.rs")).expect("исходник `gui/window.rs` читается");
-        let body = text.split_once("pub fn show_window").expect("объявление `show_window` на месте").1;
-        let body = body.split_once("\n}\n").map_or(body, |(inside, _)| inside);
-        assert!(
-            body.contains("question_became_visible(cx,"),
-            "часы тихой секунды пускает появление окна — выброси этот зов, и вопрос из трея встанет под курсором с кнопками: {body}"
-        );
-    }
+    //
+    // `include_str!`, а не рантайм-чтение по `CARGO_MANIFEST_DIR` (Minor,
+    // ревью круга 2 задачи 2 плана «Окно в okta-ui»): рантайм-чтение молча
+    // зеленеет, если дерева исходников рядом с бинарником нет (прогон
+    // копией) — сторож тогда не проверяет вообще ничего, а выглядит
+    // проверяющим. Вкомпилированная строка такого отказа не знает — соседи
+    // (`window.rs`, `panel.rs`) берут именно её.
+    let body = include_str!("../../window.rs").split_once("pub fn show_window").expect("объявление `show_window` на месте").1;
+    let body = body.split_once("\n}\n").map_or(body, |(inside, _)| inside);
+    assert!(
+        body.contains("question_became_visible(cx,"),
+        "часы тихой секунды пускает появление окна — выброси этот зов, и вопрос из трея встанет под курсором с кнопками: {body}"
+    );
+}
+
+/// **Свернули — часы ГАСНУТ, а не просто стоят: к развороту отсчёт идёт
+/// заново, а не донашивает старую отметку.** Находка автоматического разбора
+/// безопасности на задачу 2 плана «Окно в okta-ui»: кнопка «свернуть» в
+/// полосе заголовка сделала различимыми «окно есть» (`Ui::window` занято) и
+/// «человек видит» — до неё они совпадали всегда.
+///
+/// Довод от противного: не гаси `question_became_hidden` отметку вовсе —
+/// вопрос, вставший при ВИДИМОМ окне (часы уже идут), пережил бы
+/// сворачивание с той же старой отметкой, и человек, свернувший окно на пять
+/// минут и развернувший его снова, застал бы кнопку уже нажимаемой, хотя
+/// видит экран только что.
+#[test]
+fn hiding_the_window_disarms_a_running_clock_and_restoring_starts_it_over() {
+    let ui = Ui::for_test();
+    let r = a_waiting_request(ui.cfg.current());
+    let shown = std::time::Instant::now();
+    let mut e = EnrollmentData::default();
+
+    // Вопрос встал, пока окно видно, часы идут давно — ответы уже есть.
+    assert!(e.note_question(Some(&r), Some(shown)));
+    assert!(e.question_became_visible(shown));
+    let long_after = shown + crate::gui::ask::ARM + std::time::Duration::from_secs(300);
+    assert!(e.answers_armed(&r, long_after), "часы шли пять минут — ответы взведены");
+
+    // Свернули — часы гаснут немедленно, сколько бы они до этого ни шли.
+    assert!(e.question_became_hidden(), "часы были — гасим");
+    assert!(!e.answers_armed(&r, long_after), "свёрнутое окно ответов не взводит, хоть часы и шли пять минут до сворачивания");
+
+    // Развернули — секунда считается заново: человек видит экран только с
+    // этого мига, а не с того, когда вопрос встал в прошлый раз.
+    let restored = long_after + std::time::Duration::from_secs(1);
+    assert!(e.question_became_visible(restored), "разворот — новое появление");
+    assert!(!e.answers_armed(&r, restored), "развернули только что — ответов ещё нет");
+    assert!(e.answers_armed(&r, restored + crate::gui::ask::ARM), "а через ARM после разворота — есть");
+}
+
+/// Гасить нечего, когда вопроса нет вовсе либо часы и так не шли (заявка
+/// пришла уже при свёрнутом окне) — зеркало `question_became_visible` на
+/// пустом вопросе, тем же доводом: холостой зов не должен считаться кадром.
+#[test]
+fn hiding_without_a_running_clock_is_a_no_op() {
+    let mut empty = EnrollmentData::default();
+    assert!(!empty.question_became_hidden(), "вопроса нет вовсе — гасить нечего");
+
+    let ui = Ui::for_test();
+    let r = a_waiting_request(ui.cfg.current());
+    let mut e = EnrollmentData::default();
+    assert!(e.note_question(Some(&r), None), "заявка пришла при свёрнутом окне — часов и так не было");
+    assert!(!e.question_became_hidden(), "часы не шли — второй раз гасить нечего");
+}
+
+/// **`window_visible` — кэш одного факта, и пишут его только эти два метода,
+/// безусловно** (Critical ревью круга 1 задачи 2 плана «Окно в okta-ui»):
+/// `note_question_on_screen` читает его вместо того, чтобы спрашивать
+/// платформу из-под возможно уже идущего обновления окна. Проба держит обе
+/// половины: флаг переключается ОБОИМИ методами и переключается ДАЖЕ когда
+/// вопроса на экране нет вовсе — иначе `note_question_on_screen` увидела бы
+/// устаревшее значение именно тогда, когда вопрос только пришёл (часы и
+/// видимость пишутся в РАЗНОЕ время: видимость — всегда, часы — только если
+/// есть что взводить).
+#[test]
+fn becoming_visible_and_hidden_flips_the_cached_flag_unconditionally() {
+    let mut e = EnrollmentData::default();
+    assert!(!e.window_visible, "окно не видно, пока наблюдатель не сказал обратное");
+
+    e.question_became_visible(std::time::Instant::now());
+    assert!(e.window_visible, "наблюдатель сказал «видно»");
+
+    e.question_became_hidden();
+    assert!(!e.window_visible, "наблюдатель сказал «не видно»");
+
+    // Пишется безусловно — даже когда вопроса на экране нет вовсе, иначе
+    // следующая заявка, пришедшая при уже открытом окне, не узнала бы, что
+    // оно видно.
+    let mut no_question = EnrollmentData::default();
+    assert!(no_question.question_shown.is_none(), "в этой пробе вопроса нет нарочно");
+    no_question.question_became_visible(std::time::Instant::now());
+    assert!(no_question.window_visible, "видимость пишется независимо от того, есть ли сейчас вопрос");
+}
+
+/// **Разворот из свёрнутого обязан ловиться ОДНИМ наблюдателем видимости, а
+/// не повторной проверкой `Ui::window.is_some()` на каждом пути отдельно.**
+/// Находка автоматического разбора безопасности на задачу 2 плана «Окно в
+/// okta-ui»: ранний возврат `show_window` («окно уже открыто — просто
+/// поднять») меняет видимость через `activate_window()`, но сам по себе
+/// вопроса не знает — поймать перемену обязан наблюдатель, установленный
+/// один раз при создании окна, а не каждый вызывающий порознь.
+///
+/// Проверяется источник, а не живое окно — тем же доводом, что у пробы выше:
+/// настоящего окна рабочего стола в прогоне нет.
+#[test]
+fn restoring_from_minimized_is_caught_by_one_observer_not_a_second_measure() {
+    // `include_str!`, а не рантайм-чтение (Minor, ревью круга 2): см. довод
+    // у соседней пробы выше.
+    let body = include_str!("../../window.rs").split_once("pub fn show_window").expect("объявление `show_window` на месте").1;
+    let body = body.split_once("\n}\n").map_or(body, |(inside, _)| inside);
+    assert!(
+        body.contains("observe_window_visibility"),
+        "появление и исчезновение окна обязано ловиться платформенным сигналом видимости, а не нашей догадкой по тому, существует ли окно: {body}"
+    );
+    assert!(
+        body.contains("question_became_hidden(cx)"),
+        "свёрнутое окно обязано гасить часы — иначе давняя отметка переживёт сворачивание и взведёт кнопку к развороту: {body}"
+    );
 }

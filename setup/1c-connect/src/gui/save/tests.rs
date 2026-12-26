@@ -3215,6 +3215,54 @@ fn the_answer_goes_to_the_request_the_person_was_shown_and_to_no_other() {
     });
 }
 
+/// **Critical, ревью круга 1 задачи 2 плана «Окно в okta-ui»: ответ на
+/// ПЕРВУЮ заявку очереди обязан пустить часы ВТОРОЙ, а не оставить её без
+/// них.**
+///
+/// `answer_request` зовёт `note_question_on_screen` изнутри СВОЕГО же
+/// обновления сущности — та же дорога, которой человек щёлкает «Разрешить»
+/// по первому вопросу очереди из двух (докстрока `answer_request` сама
+/// зовёт очередь обычным делом). Прежде `note_question_on_screen` спрашивала
+/// видимость окна зовом `AnyWindowHandle::update` — а тот возвращает `Err`,
+/// будучи позван РЕЕНТЕРАНТНО (окно уже вынуто из слота на время внешнего
+/// обновления, `gpui-pre/src/app.rs`), и `unwrap_or(false)` превращал
+/// законный отказ в «не видно»: вторая заявка вставала бы БЕЗ часов, и
+/// секунда без ответов становилась бы секундой-двумя, зависящими от такта, —
+/// ровно тот дефект, который чинила задача 5 прошлой ветки.
+///
+/// Проба не открывает настоящего окна (в прогоне его и не бывает): видимость
+/// выставляется сущности напрямую, тем же полем (`window_visible`), что пишет
+/// наблюдатель платформы в живом окне.
+#[test]
+fn answering_the_first_request_in_a_queue_arms_the_second() {
+    in_app(|cx| {
+        use crate::enroll::Decision;
+        crate::gui::enroll_of(cx, |e| e.window_visible = true);
+
+        let (a_tx, _a_rx) = tokio::sync::oneshot::channel();
+        let (b_tx, _b_rx) = tokio::sync::oneshot::channel();
+        let a = a_request();
+        let b = crate::enroll::Request { who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[77u8; 32]).public()), ..a_request() };
+        assert_ne!(a.who, b.who, "иначе проба проверяет не то");
+
+        take_request(cx, crate::gui::Pending::new(a.clone(), a_tx));
+        take_request(cx, crate::gui::Pending::new(b.clone(), b_tx));
+
+        let shown = a.who.clone();
+        answer_request(cx, a.card_name(), &shown, Decision::Allow);
+
+        // Теперь на экране Б, и у неё обязаны быть часы: окно видно, а
+        // `note_question_on_screen` внутри `answer_request` обязана была
+        // это увидеть, а не получить ложное «не видно» от сломанного
+        // реентерантного зова платформы.
+        let now = std::time::Instant::now();
+        assert!(
+            crate::gui::enrollment(cx).answers_armed(&b, now + crate::gui::ask::ARM),
+            "вторая заявка очереди осталась без часов — секунда снова зависит от такта, а не от появления вопроса"
+        );
+    });
+}
+
 /// Та же защита с другого конца: показанной заявки уже нет (разговор
 /// кончился), а по той же карточке стоит ЧУЖАЯ. Ответ не достаётся ей и не
 /// решает вообще ничего — ни разрешения, ни отказа, ни записи «отклонено».

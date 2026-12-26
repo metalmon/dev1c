@@ -76,7 +76,7 @@
 
 ---
 
-### Задача 1: Ящик в зависимостях, палитра окна
+### Task 1: Ящик в зависимостях, палитра окна
 
 **Файлы:**
 - Правка: `setup/1c-connect/Cargo.toml`
@@ -124,7 +124,7 @@ fn the_overlay_names_the_yellow_and_its_text() {
 
 ---
 
-### Задача 2: Размер окна и полоса заголовка
+### Task 2: Размер окна и полоса заголовка
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/window.rs`
@@ -182,7 +182,7 @@ fn the_title_bar_lets_its_buttons_be_pressed() {
 
 ---
 
-### Задача 3: Оболочка — `Shell` без рейки, панель поверх
+### Task 3: Оболочка — `Shell` без рейки, панель поверх
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (`impl Render for Panel`)
@@ -211,7 +211,7 @@ fn the_title_bar_lets_its_buttons_be_pressed() {
 
 ---
 
-### Задача 4: Вкладка «Связь» — дерево соединений по роду
+### Task 4: Вкладка «Связь» — дерево соединений по роду
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/gui/kinds.rs`
@@ -270,7 +270,7 @@ fn the_order_of_kinds_does_not_depend_on_the_cards() { … }
 
 ---
 
-### Задача 5: Включение соединения и взаимоисключение по роду
+### Task 5: Включение соединения и взаимоисключение по роду
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/gui/exclusive.rs`
@@ -328,7 +328,7 @@ fn the_card_being_turned_on_is_not_in_its_own_list() {
 
 ---
 
-### Задача 6: Панель связи — чтение
+### Task 6: Панель связи — чтение
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (карточка связи)
@@ -364,7 +364,7 @@ fn the_card_being_turned_on_is_not_in_its_own_list() {
 
 ---
 
-### Задача 7: Панель связи — правка
+### Task 7: Панель связи — правка
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (форма карточки)
@@ -398,7 +398,7 @@ fn the_card_being_turned_on_is_not_in_its_own_list() {
 
 ---
 
-### Задача 8: Вкладка «Разрешения»
+### Task 8: Вкладка «Разрешения»
 
 **Файлы:**
 - Создать: `setup/1c-connect/src/gui/rights.rs`
@@ -442,7 +442,7 @@ fn one_list_covers_every_kind_of_right() {
 
 ---
 
-### Задача 9: Экран запроса разрешения на `Ask`
+### Task 9: Экран запроса разрешения на `Ask`
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/ask.rs`
@@ -485,7 +485,7 @@ fn a_deadline_that_ran_out_while_the_question_stood_sends_no_answer() {
 
 ---
 
-### Задача 10: Обычные диалоги на `Dialog`
+### Task 10: Обычные диалоги на `Dialog`
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (места, где сегодня спрашивают
@@ -512,7 +512,7 @@ fn a_deadline_that_ran_out_while_the_question_stood_sends_no_answer() {
 
 ---
 
-### Задача 11: «Инструменты» и «Журнал»
+### Task 11: «Инструменты» и «Журнал»
 
 **Файлы:**
 - Правка: `setup/1c-connect/src/gui/panel.rs` (ветки `Tab::Tools`, `Tab::Log`)
@@ -534,7 +534,7 @@ fn a_deadline_that_ran_out_while_the_question_stood_sends_no_answer() {
 
 ---
 
-### Задача 12: Закон окна приведён в согласие, уборка
+### Task 12: Закон окна приведён в согласие, уборка
 
 **Файлы:**
 - Правка: `docs/superpowers/specs/interface-blocks.md`

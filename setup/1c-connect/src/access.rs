@@ -58,7 +58,7 @@ pub type Abilities = BTreeSet<Ability>;
 ///
 /// **Чужой базы как записи не бывает вовсе** (мантра замысла). Она существует только дальним концом ребра — отпечаток владельца плюс его номер базы, — и потому здесь нет ни флага «база здесь», ни рода записи: все базы, которые тут лежат, мои. Из этого же следует, что у `Base` нет ни прав доступа, ни держателей: кому что можно — вопрос ребра, и двум сторонам одной базы можно разное.
 ///
-/// **Ни `Debug`, ни `Serialize` производными здесь не бывает, и это не вкус.** `db_password` держится в памяти открытым (им запускают 1С), поэтому производный `Debug` увёз бы его в журнал, в отказ и в панику — журнал коннектора прикладывают к обращению в поддержку, и одной отладочной строки хватило бы, чтобы обнулить всю работу по шифрованию. Производный `Serialize` увёз бы его открытым в файл. Печать написана рукой (ниже), а на диск база едет отдельной записью (`BaseRow`), чей пароль нельзя получить иначе как через `secrets::Store::seal`. Тот же приём и тот же довод уже стоят у `cfg::Connection`.
+/// **Ни `Debug`, ни `Serialize` производными здесь не бывает, и это не вкус.** `db_password` держится в памяти открытым (им запускают 1С), поэтому производный `Debug` увёз бы его в журнал, в отказ и в панику — журнал коннектора прикладывают к обращению в поддержку, и одной отладочной строки хватило бы, чтобы обнулить всю работу по шифрованию. Производный `Serialize` увёз бы его открытым в файл. Печать написана рукой (ниже), а на диск база едет отдельной записью (`BaseRow`), чей пароль живёт запечатанным типом `Sealed` — что именно это обещает и чего не обещает, сказано у самого типа. Тот же приём и тот же довод уже стоят у `cfg::Connection`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Base {
     pub id: BaseId,
@@ -260,7 +260,8 @@ pub enum Working {
 /// Книга рёбер — единственный ответчик на вопрос «можно ли».
 #[derive(Debug)]
 pub struct AccessBook {
-    path: PathBuf,
+    /// Файл, из которого книга прочитана. Пусто — книгу собрал переходник от живых настроек (`from_live`), и файла у неё нет вовсе; записывать такую некуда, и `save` говорит об этом словами. Поле `Option`, а не пустой путь, ровно затем, чтобы «файла нет» нельзя было принять за «файл в текущем каталоге».
+    path: Option<PathBuf>,
     bases: Vec<Base>,
     edges: Vec<Edge>,
     /// Указатель в `edges` по ключу пары. Это НЕ второй носитель: рёбра лежат в `edges`, здесь только их места, и строится указатель ровно один раз, из самих рёбер (`Edge::key`). Без него `can` искал бы перебором, а два ребра на одну пару прошли бы чтение молча.
@@ -278,6 +279,8 @@ impl AccessBook {
     /// **Номер базы, которого нет, при чтении НЕ отвергается.** База могла уйти законно — человек удалил её из списка, — и ронять из-за такой строки весь файл значило бы наказывать за обычное дело. Ловит её `can`, приговором «нет доступа».
     ///
     /// **Истёкшие коды выбрасываются здесь же.** Срок формой не выражается (замысел, раздел 5), и сказателем назначено чтение: в памяти истёкших кодов не бывает. На диск при этом ничего не пишется — чтение книги не правит файл человека; строку снимет первая же запись.
+    ///
+    /// **Висячая ссылка «подключена» гаснет здесь же.** Ребро, на которое она показывает, могли отозвать — рукой в файле или старой копией программы, — и отдать такую ссылку наружу значило бы послать зовущего за ребром, которого нет. Уронить из-за неё чтение тоже не за что: ссылка — не доступ. Поэтому в памяти висячей ссылки не бывает (`settled`), а на диск чтение, как и всюду, ничего не пишет.
     ///
     /// **Миграций нет.** Старые ключи отвергаются с называнием новых: `deny_unknown_fields` на обеих записях рисует в отказе и неизвестное имя, и список тех, что здесь ждут. В проде никого, живой файл один — владельца.
     pub fn open(state_dir: &Path, store: &crate::secrets::Store) -> Result<AccessBook, String> {
@@ -320,7 +323,8 @@ impl AccessBook {
         }
 
         let edges: Vec<Edge> = found.into_iter().map(|(_, edge)| edge).collect();
-        Ok(AccessBook { path, bases, edges, index, working: file.working.into(), undecryptable })
+        let working = settled(file.working.into(), &index);
+        Ok(AccessBook { path: Some(path), bases, edges, index, working, undecryptable })
     }
 
     /// Информационные базы, чей пароль не распечатался этим хранилищем. Пусто — всё открылось.
@@ -343,9 +347,76 @@ impl AccessBook {
         self.working
     }
 
-    /// Файл, из которого книга прочитана, — чтобы тот, кто её меняет, не собирал путь вторым местом.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Файл, из которого книга прочитана, — чтобы тот, кто её меняет, не собирал путь вторым местом. Пусто у книги переходника (`from_live`): файла у неё нет.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Вписать информационную базу этого компьютера: новую — добавить, уже описанную — заменить целиком.
+    ///
+    /// Ключ — номер базы, и второй записи на один номер отсюда не завести: иначе книга получила бы ту же беду, за которую отвергает файл (`AccessBook::open`), только молча и из своих же рук.
+    pub fn put_base(&mut self, base: Base) {
+        match self.bases.iter_mut().find(|b| b.id == base.id) {
+            Some(place) => *place = base,
+            None => self.bases.push(base),
+        }
+    }
+
+    /// Вписать ребро: новое — добавить, ребро той же пары «база — держатель» — заменить.
+    ///
+    /// **Замена, а не вторая строка.** Книга ключуется парой, и выдача прав доступа тому же компьютеру во второй раз — это правка выданного, а не новая запись. Накопись здесь две строки, файл стал бы нечитаемым для собственного чтения (оно такой файл отвергает), то есть программа запирала бы себя сама.
+    ///
+    /// Чистки ссылки «подключена» здесь нет нарочно: ребро прибавляется, а прибавление висячих ссылок не делает. Чистит их снятие ребра — оно придёт вместе со своим зовущим (задачи 3–5) и обязано пройти через `settled`, тем же одним выражением, что чтение.
+    pub fn put_edge(&mut self, edge: Edge) {
+        let key = edge.key();
+        match self.index.get(&key) {
+            Some(&at) => self.edges[at] = edge,
+            None => {
+                self.index.insert(key, self.edges.len());
+                self.edges.push(edge);
+            }
+        }
+    }
+
+    /// К какой базе подключить агентов. Ребра нет — отказ словами, и книга остаётся прежней.
+    ///
+    /// **Сказатель висячей ссылки — ОДНО выражение на оба конца** (`stands` ниже). Чтение гасит ту, что уже лежит в файле (владелец правил его рукой, доступ отозвали старой копией программы); эта мутация не даёт ей туда попасть вовсе. Без второй половины первая чинила бы собственную запись программы на следующем же чтении — «подключена» гасла бы молча сразу после щелчка, и человек не узнал бы, почему.
+    pub fn set_working(&mut self, working: Working) -> Result<(), String> {
+        if !stands(working, &self.index) {
+            return Err(match working {
+                // Недостижимо: «не подключены» не ссылается ни на что, и `stands` отвечает о нём «да». Ветвь стоит потому, что `_` в этом модуле запрещён.
+                Working::None => "подключать агентов не к чему".to_string(),
+                Working::Mine(base) => format!(
+                    "подключить агентов к информационной базе №{} нельзя: доступа к ней для агентов этого компьютера в книге нет",
+                    base.0
+                ),
+                Working::Theirs(owner, base) => format!(
+                    "подключить агентов к базе №{} на компьютере с отпечатком {} нельзя: доступа к ней в книге нет",
+                    base.0,
+                    short(&owner)
+                ),
+            });
+        }
+        self.working = working;
+        Ok(())
+    }
+
+    /// Записать книгу в её файл, запечатав пароли.
+    ///
+    /// **Замка здесь нет, и это решение, а не пропуск.** Соседние хранилища состояния (`enrolled`, `guests`, `agentkey`) берут межпроцессный замок потому, что писателей у них правда двое: окно и подкоманда живут одновременно на один файл. У этой книги писатель один — тот процесс, который держит управляющую дверь, а дверь и есть замок учётной записи в пределах машины (`door.rs`, заголовок). Второй файловый замок был бы второй мерой того же вопроса «чья копия пишет». Появится у книги писатель мимо двери — замок придёт вместе с ним.
+    ///
+    /// Запись переименованием (`write_atomic` ниже) — тем же приёмом, что у соседей: оборванная запись не оставляет полуфайла, который чтение отвергло бы целиком, то есть не отнимает у человека все доступы разом из-за сбоя питания.
+    pub fn save(&self, store: &crate::secrets::Store) -> Result<(), String> {
+        let Some(path) = self.path.as_deref() else {
+            return Err("книгу доступа собрал переходник от живых настроек — своего файла у неё нет, и записывать её некуда".to_string());
+        };
+        let file = BookFile {
+            working: self.working.into(),
+            base: self.bases.iter().map(|b| BaseRow::of(b, store)).collect::<Result<Vec<BaseRow>, String>>()?,
+            edge: self.edges.iter().map(EdgeRow::of).collect(),
+        };
+        let text = toml::to_string_pretty(&file).map_err(|e| format!("книга доступа не собралась в текст: {e}"))?;
+        write_atomic(path, &text)
     }
 
     /// **Можно ли.** Единственный ответчик: три факта на входе, три ветви, никакой таблицы N×M.
@@ -395,6 +466,69 @@ fn parse_refusal(path: &Path, text: &str, e: &toml::de::Error) -> String {
     }
 }
 
+/// Стоит ли ссылка «подключена» на живое ребро. ОДНО выражение на обоих сказателей — чтение файла и мутацию книги.
+///
+/// Два места, отвечающие на это порознь, разошлись бы ровно там, где это опаснее всего: одно пускало бы агентов к отозванному доступу, другое гасило бы настоящий. Ключ тот же, которым книга ключует рёбра, — значит и отвечает он о том же самом отношении, а не о похожем.
+fn stands(working: Working, index: &HashMap<EdgeKey, usize>) -> bool {
+    match working {
+        Working::None => true,
+        Working::Mine(base) => index.contains_key(&EdgeKey::Mine(base, Identity::Me)),
+        Working::Theirs(owner, base) => index.contains_key(&EdgeKey::Theirs(owner, base)),
+    }
+}
+
+/// Ссылка «подключена», какой ей место в памяти: висячая гаснет.
+///
+/// **Гасит ЧТЕНИЕ, а не отдача наружу.** Проверяй её `working()`, и на один вопрос отвечали бы двое: поле в памяти говорило бы одно, отдача — другое, а который из них правда, не ответил бы никто. Поэтому в памяти висячей ссылки не бывает вовсе — тем же приёмом и тем же доводом, что у истёкшего кода.
+///
+/// На диск чтение при этом ничего не пишет: файл человека правит запись, а не чтение. Строку снимет первая же запись книги.
+fn settled(working: Working, index: &HashMap<EdgeKey, usize>) -> Working {
+    if stands(working, index) {
+        working
+    } else {
+        Working::None
+    }
+}
+
+/// Запись переименованием — тем же приёмом и теми же словами, что у соседних хранилищ состояния (`enrolled`, `guests`, `agentkey`).
+///
+/// Своя копия у каждого хранилища, а не общая: это приём, а не факт, и второй носитель отсюда не заводится — расходиться тут нечему. Сводить все четыре в одно место — отдельная правка, и делать её заодно со сносом «соединений» значило бы мешать два разбора в одном коммите.
+#[cfg(unix)]
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("не удалось создать {}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("не удалось переименовать {} в {}: {e}", tmp.display(), path.display())
+    })
+}
+
+#[cfg(not(unix))]
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("не удалось создать {}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("не удалось переименовать {} в {}: {e}", tmp.display(), path.display())
+    })
+}
+
 /// Последняя ветвь «можно ли»: умение в наборе или нет. Отдельной функцией — чтобы два держателя, у которых набор лежит в разных местах, отвечали ОДНИМ кодом, а не двумя похожими.
 fn in_set(allowed: &Abilities, what: Ability) -> Verdict {
     if allowed.contains(&what) {
@@ -426,7 +560,9 @@ struct BookFile {
 mod sealed {
     use serde::{Deserialize, Serialize};
 
-    /// Запечатанное значение — пароль, каким он лежит на диске. Внутрь попадает только то, что уже записано в файле: единственный путь сюда — `Deserialize` ниже.
+    /// Запечатанное значение — пароль, каким он лежит на диске.
+    ///
+    /// **Дорог внутрь ровно две, и обе названы здесь.** `Deserialize` ниже — то, что уже записано в файле (строка от десериализатора, какой бы она ни была: разобрать шифртекст чтение не берётся, и открытое значение владелец вправе вписать рукой, см. `Sealed::open`). `Sealed::seal` — писатель книги, и он запечатывает хранилищем, а не принимает готовое. Третьей дороги нет: поле приватно для подмодуля, и конструктора из открытого текста мимо `seal` не существует.
     #[derive(Debug, Clone, Serialize)]
     #[serde(transparent)]
     pub struct Sealed(String);
@@ -523,6 +659,15 @@ mod sealed {
         pub fn open(&self, store: &crate::secrets::Store) -> Result<String, crate::secrets::OpenError> {
             store.open("db_password", &self.0)
         }
+
+        /// Запечатывает пароль хранилищем — ЕДИНСТВЕННАЯ дорога от открытого текста к диску.
+        ///
+        /// Стоит здесь, рядом с `open`, а не у писателя книги: имя поля у запечатывания и у распечатывания обязано быть одним (хранилище подмешивает его как связанные данные, и шифртекст под другим именем не откроется), а два места, называющих одно имя, разошлись бы при первой же правке. Поэтому имя живёт одной строкой кода на оба действия, и писателю его знать не нужно.
+        ///
+        /// Пустой пароль хранилище отдаёт пустым же (`Store::seal`), и записи у базы без пароля не заводится вовсе — решает это `BaseRow::of`, которому пустую строку отличить от непустой нечем, кроме как здесь, снаружи.
+        pub fn seal(store: &crate::secrets::Store, plain: &str) -> Result<Sealed, String> {
+            store.seal("db_password", plain).map(Sealed)
+        }
     }
 }
 
@@ -576,6 +721,26 @@ impl BaseRow {
             project: self.project,
         }
     }
+
+    /// Обратная дорога: база из памяти — строкой файла, с запечатанным паролем.
+    ///
+    /// **Отказ запечатывания роняет ВСЮ запись, в отличие от отказа распечатывания при чтении.** Несимметрично нарочно: не открывшийся пароль — беда уже случившаяся, и книгу из-за неё терять не за что (база просто названа в `undecryptable`); не запечатавшийся пароль — беда БУДУЩАЯ, и записать книгу «как-нибудь» значило бы либо положить пароль открытым, либо молча его потерять. Первое отменяет всю работу по шифрованию, второе человек обнаружит тем, что 1С перестала запускаться, и причины не узнает.
+    fn of(base: &Base, store: &crate::secrets::Store) -> Result<BaseRow, String> {
+        // Пустой пароль не получает записи вовсе: `Some("")` и `None` читаются одинаково («пароля нет»), и два написания одного
+        // факта в файле — ровно то, чего этот план не оставляет. Пустое значение хранилище и так отдаёт пустым же.
+        let db_password = if base.db_password.is_empty() { None } else { Some(Sealed::seal(store, &base.db_password)?) };
+        Ok(BaseRow {
+            id: base.id,
+            name: base.name.clone(),
+            path: base.path.clone(),
+            db_user: base.db_user.clone(),
+            db_password,
+            publication: base.publication.clone(),
+            platform: base.platform.clone(),
+            configuration: base.configuration.clone(),
+            project: base.project.clone(),
+        })
+    }
 }
 
 /// Ссылка «подключена» на диске: номер базы и, если база чужая, отпечаток её владельца.
@@ -595,6 +760,17 @@ impl From<Option<WorkingRow>> for Working {
             None => Working::None,
             Some(WorkingRow { base, owner: None }) => Working::Mine(base),
             Some(WorkingRow { base, owner: Some(owner) }) => Working::Theirs(owner, base),
+        }
+    }
+}
+
+/// Обратная дорога той же тройки состояний. Стоит рядом с прямой нарочно: разъедься они, книга читалась бы не тем, чем писалась, и спорить об этом было бы нечем.
+impl From<Working> for Option<WorkingRow> {
+    fn from(working: Working) -> Option<WorkingRow> {
+        match working {
+            Working::None => None,
+            Working::Mine(base) => Some(WorkingRow { base, owner: None }),
+            Working::Theirs(owner, base) => Some(WorkingRow { base, owner: Some(owner) }),
         }
     }
 }
@@ -671,6 +847,128 @@ impl EdgeRow {
             }
         })
     }
+
+    /// Обратная дорога: ребро из памяти — строкой файла. Стоит рядом с прямой по тому же доводу, что у ссылки «подключена»: разъедься они, книга читалась бы не тем, чем писалась.
+    ///
+    /// Набор у стороны берётся у состояния права (`Right::abilities`), а не отдельным полем: второго носителя набора у ребра нет, и заводить его здесь, в писателе, значило бы завести его насовсем.
+    fn of(edge: &Edge) -> EdgeRow {
+        match edge {
+            Edge::Mine { base, holder } => match holder {
+                Holder::Me { allowed } => EdgeRow::Me { base: *base, allowed: allowed.clone() },
+                Holder::Party { key, says_name, right } => EdgeRow::Party {
+                    base: *base,
+                    key: *key,
+                    says_name: says_name.clone(),
+                    right: match right {
+                        Right::Acts(_) => RightWord::Acts,
+                        Right::Paused(_) => RightWord::Paused,
+                    },
+                    allowed: right.abilities().clone(),
+                },
+                Holder::Awaited { code_hash, good_until, allowed } => EdgeRow::Awaited {
+                    base: *base,
+                    code_hash: hex::encode(code_hash),
+                    // Срок до начала эпохи невыразим в файле (там беззнаковые секунды), а взяться он может только из подменённых
+                    // часов. Нулём такой код становится истёкшим — то есть чтение выбросит его, а не оживит на век вперёд, как
+                    // сделало бы насыщение в другую сторону.
+                    good_until: good_until.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                    allowed: allowed.clone(),
+                },
+            },
+            Edge::Theirs { owner, says_owner, their_base, says_base, allowed, used, project } => EdgeRow::Owner {
+                owner: *owner,
+                says_owner: says_owner.clone(),
+                their_base: *their_base,
+                says_base: says_base.clone(),
+                allowed: allowed.clone(),
+                used: used.clone(),
+                project: project.clone(),
+            },
+        }
+    }
+}
+
+/// **Переходник от живых настроек — ВРЕМЕННЫЙ, и уходит он задачей 6** (замысел, раздел 11, шаг 5: `[[connection]]` распадается на `[[base]]` и рёбра). Назван здесь прямо и с номером нарочно: в этом проекте костыль переживает свою причину, а его оправдание остаётся убедительным — так окно обзавелось тремя своими конструкторами поля подряд. Не стало `[[connection]]` — не стало и этой функции; если она ещё здесь, а `[[connection]]` уже нет, значит её забыли, и это дефект, а не запас.
+///
+/// Он нужен затем, что книга рёбер заведена пустой, а доступы у человека уже розданы: без переходника «можно ли» спрашивать было бы не у чего, и переход на единственного ответчика отнял бы доступ у всех разом.
+///
+/// **Чего он НЕ берёт и почему.**
+/// - Баз на другом компьютере (`base_here == false`) — записью базы такое не бывает вовсе (мантра замысла), а дальним концом ребра стать не может: там нужен номер базы У ВЛАДЕЛЬЦА, а сегодня он живёт строковым ключом карточки (`wire::CardRef`) и числом становится только в задаче 5. Отвечает `can` и так лишь про мои базы.
+/// - Прав доступа сверх трёх, которые старые носители умеют назвать. Чтение данных есть у всякого ребра — так ведёт себя сегодняшний мост; запись берётся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения и выгрузки конфигурации здесь нет: сегодня их решает белый список `[host] tools`, а он становится набором умений в задаче 4 — выдумывать соответствие «инструмент → умение» раньше срока значило бы завести вторую меру того, что та задача и переносит.
+/// - Выданных кодов (`Holder::Awaited`) — они становятся вариантом держателя задачей 3, и до неё живут своим хранилищем.
+pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: &crate::enrolled::Book) -> AccessBook {
+    let mut book = AccessBook {
+        path: None,
+        bases: Vec::new(),
+        edges: Vec::new(),
+        index: HashMap::new(),
+        working: Working::None,
+        undecryptable: Vec::new(),
+    };
+    let current = cfg.current().id();
+    let mut working = Working::None;
+    for (at, c) in cfg.connections.iter().enumerate() {
+        if !c.base_is_here() {
+            continue;
+        }
+        // Номер базы — МЕСТО карточки в списке, а не её ключ: ключ карточки — строка, а номер базы — число, и переводить одно в
+        // другое пришлось бы вторым соответствием, которое пережило бы сам переходник. Место годится ровно потому, что книга этого
+        // переходника живёт только в памяти одного вызова: переставь человек блоки в файле, и номера поменяются — но сравнивать их
+        // не с чем, своего файла у такой книги нет вовсе.
+        let base = BaseId(at as u32 + 1);
+        let mine = cfg.may_write(c);
+        book.put_base(Base {
+            id: base,
+            name: c.name.clone(),
+            path: c.base_path.clone(),
+            db_user: c.db_user.clone(),
+            db_password: c.db_password.clone(),
+            publication: c.publication.clone(),
+            platform: c.platform.clone(),
+            configuration: c.configuration.clone(),
+            project: c.project.clone(),
+        });
+        book.put_edge(Edge::Mine { base, holder: Holder::Me { allowed: allowed_by(mine, &c.project) } });
+        for p in enrolled.of(&c.id()) {
+            // Зачисление стороны, у которой база на ЕЁ конце (`Side::WithBase`), к моей базе отношения не имеет: моим ребром оно не
+            // становится, а чужим стать не может (см. «чего он не берёт» выше). Поэтому берутся только те, у кого агенты.
+            if p.side != crate::wire::Side::WithAgents {
+                continue;
+            }
+            book.put_edge(Edge::Mine {
+                base,
+                holder: Holder::Party {
+                    key: p.key,
+                    says_name: p.says_name.as_str().to_string(),
+                    // Состояние права у старых носителей не выражено вовсе: «приостановить» — рычаг новой модели, и заводить его
+                    // здесь значило бы выдумать за человека то, чего он не нажимал. Зачисленное — действует.
+                    right: Right::Acts(allowed_by(mine && p.peer_write, &c.project)),
+                },
+            });
+        }
+        if c.id() == current {
+            working = Working::Mine(base);
+        }
+    }
+    // Ссылка ставится ПОСЛЕ всех рёбер и тем же сказателем, что и всюду: текущая карточка с базой на другом компьютере ребра не
+    // получила, и подключать агентов к ней не к чему. Отказ здесь невозможен по устройству цикла, но спрашивается он всё равно у
+    // `set_working` — второго правила о висячей ссылке в программе нет.
+    let _ = book.set_working(working);
+    book
+}
+
+/// Права доступа, которые старые носители умеют назвать, — одним выражением на обоих держателей.
+///
+/// Двум похожим выражениям здесь не бывать: у моих агентов и у зачисленной стороны набор считается из разных слагаемых (у стороны прибавляется её собственный потолок), но СОСТАВ набора один, и разойдись он — один держатель получил бы право, которого другому не дают, без единой причины в настройках.
+fn allowed_by(may_write: bool, project: &str) -> Abilities {
+    let mut allowed = Abilities::from([Ability::ReadData]);
+    if may_write {
+        allowed.insert(Ability::WriteData);
+    }
+    if !project.is_empty() {
+        allowed.insert(Ability::ProjectFiles);
+    }
+    allowed
 }
 
 #[cfg(test)]
@@ -1142,6 +1440,8 @@ project = 'C:\proj\trade'
     /// Ссылка «подключена» читается во всех трёх своих состояниях.
     ///
     /// Чем опасен случай: три состояния выражены ОДНОЙ строкой файла — раздела нет, отпечатка нет, отпечаток есть, — и отличает их не отдельный ключ, а наличие полей. Ошибись разбор, и «агенты не подключены» стало бы неотличимо от «подключены к своей базе №0»; второй ключ «подключена ли» завёл бы второго носителя и мог бы спорить с номером.
+    ///
+    /// **Ребро у двух последних стендов стоит не для красоты.** С задачи 2 ссылка на отозванное ребро гаснет чтением (`settled`, и проба `a_working_link_to_a_revoked_edge_goes_dark_by_itself` рядом), и стенд без рёбер проверял бы уже не разбор трёх состояний, а гашение — то есть говорил бы не о том, о чём назван.
     #[test]
     fn the_working_link_reads_as_none_mine_or_theirs() {
         let owner = a_key(13);
@@ -1152,10 +1452,241 @@ project = 'C:\proj\trade'
             "раздела нет — агенты не подключены"
         );
 
-        let mine = stand("working-mine", "[working]\nbase = 3\n");
+        let mine = stand(
+            "working-mine",
+            r#"
+[working]
+base = 3
+
+[[base]]
+id = 3
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+
+[[edge]]
+holder = "me"
+base = 3
+allowed = ["read_data"]
+"#,
+        );
         assert_eq!(AccessBook::open(&mine, &crate::secrets::Store::file(&mine)).unwrap().working(), Working::Mine(BaseId(3)));
 
-        let theirs = stand("working-theirs", &format!("[working]\nbase = 2\nowner = \"{owner}\"\n"));
+        let theirs = stand(
+            "working-theirs",
+            &format!(
+                r#"
+[working]
+base = 2
+owner = "{owner}"
+
+[[edge]]
+holder = "owner"
+owner = "{owner}"
+says_owner = "станция"
+their_base = 2
+says_base = "Торговля"
+allowed = ["read_data"]
+used = ["read_data"]
+project = 'C:\proj\trade'
+"#
+            ),
+        );
         assert_eq!(AccessBook::open(&theirs, &crate::secrets::Store::file(&theirs)).unwrap().working(), Working::Theirs(owner, BaseId(2)));
+    }
+
+    /// Ссылка «подключена» на отозванное ребро гаснет сама, и книга при этом читается.
+    ///
+    /// Чем опасен случай: `working()` отдаёт ссылку наружу, а ребро, на которое она показывает, могли отозвать — руками в файле или
+    /// отзывом доступа. Отдай мы висячую ссылку как есть, зовущий пошёл бы за ребром, которого нет: в лучшем случае получил бы
+    /// `None` и промолчал, в худшем — развернул бы `Option` и упал. Уронить из-за этого чтение тоже нельзя: ссылка — не доступ, и
+    /// целый файл доступов из-за неё терять не за что. Поэтому сказатель один и это чтение: в памяти висячей ссылки не бывает
+    /// (тем же приёмом и тем же доводом, что у истёкшего кода).
+    #[test]
+    fn a_working_link_to_a_revoked_edge_goes_dark_by_itself() {
+        let dir = stand(
+            "working-dangling",
+            r#"
+[working]
+base = 1
+
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+"#,
+        );
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("висячая ссылка — не беда файла");
+        assert_eq!(book.working(), Working::None, "ребра для агентов этого компьютера нет — значит и подключаться нечему");
+        assert_eq!(book.bases().len(), 1, "база при этом остаётся: гаснет ссылка, а не запись");
+    }
+
+    /// Ссылка «подключена» на ЖИВОЕ ребро не гаснет — иначе гашение висячей съело бы и настоящую.
+    ///
+    /// Чем опасен случай: проба выше зелена и у книги, которая гасит ссылку ВСЕГДА, — а это «агенты никогда никуда не подключены»,
+    /// то есть молчаливое отключение агентов вместо починки. Обе стороны одного правила обязаны стоять рядом.
+    #[test]
+    fn a_working_link_to_a_live_edge_stays_lit() {
+        let dir = stand(
+            "working-live",
+            r#"
+[working]
+base = 1
+
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+
+[[edge]]
+holder = "me"
+base = 1
+allowed = ["read_data"]
+"#,
+        );
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("обычная книга");
+        assert_eq!(book.working(), Working::Mine(BaseId(1)));
+    }
+
+    /// Записанная книга читается обратно той же, а пароль лежит в файле запечатанным.
+    ///
+    /// Чем опасен случай: писатель — единственная дорога, которой пароль попадает на диск, и ошибись он разрядом (напиши открытый
+    /// текст, потеряй ребро, переставь состояние права) — узналось бы это только у человека, у которого доступы перестали
+    /// действовать. Круг «записали — перечитали — совпало» ловит обе беды разом: и потерю, и открытый пароль в файле.
+    #[test]
+    fn a_written_book_reads_back_the_same_with_the_password_still_sealed() {
+        let dir = stand("written", "");
+        let store = crate::secrets::Store::file(&dir);
+        let key = a_key(21);
+        let owner = a_key(22);
+        let mut book = AccessBook::open(&dir, &store).expect("пустая книга");
+        book.put_base(Base {
+            id: BaseId(1),
+            name: "Бухгалтерия".into(),
+            path: r"C:\Bases\Buh".into(),
+            db_user: "Администратор".into(),
+            db_password: "секрет-базы".into(),
+            publication: "auto".into(),
+            platform: String::new(),
+            configuration: String::new(),
+            project: r"C:\proj\buh".into(),
+        });
+        book.put_edge(Edge::Mine { base: BaseId(1), holder: Holder::Me { allowed: Abilities::from([Ability::ReadData]) } });
+        book.put_edge(Edge::Mine {
+            base: BaseId(1),
+            holder: Holder::Party {
+                key,
+                says_name: "ноутбук".into(),
+                right: Right::Paused(Abilities::from([Ability::ReadData, Ability::WriteData])),
+            },
+        });
+        book.put_edge(Edge::Theirs {
+            owner,
+            says_owner: "станция".into(),
+            their_base: BaseId(2),
+            says_base: "Торговля".into(),
+            allowed: Abilities::from([Ability::ReadData]),
+            used: Abilities::from([Ability::ReadData]),
+            project: r"C:\proj\trade".into(),
+        });
+        book.set_working(Working::Mine(BaseId(1))).expect("ребро для агентов этого компьютера заведено выше");
+        book.save(&store).expect("книга обязана записаться");
+
+        let text = std::fs::read_to_string(dir.join(FILE)).expect("файл книги на месте");
+        assert!(!text.contains("секрет-базы"), "открытого пароля в файле не бывает: {text}");
+        assert!(text.contains("paused"), "состояние права пишется словом, а не признаком: {text}");
+
+        let again = AccessBook::open(&dir, &store).expect("своя же запись обязана прочитаться");
+        assert_eq!(again.bases(), book.bases(), "базы совпали, пароль открылся");
+        assert_eq!(again.edges(), book.edges(), "рёбра совпали — все три, вместе с состоянием права и обоими наборами");
+        assert_eq!(again.working(), Working::Mine(BaseId(1)));
+        assert!(again.undecryptable().is_empty());
+    }
+
+    /// Ссылку «подключена» нельзя поставить на ребро, которого нет.
+    ///
+    /// Чем опасен случай: замысел (раздел 5) называет сказателями висячей ссылки чтение И мутацию — чтение отбрасывает то, что уже
+    /// лежит в файле, а мутация не даёт этому туда попасть. Без второй половины первая чинила бы собственную запись программы на
+    /// следующем чтении, то есть «подключена» гасла бы молча сразу после щелчка.
+    #[test]
+    fn the_working_link_cannot_be_set_to_an_edge_that_is_not_there() {
+        let dir = stand("working-refused", "");
+        let store = crate::secrets::Store::file(&dir);
+        let mut book = AccessBook::open(&dir, &store).expect("пустая книга");
+        let refusal = book.set_working(Working::Mine(BaseId(5))).expect_err("ребра нет — ставить ссылку не на что");
+        assert!(refusal.contains('5'), "отказ называет номер базы — иначе человеку нечего искать: {refusal}");
+        assert_eq!(book.working(), Working::None, "отказ ничего не меняет");
+    }
+
+    /// Переходник берёт у живых настроек базу этого компьютера — и ребро для агентов этого компьютера вместе с ней.
+    ///
+    /// Чем опасен случай: это единственная дорога, которой книга сегодня наполняется, и пока её нет, «можно ли» спрашивать не у
+    /// чего. Набор у `Я` обязан нести запись ровно тогда, когда её несёт действующее право карточки (`Cfg::may_write`): разойдись
+    /// они — и агенты этого компьютера получили бы «да» на запись там, где человек её запретил.
+    #[test]
+    fn the_adapter_gives_each_base_of_this_computer_an_edge_for_my_agents() {
+        let dir = stand("from-live-mine", "");
+        let cfg = a_cfg(true, "read_write");
+        let enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        let book = from_live(&cfg, &enrolled);
+
+        assert_eq!(book.bases().len(), 1, "база этого компьютера одна — её и взяли");
+        assert_eq!(book.bases()[0].name, "Бухгалтерия");
+        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::ReadData), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::WriteData), Verdict::Yes, "карточка разрешает запись");
+
+        let no_write = from_live(&a_cfg(true, "read_only"), &enrolled);
+        assert_eq!(
+            no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData),
+            Verdict::NotAllowed(Ability::WriteData),
+            "запрет карточки обязан доехать до набора: иначе рядом с книгой осталась бы вторая мера права записи"
+        );
+
+        let elsewhere = from_live(&a_cfg(false, "read_write"), &enrolled);
+        assert!(elsewhere.bases().is_empty(), "базы на другом компьютере записью не бывает вовсе — только дальним концом ребра");
+    }
+
+    /// Переходник берёт у книги допуска зачисленный компьютер — ребром стороны, с правами доступа, которые ему даны.
+    ///
+    /// Чем опасен случай: до этой пробы книга знала только моих агентов, и ответ «можно ли» для зачисленной стороны был бы
+    /// «нет доступа» — то есть переход на книгу отнял бы доступ у всех, кому его выдавали. Самоназвание берётся здесь же и
+    /// неспроста: экран называет чужую машину им, а книга допуска уходит задачей 6.
+    #[test]
+    fn the_adapter_gives_an_enrolled_computer_an_edge_of_its_own() {
+        let dir = stand("from-live-party", "");
+        let cfg = a_cfg(true, "read_write");
+        let card = cfg.current().id();
+        let key = a_key(31);
+        let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        enrolled.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+        let book = from_live(&cfg, &enrolled);
+
+        let base = book.bases()[0].id;
+        assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData), Verdict::Yes);
+        let Some(Edge::Mine { holder: Holder::Party { says_name, .. }, .. }) =
+            book.edges().iter().find(|e| matches!(e, Edge::Mine { holder: Holder::Party { .. }, .. }))
+        else {
+            panic!("зачисленный компьютер обязан стать ребром стороны");
+        };
+        assert_eq!(says_name, "ноутбук", "самоназвание доезжает до книги: экран называет чужую машину им");
+        assert_eq!(
+            book.can(&Identity::Key(a_key(32)), base, Ability::ReadData),
+            Verdict::NoAccess,
+            "незачисленный отпечаток чужого ребра не подбирает"
+        );
+    }
+
+    /// Настройки с одной карточкой — ровно то, что нужно переходнику, и ни полем больше.
+    fn a_cfg(base_here: bool, write: &str) -> crate::cfg::Cfg {
+        let mut cfg = crate::cfg::Cfg { write: crate::cfg::WriteCeiling::ReadWrite, ..crate::cfg::Cfg::default() };
+        let c = cfg.current_mut();
+        c.name = "Бухгалтерия".into();
+        c.base_path = r"C:\Bases\Buh".into();
+        c.base_here = base_here;
+        c.mode = "tunnel".into();
+        c.db_user = "Администратор".into();
+        c.project = r"C:\proj\buh".into();
+        c.write = write.into();
+        cfg.current = "Бухгалтерия".into();
+        cfg
     }
 }

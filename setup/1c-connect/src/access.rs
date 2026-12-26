@@ -193,8 +193,17 @@ pub enum Edge {
         ///
         /// **Поле обязано лежать ЗДЕСЬ, а не в книге зачислений.** Экран называет чужую машину самоназванием и отпечатком (замысел, раздел 8), и взять самоназвание больше неоткуда: `enrolled::Book` уходит задачей 6, а оставить её жить ради одних только имён значило бы оставить второго носителя того же отношения — ровно то, что этот снос сносит. Тот же разбор и тот же довод, что у `Holder::Party::says_name`: у двух концов ребра поля зеркальные, и зеркальность не случайна.
         says_owner: String,
-        /// Номер базы У ВЛАДЕЛЬЦА — в моё пространство имён он не переводится.
-        their_base: BaseId,
+        /// Чем ВЛАДЕЛЕЦ называет свою базу — в моё пространство имён это не переводится никогда.
+        ///
+        /// **Замысел говорит «№базы там» (раздел 3), и числом это станет задачей 5. Сегодня числа не существует вовсе:** та сторона
+        /// называет свою базу проводным ключом (`wire::CardRef`), а перевода «ключ → число» нет и заводить его нельзя — довод целиком
+        /// у самого `wire::CardRef` (ключ выводится из имени карточки, и две разные машины с карточкой «Ромашка» дают один и тот же).
+        /// Стоял здесь `BaseId` — и переходнику, которому дальний конец назвать было нечем, оставалось либо не строить ребра вовсе
+        /// (так местный агент и потерял git-инструменты на карточке с базой на той стороне), либо вписать сюда МОЙ номер: значение из
+        /// чужого пространства имён в поле, которое ровно этого и не допускает.
+        ///
+        /// Станет номер числом — поле сменит тип здесь, в одном месте, и ключ ребра сменится вместе с ним.
+        their_base: crate::wire::CardRef,
         /// Как владелец назвал свою базу. Строка чужая и непроверенная по тому же доводу, что `says_owner`.
         says_base: String,
         /// ПАМЯТКА о выданном мне. Правду о нём знает дверь владельца; расходиться они могут, и спор решается её ответом, а не этим полем.
@@ -215,7 +224,7 @@ impl Edge {
                 Holder::Party { key, .. } => EdgeKey::Mine(*base, Identity::Key(*key)),
                 Holder::Awaited { code_hash, .. } => EdgeKey::Code(*base, *code_hash),
             },
-            Edge::Theirs { owner, their_base, .. } => EdgeKey::Theirs(*owner, *their_base),
+            Edge::Theirs { owner, their_base, .. } => EdgeKey::Theirs(*owner, their_base.clone()),
         }
     }
 
@@ -236,7 +245,11 @@ impl Edge {
                 }
             },
             Edge::Theirs { owner, says_owner, their_base, says_base, .. } => {
-                format!("доступ к базе «{says_base}» №{} на компьютере «{says_owner}» (отпечаток {})", their_base.0, short(owner))
+                format!(
+                    "доступ к базе «{says_base}» ({}) на компьютере «{says_owner}» (отпечаток {})",
+                    their_base.as_str(),
+                    short(owner)
+                )
             }
         }
     }
@@ -250,11 +263,13 @@ fn short(key: &EndpointId) -> String {
 /// Ключ книги. Приватный нарочно: наружу отдаются рёбра, а по чему они разложены — дело книги.
 ///
 /// Вариантов три, потому что держателей, которых можно СПРОСИТЬ, два, а код держателем ещё не стал: `Code` ключуется отпечатком кода, и попасть в него запросом «можно ли» нельзя в принципе — тождества у кода нет.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// `Copy` у ключа нет, и это не потеря: дальний конец чужого ребра называется проводным ключом её базы (`Edge::Theirs::their_base`,
+/// там довод целиком), то есть строкой, а не числом.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum EdgeKey {
     Mine(BaseId, Identity),
     Code(BaseId, [u8; 32]),
-    Theirs(EndpointId, BaseId),
+    Theirs(EndpointId, crate::wire::CardRef),
 }
 
 /// Чьё тождество спрашивают у двери.
@@ -319,11 +334,23 @@ pub enum Verdict {
 /// К какой базе подключены агенты — рычаг ДЕРЖАТЕЛЯ: ходят ли мои агенты сейчас.
 ///
 /// Одна ссылка на уровне книги, а не признак на каждой строке. Признаком она была бы вторым носителем ограничения «подключена одна»: строк с признаком могло бы оказаться две, и какая из них правда — не ответил бы никто.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// **Этим же словом спрашивают «можно ли»** (`AccessBook::can`): вопрос двери — про ту базу, к которой агенты подключены, и второго
+/// словаря для того же отношения не заводится. `None` там — названный случай, а не пробел: подключаться не к чему, значит и
+/// спрашивать не о чем.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Working {
     None,
     Mine(BaseId),
-    Theirs(EndpointId, BaseId),
+    Theirs(EndpointId, crate::wire::CardRef),
+}
+
+/// Номер моей базы — это и есть «агенты подключены к ней»: зовущим `can` не приходится называть словом то, что из номера и так
+/// следует, а названный случай при этом остаётся один на программу.
+impl From<BaseId> for Working {
+    fn from(base: BaseId) -> Working {
+        Working::Mine(base)
+    }
 }
 
 /// Книга рёбер — единственный ответчик на вопрос «можно ли».
@@ -415,9 +442,10 @@ impl AccessBook {
         &self.edges
     }
 
-    /// К какой базе подключены агенты.
+    /// К какой базе подключены агенты. Копией, а не ссылкой: дальний конец чужого ребра — строка (`Edge::Theirs::their_base`), и
+    /// держать на неё заём дольше одного вопроса зовущему незачем.
     pub fn working(&self) -> Working {
-        self.working
+        self.working.clone()
     }
 
     /// Файл, из которого книга прочитана, — чтобы тот, кто её меняет, не собирал путь вторым местом. Пусто у книги переходника (`from_live`): файла у неё нет.
@@ -455,17 +483,17 @@ impl AccessBook {
     ///
     /// **Сказатель висячей ссылки — ОДНО выражение на оба конца** (`stands` ниже). Чтение гасит ту, что уже лежит в файле (владелец правил его рукой, доступ отозвали старой копией программы); эта мутация не даёт ей туда попасть вовсе. Без второй половины первая чинила бы собственную запись программы на следующем же чтении — «подключена» гасла бы молча сразу после щелчка, и человек не узнал бы, почему.
     pub fn set_working(&mut self, working: Working) -> Result<(), String> {
-        if !stands(working, &self.index) {
-            return Err(match working {
+        if !stands(&working, &self.index) {
+            return Err(match &working {
                 // Недостижимо: «не подключены» не ссылается ни на что, и `stands` отвечает о нём «да». Ветвь стоит потому, что `_` в этом модуле запрещён.
                 Working::None => "подключать агентов не к чему".to_string(),
                 Working::Mine(base) => {
                     format!("агентам этого компьютера доступ к информационной базе №{} не предоставлен — подключить их к ней нельзя", base.0)
                 }
                 Working::Theirs(owner, base) => format!(
-                    "доступ к базе №{} на компьютере с отпечатком {} не предоставлен — подключить к ней агентов нельзя",
-                    base.0,
-                    short(&owner)
+                    "доступ к базе «{}» на компьютере с отпечатком {} не предоставлен — подключить к ней агентов нельзя",
+                    base.as_str(),
+                    short(owner)
                 ),
             });
         }
@@ -483,7 +511,7 @@ impl AccessBook {
             return Err("у этих прав доступа нет своего файла — записывать их некуда".to_string());
         };
         let file = BookFile {
-            working: self.working.into(),
+            working: self.working.clone().into(),
             base: self.bases.iter().map(|b| BaseRow::of(b, store)).collect::<Result<Vec<BaseRow>, String>>()?,
             edge: self.edges.iter().map(EdgeRow::of).collect(),
         };
@@ -503,29 +531,57 @@ impl AccessBook {
     ///
     /// Местному агенту и всякому, кто ничего не объявил, довод — полный набор (`Ability::every`): второй стороны у него нет, сужать нечем.
     ///
-    /// **Поиска по списку нет** — ключ пары. И отвечает функция только про МОИ базы: для чужой базы «можно ли» считает дверь владельца, а мой мост лишь предлагает агентам набор из памятки.
+    /// **Поиска по списку нет** — ключ пары.
+    ///
+    /// **Спрашивают НЕ «про базу №N», а «про то, к чему подключены агенты»** (`Working`, и это то же слово, каким книга хранит
+    /// ссылку). Случаев у этого два, и оба отвечаются здесь: моя база (ребро `Mine`) и моя копия чужой базы (ребро `Theirs`).
+    /// Прежде второй случай отвечался отказом, а разбирала его дверь своим матчем — то есть «до чего дотягиваются агенты» решалось в
+    /// двух местах, и второе из них молча отнимало у местного агента право на файлы его же каталога проекта. Теперь решение одно.
+    ///
+    /// Номер моей базы годится доводом как есть (`From<BaseId> for Working`): зовущему, который спрашивает про свою базу, называть
+    /// случай словом незачем.
+    ///
+    /// **Про чужую базу функция отвечает ровно то, что МОЖЕТ знать мой конец ребра.** Что разрешено мне у владельца — памятка
+    /// (`Edge::Theirs::allowed`), и спор о ней решает его дверь, а не эта; но каталог проекта лежит на МОЁМ диске, и о нём, кроме
+    /// моей двери, не отвечает никто. Поэтому ребро `Theirs` спрашивается так же, как всякое другое, а не отбрасывается.
     ///
     /// Проверка номера базы идёт перебором по `bases`, и это сознательная мелочь: баз на компьютере единицы, а свой указатель по ним был бы вторым носителем состава ради экономии, которой не видно.
-    pub fn can(&self, who: &Identity, base: BaseId, what: Ability, agreed: &Abilities) -> Verdict {
-        if !self.bases.iter().any(|b| b.id == base) {
-            return Verdict::NoAccess;
-        }
-        let Some(&at) = self.index.get(&EdgeKey::Mine(base, *who)) else {
+    pub fn can(&self, who: &Identity, reach: impl Into<Working>, what: Ability, agreed: &Abilities) -> Verdict {
+        let key = match reach.into() {
+            // Агенты ни к чему не подключены — спрашивать не о чем. Случай названный, а не пробел: приговора тут нет ни у кого,
+            // включая агентов этого компьютера.
+            Working::None => return Verdict::NoAccess,
+            Working::Mine(base) => {
+                if !self.bases.iter().any(|b| b.id == base) {
+                    return Verdict::NoAccess;
+                }
+                EdgeKey::Mine(base, *who)
+            }
+            // Дальний конец здесь ЧУЖОЙ, а ближний — только мой: держателем такого ребра бывают одни агенты этого компьютера.
+            // Сторона до моей копии чужой базы не дотягивается ни при каких правах — её вызов идёт к владельцу, и судит его та же
+            // дверь, что и всех остальных, но ТАМ. Тождества в ключе этого ребра нет вовсе, поэтому спрашивается оно здесь.
+            Working::Theirs(owner, their_base) => match who {
+                Identity::Me => EdgeKey::Theirs(owner, their_base),
+                Identity::Key(_) => return Verdict::NoAccess,
+            },
+        };
+        let Some(&at) = self.index.get(&key) else {
             return Verdict::NoAccess;
         };
         match &self.edges[at] {
             Edge::Mine { holder, .. } => match holder {
-                Holder::Me { allowed } => in_set(allowed, agreed, what),
+                Holder::Me { allowed } => in_set(what, &[allowed, agreed]),
                 Holder::Party { right, .. } => match right {
                     Right::Paused(_) => Verdict::Paused,
-                    Right::Acts(allowed) => in_set(allowed, agreed, what),
+                    Right::Acts(allowed) => in_set(what, &[allowed, agreed]),
                 },
                 // Недостижимо по устройству ключа: код ключуется `EdgeKey::Code`, и запросом о тождестве в него не попасть.
                 // Ветвь стоит здесь не для порядка, а потому что `_` в этом модуле запрещён: заведи кто-то четвёртого держателя — пусть не соберётся.
                 Holder::Awaited { .. } => Verdict::NoAccess,
             },
-            // Тоже недостижимо: чужие базы ключуются `EdgeKey::Theirs`. Довод тот же.
-            Edge::Theirs { .. } => Verdict::NoAccess,
+            // Сужающих наборов здесь ТРИ, и третий — моё собственное самоограничение (замысел, п. 12.3): чем я сам согласился
+            // пользоваться у владельца. Состояния права у этого конца нет вовсе — приостанавливает владелец, а он на том конце.
+            Edge::Theirs { allowed, used, .. } => in_set(what, &[allowed, used, agreed]),
         }
     }
 }
@@ -549,11 +605,11 @@ fn parse_refusal(path: &Path, text: &str, e: &toml::de::Error) -> String {
 /// Стоит ли ссылка «подключена» на живое ребро. ОДНО выражение на обоих сказателей — чтение файла и мутацию книги.
 ///
 /// Два места, отвечающие на это порознь, разошлись бы ровно там, где это опаснее всего: одно пускало бы агентов к отозванному доступу, другое гасило бы настоящий. Ключ тот же, которым книга ключует рёбра, — значит и отвечает он о том же самом отношении, а не о похожем.
-fn stands(working: Working, index: &HashMap<EdgeKey, usize>) -> bool {
+fn stands(working: &Working, index: &HashMap<EdgeKey, usize>) -> bool {
     match working {
         Working::None => true,
-        Working::Mine(base) => index.contains_key(&EdgeKey::Mine(base, Identity::Me)),
-        Working::Theirs(owner, base) => index.contains_key(&EdgeKey::Theirs(owner, base)),
+        Working::Mine(base) => index.contains_key(&EdgeKey::Mine(*base, Identity::Me)),
+        Working::Theirs(owner, base) => index.contains_key(&EdgeKey::Theirs(*owner, base.clone())),
     }
 }
 
@@ -563,7 +619,7 @@ fn stands(working: Working, index: &HashMap<EdgeKey, usize>) -> bool {
 ///
 /// На диск чтение при этом ничего не пишет: файл человека правит запись, а не чтение. Строку снимет первая же запись книги.
 fn settled(working: Working, index: &HashMap<EdgeKey, usize>) -> Working {
-    if stands(working, index) {
+    if stands(&working, index) {
         working
     } else {
         Working::None
@@ -609,13 +665,15 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-/// Последняя ветвь «можно ли»: умение в выданном И в согласованном. Отдельной функцией — чтобы два держателя, у которых набор лежит в разных местах, отвечали ОДНИМ кодом, а не двумя похожими.
+/// Последняя ветвь «можно ли»: умение обязано быть в КАЖДОМ наборе, который его сужает. Отдельной функцией — чтобы держатели, у которых наборы лежат в разных местах и в разном числе, отвечали ОДНИМ кодом, а не тремя похожими.
 ///
-/// **Пересечение живёт ЗДЕСЬ, одним выражением, и это вся защита ВЫЗОВА.** `allowed` — выданное владельцем, `agreed` — то, что доехало от разговора: сегодня это сложенный зачислением итог, а не голое объявление стороны, и выправит его **задача 4 плана «Доступ вместо соединений»** (разбор и цена — у `Asking::agreed`). Условие симметрично нарочно: сторона не расширяет себе выданное, а владелец не отменяет её самоограничение. Разведи эти два вопроса по разным местам — и получится ровно `f36f5cb`: одна половина объявляет запрет, другая его не знает.
+/// **Пересечение живёт ЗДЕСЬ, одним выражением, и это вся защита ВЫЗОВА.** Наборов приходит два или три, и это не разные правила, а разное число концов у ребра: выданное владельцем, согласие стороны с провода и — у моей копии чужой базы — моё собственное самоограничение. Каждый из них только СУЖАЕТ: сторона не расширяет себе выданное, владелец не отменяет её самоограничение, а я не беру у него больше, чем сам попросил. Разведи эти вопросы по разным местам — и получится ровно `f36f5cb`: одна половина объявляет запрет, другая его не знает.
 ///
-/// Слов приговора у двух причин отказа одни: «не разрешено» с именем умения. Различать «владелец не дал» и «вы сами не просили» здесь нечем и незачем — обе чинятся у того, кто сузил, а кто именно, человеку скажет экран, где оба набора видны («Предоставлено» и «Используется», замысел, раздел 9).
-fn in_set(allowed: &Abilities, agreed: &Abilities, what: Ability) -> Verdict {
-    if allowed.contains(&what) && agreed.contains(&what) {
+/// Чем `agreed` сегодня бывает на самом деле — сказано у `Asking::agreed`: это сложенный зачислением итог, а не голое объявление стороны, и выправит его **задача 4 плана «Доступ вместо соединений»**.
+///
+/// Слов приговора у всех причин отказа одни: «не разрешено» с именем умения. Различать «владелец не дал» и «вы сами не просили» здесь нечем и незачем — обе чинятся у того, кто сузил, а кто именно, человеку скажет экран, где оба набора видны («Предоставлено» и «Используется», замысел, раздел 9).
+fn in_set(what: Ability, narrowing: &[&Abilities]) -> Verdict {
+    if narrowing.iter().all(|set| set.contains(&what)) {
         Verdict::Yes
     } else {
         Verdict::NotAllowed(what)
@@ -841,23 +899,31 @@ impl BaseRow {
     }
 }
 
-/// Ссылка «подключена» на диске: номер базы и, если база чужая, отпечаток её владельца.
+/// Ссылка «подключена» на диске: чья база и чем она названа.
 ///
-/// Три состояния одной строкой, а не тремя ключами: раздела нет — агенты не подключены; отпечатка нет — база своя. Отдельный ключ «подключена ли» был бы вторым носителем того же факта и мог бы противоречить номеру.
+/// **Два случая словом в первом ключе, а не отпечатком-признаком рядом с номером.** Прежде строка была одна (`base` плюс
+/// необязательный `owner`), и это годилось, пока номер у обеих баз был числом. Чужая база числом не называется и до задачи 5
+/// называться не будет (`Edge::Theirs::their_base`, там довод целиком), а строка, в которой номер то число, то проводный ключ, —
+/// это форма, выражающая нескладицу: `base = 2` с отпечатком рядом читалось бы как номер в МОЁМ пространстве имён. Тот же приём и
+/// тот же довод, что у `EdgeRow` ниже.
+///
+/// Раздела в файле нет — агенты не подключены. Отдельный ключ «подключена ли» был бы вторым носителем того же факта и мог бы
+/// противоречить самой строке.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkingRow {
-    base: BaseId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<EndpointId>,
+#[serde(tag = "base_of", rename_all = "snake_case", deny_unknown_fields)]
+enum WorkingRow {
+    /// База этого компьютера — своим номером.
+    Mine { base: BaseId },
+    /// Моя копия чужой базы — отпечатком владельца и тем, как он называет её сам.
+    Theirs { owner: EndpointId, base: crate::wire::CardRef },
 }
 
 impl From<Option<WorkingRow>> for Working {
     fn from(row: Option<WorkingRow>) -> Working {
         match row {
             None => Working::None,
-            Some(WorkingRow { base, owner: None }) => Working::Mine(base),
-            Some(WorkingRow { base, owner: Some(owner) }) => Working::Theirs(owner, base),
+            Some(WorkingRow::Mine { base }) => Working::Mine(base),
+            Some(WorkingRow::Theirs { owner, base }) => Working::Theirs(owner, base),
         }
     }
 }
@@ -867,8 +933,8 @@ impl From<Working> for Option<WorkingRow> {
     fn from(working: Working) -> Option<WorkingRow> {
         match working {
             Working::None => None,
-            Working::Mine(base) => Some(WorkingRow { base, owner: None }),
-            Working::Theirs(owner, base) => Some(WorkingRow { base, owner: Some(owner) }),
+            Working::Mine(base) => Some(WorkingRow::Mine { base }),
+            Working::Theirs(owner, base) => Some(WorkingRow::Theirs { owner, base }),
         }
     }
 }
@@ -911,7 +977,7 @@ enum EdgeRow {
     Owner {
         owner: EndpointId,
         says_owner: String,
-        their_base: BaseId,
+        their_base: crate::wire::CardRef,
         says_base: String,
         allowed: Abilities,
         used: Abilities,
@@ -976,13 +1042,48 @@ impl EdgeRow {
             Edge::Theirs { owner, says_owner, their_base, says_base, allowed, used, project } => EdgeRow::Owner {
                 owner: *owner,
                 says_owner: says_owner.clone(),
-                their_base: *their_base,
+                their_base: their_base.clone(),
                 says_base: says_base.clone(),
                 allowed: allowed.clone(),
                 used: used.clone(),
                 project: project.clone(),
             },
         }
+    }
+}
+
+/// **Чему соответствует эта карточка в книге переходника — ЕДИНСТВЕННЫЙ ответчик, и спрашивают его оба: и сама книга, и дверь.**
+///
+/// Вопрос один («до чего дотягиваются агенты по этой карточке»), и ответов у него три: моя база своим номером, моя копия чужой базы
+/// дальним концом её ребра, и «ни до чего» — карточки нет, либо дальний конец назвать нечем.
+///
+/// **Номер базы — МЕСТО карточки в списке, а не её ключ:** ключ карточки — строка, а номер базы — число, и переводить одно в другое
+/// пришлось бы вторым соответствием, которое пережило бы сам переходник. Место годится ровно потому, что книга этого переходника
+/// живёт только в памяти одного вызова: переставь человек блоки в файле, и номера поменяются — но сравнивать их не с чем, своего
+/// файла у такой книги нет вовсе.
+///
+/// **Почему отдельной функцией, а не строкой внутри сборки книги.** Спрашивают это ДВА зовущих: книга — на каждую карточку, дверь —
+/// на ту одну, о которой задали вопрос (дорога вызовов спрашивает про текущую, дорога обмена папкой — про названную в кадре). Сочти
+/// дверь номер сама — и в программе оказались бы две нумерации одних и тех же баз, расходящиеся молча при первой же правке порядка.
+pub fn reach_of(
+    cfg: &crate::cfg::Cfg,
+    enrolled: Option<&crate::enrolled::Book>,
+    partners: Option<&crate::enrolled::Partners>,
+    card: &crate::cfg::CardId,
+) -> Working {
+    let Some(at) = cfg.connections.iter().position(|c| c.id() == *card) else {
+        return Working::None;
+    };
+    let c = &cfg.connections[at];
+    if c.base_is_here() {
+        return Working::Mine(BaseId(at as u32 + 1));
+    }
+    // Дальний конец называет тот же один ответчик, которым продукт выбирает, куда вести вызов и с кем меняться папкой.
+    match crate::enrolled::route(partners.and_then(|p| p.route_of(card)), &enrolled.map(|book| book.of(card)).unwrap_or_default()) {
+        Ok(far) => Working::Theirs(far.key, far.base),
+        // Партнёра ещё нет, книги не прочитались, партнёров несколько — назвать дальний конец нечем, и ребра у такой карточки не
+        // бывает (довод целиком у `from_live`).
+        Err(_) => Working::None,
     }
 }
 
@@ -1019,14 +1120,31 @@ impl EdgeRow {
 ///
 /// **Второй меры допуска четвёртое условие не заводит.** `Live::admits` отвечает на вопрос «есть ли у этой стороны поток этой карточки», и ответ на него уже дан — он и есть доказательство на руках. Здесь спрашивается про ТОТ САМЫЙ поток: не кончился ли он. Спроси мы `Live::admits` заново, вопрос был бы другой — «а нет ли какого-нибудь ещё», — и ответ на него перекрыл бы отзыв первого.
 ///
+/// **Карточка с базой НА ТОЙ СТОРОНЕ даёт ребро `Theirs`, а не пропускается** (Critical ревью задачи 2б).
+///
+/// Пропуск был дырой, и вот какой: каталог проекта лежит на МОЁМ диске и к месту базы отношения не имеет, а право на файлы этого
+/// каталога живёт на ребре. Нет ребра — нет и права: местный агент, которому дверь стала отвечать на каждый вызов, терял
+/// git-инструменты на штатной карточке разработчика. Равенство замка тут восстанавливается не оговоркой, а самой записью: ребро в
+/// чужую базу замыслом предусмотрено (раздел 3, `Чужая { владелец, … папка }`), и папка МОЕЙ копии лежит именно на нём.
+///
+/// Дальний конец называет ОДИН ответчик — `enrolled::route`, тот же, которым продукт выбирает, куда вести вызов и с кем меняться
+/// папкой (`peer::open_calls`, `peer::sync_folder`). Своего разбора «кто за этой карточкой» здесь не заводится: он стал бы вторым,
+/// и разошёлся бы с первым на первой же паре, где партнёр записан не там (у звонящего — `Partners`, у принимающего — книга
+/// зачислений; сводит их именно `route`).
+///
+/// **Назвать дальний конец нечем — ребра нет.** Так бывает у карточки, которой ещё не звонили (партнёра нет вовсе) и у той, чьи
+/// книги не прочитались. Ребро обязано называть ОБА конца, и выдумать владельца нельзя: отпечаток — единственное проверенное
+/// тождество этого конца, а «какой-нибудь» отпечаток в нём был бы ложью о проверенном. Цена названа в отчёте задачи 2б: до первого
+/// звонка git-инструменты на такой карточке отвечают отказом двери.
+///
 /// **Чего он НЕ берёт и почему.**
-/// - Баз на другом компьютере (`base_here == false`) — записью базы такое не бывает вовсе (мантра замысла), а дальним концом ребра стать не может: там нужен номер базы У ВЛАДЕЛЬЦА, а сегодня он живёт строковым ключом карточки (`wire::CardRef`) и числом становится только в задаче 5. Отвечает `can` и так лишь про мои базы.
 /// - Прав доступа сверх трёх, которые старые носители умеют назвать. Чтение данных есть у всякого ребра — так ведёт себя сегодняшний мост; запись берётся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения и выгрузки конфигурации здесь нет: сегодня их решает белый список `[host] tools`, а он становится набором умений в задаче 4 — выдумывать соответствие «инструмент → умение» раньше срока значило бы завести вторую меру того, что та задача и переносит.
 /// - Выданных кодов (`Holder::Awaited`) — они становятся вариантом держателя задачей 3, и до неё живут своим хранилищем.
 pub fn from_live(
     cfg: &crate::cfg::Cfg,
     enrolled: Option<&crate::enrolled::Book>,
     admitted: Option<&crate::peer::Admitted>,
+    partners: Option<&crate::enrolled::Partners>,
 ) -> AccessBook {
     let mut book = AccessBook {
         path: None,
@@ -1038,15 +1156,36 @@ pub fn from_live(
     };
     let current = cfg.current().id();
     let mut working = Working::None;
-    for (at, c) in cfg.connections.iter().enumerate() {
+    for c in cfg.connections.iter() {
         if !c.base_is_here() {
+            // Моя копия ЧУЖОЙ базы. Права тут те же, что назвали бы старые носители, и считает их то же одно выражение: что из них
+            // правда у владельца, спорит его дверь (это памятка), а каталог проекта — мой, и о нём отвечает только эта книга.
+            // Самоограничение держателя старыми носителями не выражено вовсе, и выдумывать его за человека нельзя: он его не
+            // нажимал. Поэтому «использую» равно «предоставлено» — тем же доводом, которым зачисленное считается действующим.
+            if let Working::Theirs(owner, far_base) = reach_of(cfg, enrolled, partners, &c.id()) {
+                let allowed = allowed_by(cfg.may_write(c), &c.project);
+                if c.id() == current {
+                    working = Working::Theirs(owner, far_base.clone());
+                }
+                book.put_edge(Edge::Theirs {
+                    owner,
+                    // Самоназвания владельца у этих носителей нет: оно приезжает заявкой на зачисление, а зачисляют в паре A нас.
+                    // Пустая строка честнее выдуманной — книга эта на диск не едет, и экран её не читает (задача 6 соберёт его заново).
+                    says_owner: String::new(),
+                    their_base: far_base,
+                    says_base: String::new(),
+                    used: allowed.clone(),
+                    allowed,
+                    project: c.project.clone(),
+                });
+            }
             continue;
         }
-        // Номер базы — МЕСТО карточки в списке, а не её ключ: ключ карточки — строка, а номер базы — число, и переводить одно в
-        // другое пришлось бы вторым соответствием, которое пережило бы сам переходник. Место годится ровно потому, что книга этого
-        // переходника живёт только в памяти одного вызова: переставь человек блоки в файле, и номера поменяются — но сравнивать их
-        // не с чем, своего файла у такой книги нет вовсе.
-        let base = BaseId(at as u32 + 1);
+        let Working::Mine(base) = reach_of(cfg, enrolled, partners, &c.id()) else {
+            // Недостижимо: база этой карточки здесь, а такую `reach_of` называет своим номером всегда. Ветвь стоит потому, что
+            // `_` в этом модуле запрещён, а второго ответчика про номер здесь заводить нельзя — он и есть вся нумерация книги.
+            continue;
+        };
         let mine = cfg.may_write(c);
         book.put_base(Base {
             id: base,
@@ -1575,7 +1714,7 @@ allowed = ["read_data"]
 holder = "owner"
 owner = "{owner}"
 says_owner = "станция"
-their_base = 2
+their_base = "trade-7c21"
 says_base = "Торговля"
 allowed = ["read_data", "write_data"]
 used = ["read_data"]
@@ -1590,7 +1729,7 @@ project = 'C:\proj\trade'
         };
         assert_eq!(*read_owner, owner);
         assert_eq!(says_owner, "станция");
-        assert_eq!(*their_base, BaseId(2));
+        assert_eq!(their_base.as_str(), "trade-7c21", "чужая база названа тем, чем её называет владелец, и в своё пространство имён не переводится");
         assert_eq!(says_base, "Торговля");
         assert_eq!(allowed.len(), 2, "памятка о выданном");
         assert_eq!(used, &Abilities::from([Ability::ReadData]), "самоограничение держателя — набор отдельный, и он уже выданного");
@@ -1617,6 +1756,7 @@ project = 'C:\proj\trade'
             "working-mine",
             r#"
 [working]
+base_of = "mine"
 base = 3
 
 [[base]]
@@ -1637,14 +1777,15 @@ allowed = ["read_data"]
             &format!(
                 r#"
 [working]
-base = 2
+base_of = "theirs"
+base = "trade-7c21"
 owner = "{owner}"
 
 [[edge]]
 holder = "owner"
 owner = "{owner}"
 says_owner = "станция"
-their_base = 2
+their_base = "trade-7c21"
 says_base = "Торговля"
 allowed = ["read_data"]
 used = ["read_data"]
@@ -1652,7 +1793,10 @@ project = 'C:\proj\trade'
 "#
             ),
         );
-        assert_eq!(AccessBook::open(&theirs, &crate::secrets::Store::file(&theirs)).unwrap().working(), Working::Theirs(owner, BaseId(2)));
+        assert_eq!(
+            AccessBook::open(&theirs, &crate::secrets::Store::file(&theirs)).unwrap().working(),
+            Working::Theirs(owner, crate::wire::CardRef::new("trade-7c21"))
+        );
     }
 
     /// Ссылка «подключена» на отозванное ребро гаснет сама, и книга при этом читается.
@@ -1668,6 +1812,7 @@ project = 'C:\proj\trade'
             "working-dangling",
             r#"
 [working]
+base_of = "mine"
 base = 1
 
 [[base]]
@@ -1691,6 +1836,7 @@ path = 'C:\Bases\Buh'
             "working-live",
             r#"
 [working]
+base_of = "mine"
 base = 1
 
 [[base]]
@@ -1743,7 +1889,7 @@ allowed = ["read_data"]
         book.put_edge(Edge::Theirs {
             owner,
             says_owner: "станция".into(),
-            their_base: BaseId(2),
+            their_base: crate::wire::CardRef::new("trade-7c21"),
             says_base: "Торговля".into(),
             allowed: Abilities::from([Ability::ReadData]),
             used: Abilities::from([Ability::ReadData]),
@@ -1788,7 +1934,7 @@ allowed = ["read_data"]
         let dir = stand("from-live-mine", "");
         let cfg = a_cfg(true, "read_write");
         let enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
-        let book = from_live(&cfg, Some(&enrolled), None);
+        let book = from_live(&cfg, Some(&enrolled), None, None);
 
         assert_eq!(book.bases().len(), 1, "база этого компьютера одна — её и взяли");
         assert_eq!(book.bases()[0].name, "Бухгалтерия");
@@ -1799,14 +1945,14 @@ allowed = ["read_data"]
             "карточка разрешает запись"
         );
 
-        let no_write = from_live(&a_cfg(true, "read_only"), Some(&enrolled), None);
+        let no_write = from_live(&a_cfg(true, "read_only"), Some(&enrolled), None, None);
         assert_eq!(
             no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData, &Ability::every()),
             Verdict::NotAllowed(Ability::WriteData),
             "запрет карточки обязан доехать до набора: иначе рядом с книгой осталась бы вторая мера права записи"
         );
 
-        let elsewhere = from_live(&a_cfg(false, "read_write"), Some(&enrolled), None);
+        let elsewhere = from_live(&a_cfg(false, "read_write"), Some(&enrolled), None, None);
         assert!(elsewhere.bases().is_empty(), "базы на другом компьютере записью не бывает вовсе — только дальним концом ребра");
     }
 
@@ -1823,7 +1969,7 @@ allowed = ["read_data"]
         let key = a_key(31);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None);
+        let book = from_live(&cfg, Some(&enrolled), None, None);
 
         let base = book.bases()[0].id;
         assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
@@ -1852,7 +1998,7 @@ allowed = ["read_data"]
         let key = a_key(41);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None);
+        let book = from_live(&cfg, Some(&enrolled), None, None);
         let base = book.bases()[0].id;
 
         let agreed = agreed_now(crate::wire::Ceiling::ReadOnly);
@@ -1880,7 +2026,7 @@ allowed = ["read_data"]
         let key = a_key(42);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None);
+        let book = from_live(&cfg, Some(&enrolled), None, None);
         let base = book.bases()[0].id;
 
         assert_eq!(
@@ -1980,7 +2126,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         assert!(empty.of(&dialling.current().id()).is_empty(), "пара B записи о стороне не производит — на ней проба и стоит");
 
         let dialled = proof_of(key, &dialling, true);
-        let book = from_live(&dialling, Some(&empty), Some(&dialled));
+        let book = from_live(&dialling, Some(&empty), Some(&dialled), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -1999,7 +2145,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         );
 
         let elsewhere = a_cfg(false, "read_write");
-        let far = from_live(&elsewhere, Some(&empty), Some(&proof_of(key, &elsewhere, true)));
+        let far = from_live(&elsewhere, Some(&empty), Some(&proof_of(key, &elsewhere, true)), None);
         assert!(far.bases().is_empty(), "базы на другом компьютере как записи не бывает вовсе");
         assert_eq!(far.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
         assert_eq!(far.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
@@ -2027,9 +2173,9 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
 
         let mut first = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         first.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let base = from_live(&cfg, Some(&first), Some(&accepted)).bases()[0].id;
+        let base = from_live(&cfg, Some(&first), Some(&accepted), None).bases()[0].id;
         assert_eq!(
-            from_live(&cfg, Some(&first), Some(&accepted)).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            from_live(&cfg, Some(&first), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::Yes,
             "до отзыва сторона работает — иначе проба мерила бы не отзыв"
         );
@@ -2038,7 +2184,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         second.revoke(&card, key).expect("отзыв");
         let fresh = crate::enrolled::Book::open(&dir).expect("книга перечитана, как её перечитывает дверь");
         assert_eq!(
-            from_live(&cfg, Some(&fresh), Some(&accepted)).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            from_live(&cfg, Some(&fresh), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "отзыв обязан доехать и при живом доказательстве: записи нет, а принимали мы — значит это отзыв, а не пара B"
         );
@@ -2063,7 +2209,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         dialling.current_mut().role = "dial".into();
 
         let proof = proof_of(key, &dialling, true);
-        let while_held = from_live(&dialling, Some(&empty), Some(&proof));
+        let while_held = from_live(&dialling, Some(&empty), Some(&proof), None);
         let base = while_held.bases()[0].id;
         assert_eq!(
             while_held.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2073,7 +2219,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
 
         let ended = proof.without_the_talk();
         assert_eq!(
-            from_live(&dialling, Some(&empty), Some(&ended)).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            from_live(&dialling, Some(&empty), Some(&ended), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "разговора больше нет — нет и доказательства, а записи о стороне в паре B не бывает вовсе"
         );
@@ -2099,7 +2245,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         two.current = "Торговля".into();
         let for_the_first = crate::peer::Admitted::for_test(key, crate::cfg::CardId::from_name("Бухгалтерия"), true);
 
-        let book = from_live(&two, Some(&empty), Some(&for_the_first));
+        let book = from_live(&two, Some(&empty), Some(&for_the_first), None);
         let Working::Mine(base) = book.working() else { panic!("подключены агенты обязаны быть к текущей карточке") };
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2124,7 +2270,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
             .enroll(&dialling.current().id(), key, "ноутбук", true, crate::wire::Side::WithBase, None)
             .expect("зачисление ДРУГОЙ стороны");
 
-        let book = from_live(&dialling, Some(&enrolled), Some(&proof_of(key, &dialling, true)));
+        let book = from_live(&dialling, Some(&enrolled), Some(&proof_of(key, &dialling, true)), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2145,7 +2291,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
         let cfg = a_cfg(true, "read_write");
         let key = a_key(50);
 
-        let book = from_live(&cfg, Some(&empty), Some(&proof_of(key, &cfg, false)));
+        let book = from_live(&cfg, Some(&empty), Some(&proof_of(key, &cfg, false)), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2168,7 +2314,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
     #[test]
     fn without_a_book_and_without_an_admitted_stream_there_are_no_parties() {
         let cfg = a_cfg(true, "read_write");
-        let book = from_live(&cfg, None, None);
+        let book = from_live(&cfg, None, None, None);
         let base = book.bases()[0].id;
         assert_eq!(book.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::Yes);
         assert_eq!(book.can(&Identity::Key(a_key(46)), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
@@ -2176,7 +2322,7 @@ allowed = ["read_data", "write_data", "read_configuration", "dump_configuration"
 
         // И с доказательством на руках, но без книги зачислений, запасной путь не срабатывает: проверить, что записи нет, нечем, а
         // «не спрашивали» не значит «нет».
-        let blind = from_live(&cfg, None, Some(&proof_of(a_key(46), &cfg, true)));
+        let blind = from_live(&cfg, None, Some(&proof_of(a_key(46), &cfg, true)), None);
         assert!(blind.edges().iter().all(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })));
     }
 

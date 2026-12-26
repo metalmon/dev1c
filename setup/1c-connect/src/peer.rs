@@ -685,18 +685,22 @@ struct Talk {
 }
 
 /// Что известно о живом разговоре этой стороны по этой карточке — ровно то, что нужно допуску, и ни полем больше.
-struct Admits {
+pub(crate) struct Admits {
     theirs: crate::wire::Ceiling,
-    we_dialled: bool,
-    /// Слабая ссылка на жизнь разговора — её и уносит с собой доказательство допуска (`Talk::life`, там довод целиком).
-    life: std::sync::Weak<()>,
+    /// Доказательство допуска — оно и есть ответ «поток этого ключа для этой карточки жив», только в виде, который можно передать.
+    pub(crate) proof: Admitted,
 }
 
 /// **Доказательство допуска: поток ЭТОГО ключа пущен для ЭТОЙ карточки.**
 ///
-/// **Невыразимо нигде, кроме допуска, и это устройство, а не договорённость.** Поля приватны модулю `peer`, конструктора у типа
-/// нет вовсе, и рождается он в одном месте — `Admission::from_cards`, то есть ровно там, где допуск и состоялся. Всякий другой
-/// модуль может такой довод ПЕРЕДАТЬ, но не СОБРАТЬ.
+/// **Невыразимо нигде, кроме учёта живых разговоров, и это устройство, а не договорённость.** Поля приватны модулю `peer`,
+/// конструктора у типа нет вовсе, и рождается он в одном месте — `Live::admits`, то есть ровно там, где и проверяется, что поток
+/// этого ключа для этой карточки жив. Всякий другой модуль может такой довод ПЕРЕДАТЬ, но не СОБРАТЬ.
+///
+/// Прежде он рождался у допуска ВЫЗОВОВ (`Admission::from_cards`), и вторая дорога — обмен папкой — спросить дверь не могла вовсе:
+/// доказательства у неё на руках не было (High 2 ревью задачи 2б). Переезд ничего не ослабил: три остальных вопроса допуска (база
+/// здесь, обслуживание включено, карточка текущая) — про обслуживание вызовов, а не про допуск потока, и дорога обмена их не
+/// задаёт нарочно.
 ///
 /// **Чем куплено (узкое ревью круга 5).** Прежде до двери ехало голое тождество (`Option<access::Identity>`), и «ключ допущен»
 /// было обещанием МАРШРУТА: тип этого не утверждал, утверждала дорога. Пробой такое не прикрыть — «кто вправе быть допущенным» не
@@ -724,17 +728,17 @@ pub struct Admitted {
     life: std::sync::Weak<()>,
 }
 
-/// Равенство — о том, КТО допущен и для какой карточки, и о том, из какого разговора допуск вышел.
+/// Равенство — о том, КТО допущен и для какой карточки: жизнь разговора в него не входит вовсе.
 ///
-/// Рукописное, потому что `Weak` производного равенства не имеет. Жизнь сравнивается по самому предмету (`ptr_eq`), а не по
-/// тому, жива ли она: «то же доказательство» и «ещё действующее доказательство» — разные вопросы, и смешать их значило бы
-/// получить два доказательства, которые перестают быть равны оттого, что разговор кончился между двумя сравнениями.
+/// Рукописное, потому что `Weak` производного равенства не имеет, — и слагаемого про жизнь в нём нет по решению ревью задачи 2б:
+/// спрашивать «то же ли это доказательство» в программе некому, а слагаемое, которого никто не сторожит, однажды начнут считать
+/// обещанием. Равенство спрашивает ровно одна проба — таблица случаев `session::Incoming`, и предмет её именно «кто».
+///
+/// Жив ли допуск, спрашивают отдельно и прямо (`Admitted::alive`): это другой вопрос, и ответ на него меняется со временем — внеси
+/// его в равенство, и два доказательства переставали бы быть равны оттого, что разговор кончился между двумя сравнениями.
 impl PartialEq for Admitted {
     fn eq(&self, other: &Admitted) -> bool {
-        self.key == other.key
-            && self.card == other.card
-            && self.we_dialled == other.we_dialled
-            && std::sync::Weak::ptr_eq(&self.life, &other.life)
+        self.key == other.key && self.card == other.card && self.we_dialled == other.we_dialled
     }
 }
 
@@ -842,8 +846,12 @@ impl Live {
         let held = self.talks.lock().unwrap_or_else(|e| e.into_inner());
         held.get(&peer)?.iter().find(|t| t.card.as_ref() == Some(card)).map(|t| Admits {
             theirs: t.peer,
-            we_dialled: t.we_dialled,
-            life: Arc::downgrade(&t.life),
+            // **Доказательство рождается ЗДЕСЬ, и это единственное его место.** Прежде оно собиралось у допуска вызовов
+            // (`Admission::from_cards`), и вторая дорога — обмен папкой — спросить дверь не могла вовсе: доказательства у неё на
+            // руках не было, а собрать его негде (и правильно). Но утверждает оно ровно то, что отвечает ЭТА функция: поток этого
+            // ключа для этой карточки жив. Остальные три вопроса допуска (база здесь, обслуживание включено, карточка текущая) — про
+            // ОБСЛУЖИВАНИЕ ВЫЗОВОВ, а не про допуск потока, и обмену папкой они не писаны (`sync_folder`, там довод целиком).
+            proof: Admitted { key: peer, card: card.clone(), we_dialled: t.we_dialled, life: Arc::downgrade(&t.life) },
         })
     }
 
@@ -1602,7 +1610,10 @@ async fn sync_folder(
     // прогон 7.12 этим и кончился: машина «только чтение» не смогла отдать
     // свой файл), и чужую половину разрешения спрашивают у той стороны в её
     // описи.
-    live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
+    let admits = live.admits(route.key, card).ok_or(crate::folder::exchange::NOT_HELD)?;
+    // Право — та же дверь и то же умение, что у принимающей половины обмена. Спрашивается оно и здесь, у НАЖАВШЕГО кнопку: обмен
+    // везёт файлы в обе стороны, и приостановленной стороне мы свою папку не отдаём, с какого бы конца ни начали.
+    may_have_project_files(kit, &cfg, card, admits)?;
     let store = crate::folder::exchange::shared().stores.of(kit, card).await.map_err(|e| format!("{e:#}"))?;
     let side = crate::folder::exchange::Side {
         root,
@@ -1660,7 +1671,11 @@ async fn serve_folder(
         let card = conn.id();
         // Допуск, и только он: потолок из учёта разговоров обмену не годится
         // (см. `sync_folder`).
-        live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        let admits = live.admits(peer, &card).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
+        // **И ПРАВО — у той же двери, что на дороге вызовов** (High 2 ревью задачи 2б). Прежде папку отдавал один живой допуск:
+        // приостановленная сторона получала каталог проекта целиком, а отзыв не касался его вовсе. Умение то же самое, что
+        // спрашивают git-инструменты (`bridge::Route::OurCall`), и спрашивается оно по ТОЙ карточке, которую назвала та сторона.
+        may_have_project_files(kit, &cfg, &card, admits)?;
         // Один обмен по карточке за раз — и со стороны, которую попросили,
         // тоже: два обмена по одной папке читали бы и писали бы одни файлы.
         let _taken = crate::folder::exchange::shared().busy.take(&card).ok_or_else(|| crate::folder::exchange::ALREADY.to_string())?;
@@ -1702,6 +1717,30 @@ async fn serve_folder(
     control.end(None).await;
 }
 
+/// Право на файлы каталога проекта этой карточки — ОДНО выражение на обе дороги обмена (опись и отдельный файл).
+///
+/// Двум похожим здесь не бывать: дороги спрашивают одно и то же про одну и ту же папку, и разойдись они, одна отдавала бы опись, а
+/// вторая — файлы, которых в этой описи быть не должно. Слова отказа общие с остальным обменом (`NOT_HELD` и соседи): наружу
+/// уезжает не наша подробность, а то, что той стороне полезно (находка проверки безопасности 7.12).
+fn may_have_project_files(kit: &Kit, cfg: &crate::cfg::Cfg, card: &CardId, admits: Admits) -> Result<(), String> {
+    // Объявление той стороны обмену не писано, и это решение живого прогона 7.12: её потолок — про данные в базе, а папка не база
+    // (довод целиком у `sync_folder`). Поэтому согласие здесь полное, а сужает только то, что выдал владелец папки.
+    let asking = crate::access::Asking {
+        who: crate::access::Asker::Admitted(admits.proof),
+        agreed: crate::access::Ability::every(),
+    };
+    match crate::door::may(kit, cfg, card, &asking, crate::access::Ability::ProjectFiles) {
+        crate::access::Verdict::Yes => Ok(()),
+        crate::access::Verdict::NoAccess => Err(crate::folder::exchange::NOT_HELD.to_string()),
+        crate::access::Verdict::Paused => Err(crate::folder::exchange::PAUSED.to_string()),
+        crate::access::Verdict::NotAllowed(what) => {
+            // Умение в отказе — то самое, о котором спросили: приговор называет имя вопроса, а вопрос здесь один.
+            debug_assert_eq!(what, crate::access::Ability::ProjectFiles, "дверь ответила не про то умение, о котором спросили");
+            Err(crate::folder::exchange::NOT_ALLOWED.to_string())
+        }
+    }
+}
+
 /// **Отдать один файл по просьбе той стороны.** Допуск — тот же живой поток названной карточки; хранилище — ЕЁ хранилище, и чужого
 /// в нём нет по построению (`folder::store::for_card`).
 async fn serve_blob(
@@ -1719,18 +1758,25 @@ async fn serve_blob(
     //
     // Поэтому отказ здесь говорится В СВОЙ ЖУРНАЛ (отказ про НАШУ машину, и читает его хозяин этой машины), а поток просто
     // закрывается: та сторона увидит обрыв перевозки и скажет это своими словами.
-    let card = match crate::cfg::Cfg::load_unchecked(kit)
-        .map(|cfg| cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()))
-    {
-        Ok(Some(card)) => card,
+    let found = crate::cfg::Cfg::load_unchecked(kit)
+        .map(|cfg| (cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()), cfg));
+    let (card, cfg) = match found {
+        Ok((Some(card), cfg)) => (card, cfg),
         _ => {
             say(tx, common::Event::Warn(format!("Файл не отдан: {NO_SUCH_BASE}")));
             control.end(None).await;
             return;
         }
     };
-    if live.admits(peer, &card).is_none() {
+    let Some(admits) = live.admits(peer, &card) else {
         say(tx, common::Event::Warn(format!("«{card}»: файл не отдан, {NOT_HELD}")));
+        control.end(None).await;
+        return;
+    };
+    // Право — та же дверь и то же умение, что у описи (`may_have_project_files`, там довод целиком). Отдельный файл без этого
+    // вопроса был бы второй дорогой к той же папке, и приостановка закрывала бы только первую.
+    if let Err(why) = may_have_project_files(kit, &cfg, &card, admits) {
+        say(tx, common::Event::Warn(format!("«{card}»: файл не отдан, {why}")));
         control.end(None).await;
         return;
     }
@@ -1868,10 +1914,9 @@ impl Admission {
         // Доказательство допуска рождается ЗДЕСЬ и только здесь — после всех четырёх вопросов, а не до них. Собрать его раньше
         // значило бы иметь на руках «допущен» в тот миг, когда допуск ещё не решён, и первая же ранняя ветка отказа увезла бы его
         // дальше. Карточка в нём — та самая, которую проверил `Open::is_for`.
-        // Жизнь разговора уезжает в доказательство вместе с остальным: взять её вторым вопросом к учёту значило бы спросить про
-        // «какой-нибудь поток этой пары», а нужен ТОТ, по которому допуск и решили.
-        let proof = Admitted { key: peer, card: card.id().clone(), we_dialled: admits.we_dialled, life: admits.life };
-        Ok(Admission { card, open, theirs: admits.theirs, proof })
+        // Доказательство пришло оттуда, где и проверялось, что поток жив (`Live::admits`): собирать его заново здесь значило бы
+        // завести второе место, утверждающее то же самое, — и карточка в нём могла бы разойтись с той, по которой спросили.
+        Ok(Admission { card, open, theirs: admits.theirs, proof: admits.proof })
     }
 
     /// Поток канала вместе с потолком той машины и доказательством допуска — единственная дорога, которой то и другое выходит из допуска.
@@ -2617,6 +2662,42 @@ mod tests {
         let again = live.remember(peer, Some(card.clone()), None, Ceiling::Full, true);
         assert!(live.forget(peer, again).is_none(), "вожжей не было — и возвращать нечего");
         assert!(live.admits(peer, &card).is_none(), "после круга допуска нет");
+    }
+
+    /// **Папку проекта отдают по ПРАВУ, а не по одному живому потоку** (High 2 ревью задачи 2б).
+    ///
+    /// Чем опасен случай: обе половины обмена (опись и отдельный файл) спрашивали только `Live::admits` и отдавали тот же
+    /// `conn.project` — без двери, без права, без отзыва. Сторона, у которой доступ сняли, получала каталог проекта целиком: дыра
+    /// ровно та же, что была у git-инструментов моста, только на второй дороге. Умение спрашивается то же самое и у той же двери.
+    ///
+    /// Стенд — дорога ПРИНИМАЮЩЕЙ стороны (`we_dialled` — `false`): там запись о стороне обязана быть, и её отсутствие значит
+    /// отзыв. Книга допуска настоящая, на диске, и читает её дверь сама.
+    #[test]
+    fn a_party_without_access_gets_no_project_folder() {
+        use common::kit::Kit;
+
+        let dir = std::env::temp_dir().join(format!("onec-folder-right-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kit = Kit::at(&dir);
+        let cfg = crate::cfg::filled_for_test();
+        let card = cfg.current().id();
+        let them = iroh::SecretKey::from_bytes(&[37u8; 32]).public();
+
+        let live = Live::default();
+        live.remember(them, Some(card.clone()), None, Ceiling::Full, false);
+        let admits = live.admits(them, &card).expect("поток этой карточки к этому ключу держится");
+        assert_eq!(
+            may_have_project_files(&kit, &cfg, &card, admits).expect_err("записи о стороне нет — это отзыв, и папки она не получает"),
+            crate::folder::exchange::NOT_HELD,
+            "слова те же, какими обмен отвечает на всякое «вам сюда нельзя»"
+        );
+
+        // А с записью о стороне та же просьба проходит: право на файлы проекта у карточки стенда есть (каталог задан).
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled.enroll(&card, them, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление стороны");
+        let admits = live.admits(them, &card).expect("поток тот же");
+        may_have_project_files(&kit, &cfg, &card, admits).expect("зачисленной стороне папка отдаётся");
     }
 
     /// **Отзыв обрывает и ДОЗВОНЕННЫЙ разговор: доказательство допуска умирает вместе с записью учёта** (задача 2б).

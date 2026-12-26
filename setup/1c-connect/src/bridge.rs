@@ -659,7 +659,7 @@ pub async fn pipe_jsonrpc<S>(
     // даже ради строки журнала. Спроси здесь настройки напрямую — журнал однажды сказал бы одно, а отказ на вызове другое.
     if rules.inject
         && !matches!(
-            crate::door::may(&rules.kit, &cfg, &rules.asking, crate::access::Ability::WriteData),
+            crate::door::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::WriteData),
             crate::access::Verdict::Yes
         )
     {
@@ -1253,7 +1253,7 @@ async fn handle_request(
     // Умение спрашивается одно — запись данных, — и это не упрощение: белый список `[host] tools` сегодня и есть «инструменты,
     // которые меняют данные в базе», различать внутри него нечем (довод у `allowed` ниже), а набором умений он становится задачей 4.
     let may_write = matches!(
-        crate::door::may(&rules.kit, &cfg, &rules.asking, crate::access::Ability::WriteData),
+        crate::door::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::WriteData),
         crate::access::Verdict::Yes
     );
     let allowed: &[String] = if off || !may_write { &empty } else { &tools };
@@ -1353,7 +1353,7 @@ async fn handle_request(
             //
             // Три причины — три текста, тем же правилом, что у
             // `Route::Disabled` выше: человек чинит не одно и то же.
-            let refusal = match crate::door::may(&rules.kit, &cfg, &rules.asking, crate::access::Ability::ProjectFiles) {
+            let refusal = match crate::door::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::ProjectFiles) {
                 crate::access::Verdict::Yes => None,
                 crate::access::Verdict::NoAccess => Some(NO_ACCESS_TEXT),
                 crate::access::Verdict::Paused => Some(PAUSED_TEXT),
@@ -2475,8 +2475,63 @@ mod tests {
         let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[call]).await;
         assert_eq!(replies.len(), 1, "{raw}");
         let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
-        assert_ne!(text, NO_ACCESS_TEXT, "зачисленной стороне обмен файлами проекта разрешён: {raw}");
-        assert_ne!(text, PROJECT_FILES_TEXT, "каталог проекта у карточки стенда задан: {raw}");
+        // Отказов у двери на этой дороге ровно три, и набор ЗАКРЫТ: приговоров четыре, матч по ним исчерпывающий, четвёртый —
+        // «да». Поэтому «ни один из трёх» и значит «вызов до git дошёл» — смени приговор на любой другой, и проба покраснеет
+        // (Medium ревью задачи 2б: прежде здесь стояли два `assert_ne!`, и подмена на третий текст проходила молча).
+        for refusal in [NO_ACCESS_TEXT, PAUSED_TEXT, PROJECT_FILES_TEXT] {
+            assert_ne!(text, refusal, "зачисленной стороне обмен файлами проекта разрешён, а вызов отказан дверью: {raw}");
+        }
+    }
+
+    /// **На карточке с базой НА ТОЙ СТОРОНЕ git-инструменты местного агента работают** (Critical ревью задачи 2б).
+    ///
+    /// Чем опасен случай: каталог проекта лежит на МОЁМ диске и к месту базы отношения не имеет, а книга переходника карточки с
+    /// базой на той стороне пропускала вовсе — ни базы, ни ребра, и дверь отвечала «доступа нет». Это штатная карточка
+    /// разработчика, и до задачи 2б `project_status`/`pull`/`push` на ней работали. Чинится это записью замысла, а не оговоркой:
+    /// такая карточка даёт ребро в ЧУЖУЮ базу (`access::Edge::Theirs`), и папка моей копии лежит именно на нём.
+    ///
+    /// Стенд строит `base_here = false` — то, чего не делает ни один другой стенд моста, и ровно поэтому дыра прошла мимо 1686
+    /// зелёных проб. Дальний конец ребра называется так же, как его называет продукт (`enrolled::route` по книге допуска).
+    #[tokio::test]
+    async fn the_project_tools_work_when_the_base_is_on_the_other_side() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let owner = iroh::SecretKey::from_bytes(&[31; 32]).public();
+        let mut cfg = test_cfg(&[]);
+        cfg.current_mut().base_here = false;
+        // Дальний конец: та машина зачислена к этой карточке стороной «у неё база», и свою базу она назвала своим ключом.
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled
+            .enroll(
+                &cfg.current().id(),
+                owner,
+                "станция",
+                true,
+                crate::wire::Side::WithBase,
+                Some(&crate::wire::CardRef::new("trade-7c21")),
+            )
+            .expect("зачисление владельца базы к карточке стенда");
+
+        let rules = Rules::for_vrunner(
+            Live::new(cfg),
+            std::path::PathBuf::new(),
+            std::sync::Arc::new(|_: &Cfg| Ok(tokio::process::Command::new("rebuild-unused"))),
+            std::sync::Arc::new(|| 0),
+            Arc::new(AtomicBool::new(true)),
+            kit,
+            me(),
+        );
+        let (replies, raw, _) = talk(
+            ("BRIDGE_SCRIPT", "1"),
+            rules,
+            &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_status","arguments":{}}}"#],
+        )
+        .await;
+        assert_eq!(replies.len(), 1, "{raw}");
+        let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+        for refusal in [NO_ACCESS_TEXT, PAUSED_TEXT, PROJECT_FILES_TEXT] {
+            assert_ne!(text, refusal, "папка проекта — моя, и место базы её не касается: {raw}");
+        }
     }
 
     #[tokio::test]

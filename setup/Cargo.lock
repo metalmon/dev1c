@@ -6271,6 +6271,7 @@ dependencies = [
  "okta-ui",
  "raw-window-handle",
  "reqwest 0.12.28",
+ "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.10.9",

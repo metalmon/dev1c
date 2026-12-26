@@ -4387,7 +4387,7 @@ mod tests {
     /// (`access::awaiting`), поэтому правка на диске доходит до него без
     /// всякого переоткрытия.
     fn expire_codes_on_disk(state: &std::path::Path) {
-        let path = state.join("access.toml");
+        let path = state.join(crate::access::FILE);
         let text = std::fs::read_to_string(&path).unwrap();
         let mut out = String::new();
         for line in text.lines() {

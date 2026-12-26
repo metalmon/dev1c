@@ -1038,8 +1038,10 @@ mod tests {
                 let channel = theirs.keep(conn);
                 let mut control = channel.answer().await.unwrap();
                 let (w, r) = control.halves();
+                // Объявление той стороны этой пробе безразлично: она мерит круги канала, а не права. Снимается оно сразу, чтобы
+                // ниже разбирался один исход (`enroll::Ended`, там довод, зачем они ездят вместе).
                 let out = accept_side(w, r, peer, &mut book, &cards, Ceiling::Full, |_| async { Decision::Allow }).await;
-                seen.push(out);
+                seen.push(out.map(|e| e.outcome));
                 if round == 1 {
                     control.bye(Refuse::new(code::MCP_OFF, SERVING_OFF)).await;
                 }
@@ -1086,6 +1088,7 @@ mod tests {
                         None,
                     )
                     .await
+                    .map(|e| e.outcome)
                     {
                         Ok(Outcome::Enrolled(_) | Outcome::EnrolledHere(_) | Outcome::Already(_)) => {
                             enrolled.store(true, Ordering::SeqCst);
@@ -1142,7 +1145,8 @@ mod tests {
             let channel = theirs.keep(conn);
             let mut control = channel.answer().await.unwrap();
             let (w, r) = control.halves();
-            let out = accept_side(w, r, peer, &mut book, &cards, Ceiling::Full, |_| async { Decision::Deny }).await;
+            // Объявление той стороны снимается сразу — довод тот же, что у близнеца этой пробы выше.
+            let out = accept_side(w, r, peer, &mut book, &cards, Ceiling::Full, |_| async { Decision::Deny }).await.map(|e| e.outcome);
             // Тем же выходом, каким уходят откуда угодно. Прощаться тут
             // нечем: отказ уже сказан словами в `enroll_no`.
             control.end(None).await;
@@ -1177,6 +1181,7 @@ mod tests {
                         None,
                     )
                     .await
+                    .map(|e| e.outcome)
                     {
                         Ok(Outcome::Enrolled(_) | Outcome::EnrolledHere(_) | Outcome::Already(_)) => {
                             Round::Held(hold(control.ear(), |_| {}).await)

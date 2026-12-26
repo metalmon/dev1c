@@ -413,9 +413,92 @@ struct BookFile {
 /// Запечатанное значение — пароль, каким он лежит на диске.
 ///
 /// **Открытого текста внутрь не попадает ни одной дорогой.** Поле приватное, конструктора из строки нет, а из `serde` сюда приходит только то, что уже записано в файле. Единственный способ ЗАВЕСТИ такое значение — `secrets::Store::seal`; появится он тогда же, когда появится писатель книги (задача 2), и другого пути ему не оставлено нарочно: именно так открытый пароль однажды и оказывался в файле — не злым умыслом, а тем, что поле было обычной строкой.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 struct Sealed(String);
+
+/// Единственные слова отказа для этого поля — ПОСТОЯННЫЕ, без значения из файла.
+///
+/// **Чем куплено (круг починки 2, находка ревью безопасности).** Отрывок исходной строки из отказа убрали (`parse_refusal`), а значение пришло вторым путём: сообщение `serde` об ошибке типа несёт его само — «invalid type: integer `12345678`, expected a string». Пароль из одних цифр человек запишет без кавычек не нарочно, а потому что toml это позволяет, — и отказ с его паролем уедет на экран и в журнал.
+///
+/// Чинить осмотром каждого сообщения нельзя: сообщений у `serde` много, и следующее напишут не здесь. Поэтому путь закрыт УСТРОЙСТВОМ — своим посетителем (ниже), который на всякий нестроковый вид значения отвечает этой строкой. Сообщения `serde` про это поле после этого не бывает вовсе.
+const A_PASSWORD_MUST_BE_A_QUOTED_STRING: &str = "db_password обязан быть строкой в кавычках";
+
+impl<'de> Deserialize<'de> for Sealed {
+    /// Разбор идёт через `deserialize_any`, а не `deserialize_str`, и это существенно: попроси мы у `toml` сразу строку — об ошибке типа сказал бы ОН, своими словами и со значением внутри, и посетитель до этого не дожил бы. С `deserialize_any` всякое прочитанное значение приходит сюда, и отвечаем на него мы.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Sealed, D::Error> {
+        d.deserialize_any(SealedVisitor)
+    }
+}
+
+/// Посетитель запечатанного значения: строку берёт, на всё остальное отвечает одним и тем же текстом.
+///
+/// Отвергнуты ВСЕ нестроковые виды поимённо, а не только те, чьё умолчание `serde` печатает со значением. Разбирать, какое из умолчаний значение несёт, а какое нет, — это осмотр, который переживёт ровно до следующей версии `serde`; здесь правило одно на все виды, и проверять в нём нечего.
+struct SealedVisitor;
+
+impl<'de> serde::de::Visitor<'de> for SealedVisitor {
+    type Value = Sealed;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(A_PASSWORD_MUST_BE_A_QUOTED_STRING)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Sealed, E> {
+        Ok(Sealed(v.to_string()))
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_u128<E: serde::de::Error>(self, _: u128) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_char<E: serde::de::Error>(self, _: char) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Sealed, E> {
+        Err(E::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+
+    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, _: A) -> Result<Sealed, A::Error> {
+        Err(serde::de::Error::custom(A_PASSWORD_MUST_BE_A_QUOTED_STRING))
+    }
+}
 
 impl Sealed {
     /// Распечатывает пароль хранилищем. `field` — имя поля, то же, что было у `seal`: без него шифртексты двух полей одного файла взаимозаменяемы (см. `secrets::Store::seal`).
@@ -851,5 +934,25 @@ db_password = ["секрет-базы"]
         let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("массив вместо строки — беда файла");
         assert!(!refusal.contains("секрет-базы"), "отрывок исходной строки в отказ не уходит: {refusal}");
         assert!(refusal.contains("строка 6"), "но строку отказ называет — иначе человек ищет беду глазами: {refusal}");
+    }
+
+    /// Пароль, записанный числом, отвергается — и само число в отказ не уходит.
+    ///
+    /// Чем опасен случай: отрывок исходной строки из отказа убран, но значение приходило ВТОРЫМ путём — сообщением `serde` об ошибке типа, которое несёт его само («invalid type: integer `12345678`»). Пароль из одних цифр человек запишет без кавычек не нарочно, а потому что toml это позволяет, — и отказ с его паролем попадёт на экран и в журнал. Закрыто устройством: у `Sealed` свой посетитель, и на любое нестроковое значение он отвечает постоянным текстом, так что сообщения `serde` про это поле просто не бывает.
+    #[test]
+    fn a_password_written_as_a_number_is_refused_without_echoing_it() {
+        let dir = stand(
+            "number-password",
+            r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+db_password = 12345678
+"#,
+        );
+        let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("пароль без кавычек — беда файла");
+        assert!(!refusal.contains("12345678"), "значение из файла в отказ не уходит ни одним путём: {refusal}");
+        assert!(refusal.contains("db_password"), "но поле отказ называет — иначе человеку нечего искать: {refusal}");
     }
 }

@@ -1630,6 +1630,12 @@ struct Admission {
     /// Приватный нарочно: наружу он отдаётся только `incoming`, то есть уже приклеенным к потоку. Отдельно взять его и потерять
     /// по дороге (дыра 11.11, `f36f5cb`) этим становится невыразимо.
     theirs: Ceiling,
+    /// Узловой ключ той стороны — то самое тождество, которым дверь спрашивает книгу («можно ли», `door::may`).
+    ///
+    /// Приватный по тому же доводу, что `theirs`: наружу выходит только приклеенным к потоку (`incoming`). Взять допуск и потерять
+    /// по дороге, о КОМ он, этим становится невыразимо — а потеря тождества страшнее потери потолка: без неё вызов пришлось бы
+    /// судить по признакам, и «агенты этого компьютера» однажды досталось бы потоку с другой машины.
+    peer: EndpointId,
 }
 
 /// Почему поток вызовов не допущен — с кодом провода и словами человеку рядом, а не в другом конце файла.
@@ -1719,12 +1725,12 @@ impl Admission {
         if !open.is_for(card.id()) {
             return Err(Denied::NotCurrent);
         }
-        Ok(Admission { card, open, theirs })
+        Ok(Admission { card, open, theirs, peer })
     }
 
-    /// Поток канала вместе с потолком той машины — единственная дорога, которой потолок выходит из допуска.
+    /// Поток канала вместе с потолком той машины и её ключом — единственная дорога, которой то и другое выходит из допуска.
     fn incoming<S>(&self, stream: S) -> crate::session::Incoming<S> {
-        crate::session::Incoming::FromPeer(stream, self.theirs)
+        crate::session::Incoming::FromPeer(stream, self.theirs, self.peer)
     }
 }
 
@@ -2323,8 +2329,8 @@ mod tests {
         };
         assert_eq!(admitted.card.name, "Buh");
         assert!(
-            matches!(admitted.incoming("поток"), crate::session::Incoming::FromPeer(_, Ceiling::ReadOnly)),
-            "потолок той машины выходит из допуска только приклеенным к потоку"
+            matches!(admitted.incoming("поток"), crate::session::Incoming::FromPeer(_, Ceiling::ReadOnly, got) if got == them),
+            "потолок той машины И её ключ выходят из допуска только приклеенными к потоку"
         );
     }
 

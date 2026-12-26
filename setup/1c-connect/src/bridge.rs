@@ -222,6 +222,7 @@ pub fn vrunner_command(cfg: &crate::cfg::Cfg, tools: &std::path::Path) -> tokio:
 use crate::jsonrpc::{self, Frame, Framer, Route};
 use crate::session::Live;
 use crate::SUBJECT;
+use common::kit::Kit;
 use common::{Event, Sink};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -317,8 +318,7 @@ pub fn disabled_text(reason: Option<&str>) -> String {
 /// про базу (круг исправления, находка владельца: граница потолка —
 /// «данные в базе», не «любая запись где угодно»), и под любым потолком
 /// доступны (см. `Route::OurCall`).
-pub const VRUNNER_CEILING_TEXT: &str =
-    "потолок записи — «только чтение»: канал vrunner под этим потолком не предлагает инструментов, меняющих данные в базе (переключите «Запись в базу» → «Чтение и запись»)";
+pub const VRUNNER_CEILING_TEXT: &str = "запись данных не разрешена: инструментов, меняющих данные в информационной базе, этот канал не предлагает. База на этом компьютере — включите «Запись в базу» → «Чтение и запись»; база чужая — попросите право «Запись данных» у того, у кого она стоит";
 
 /// Тот же счёт, что в `handle_request` (`off`), но отдельной функцией:
 /// `pipe_jsonrpc` спрашивает его не на каждый вызов, а на каждый такт
@@ -365,19 +365,10 @@ pub struct Rules {
     /// список и исполнять их здесь же: `true` у vrunner-mcp (778N), `false`
     /// у mcp-1c (777N) — там нет ни белого списка инструментов, ни наших.
     pub inject: bool,
-    /// Потолок записи ТОЙ машины — третья мера права записи, и до 11.11 она до ребёнка не доезжала вовсе.
-    ///
-    /// **Запрет любой стороны сильнее разрешения другой** (решение владельца 1.11). Две свои меры мост читает у настроек на каждый
-    /// вызов (`Cfg::may_write_now` — потолок машины и слово карточки), а эту ему сказать может только тот, кто её слышал: сторона,
-    /// принявшая `hello`. Прежде она складывалась, показывалась человеку и писалась в книгу — но пишущие инструменты у ребёнка ею
-    /// не гасились, то есть машина, объявившая у себя «только чтение», получала их и могла писать.
-    ///
-    /// `Ceiling::Full` — «та сторона ничего не запрещает»: так выглядит и МЕСТНЫЙ агент, у которого второй стороны нет вовсе.
-    ///
-    /// Кладётся КОНСТРУКТОРОМ и дальше не правится. Прежде правила собирались разрешающими, а потолок дописывался присваиванием
-    /// следом (`rules.peer = theirs`) — то есть между сборкой и починкой существовало значение, которое никто не собирался
-    /// применять. Довод конструктора этого промежутка не оставляет.
-    pub(crate) peer: crate::wire::Ceiling,
+    /// Комплект — затем, что книгу рёбер собирают из настроек И книги допуска, а последняя живёт в каталоге состояния. Читается она на КАЖДОЕ решение, тем же правилом, которым дверь всегда перечитывала разрешения: отзыв обязан действовать немедленно.
+    pub(crate) kit: Kit,
+    /// Кто спрашивает и на что согласился — одной вещью (`access::Asking`, там и довод, почему вместе). Кладётся конструктором из `session::Incoming`, где случаи и различаются; по признакам здесь не собирается, иначе «агенты этого компьютера» однажды досталось бы потоку с другой машины (находка 11.11, `f36f5cb`).
+    pub(crate) asking: crate::access::Asking,
 }
 
 impl Rules {
@@ -389,9 +380,13 @@ impl Rules {
         rebuild: Rebuild,
         configurator_running: Arc<dyn Fn() -> usize + Send + Sync>,
         enabled: Arc<AtomicBool>,
-        peer: crate::wire::Ceiling,
+        kit: Kit,
+        asking: crate::access::Asking,
     ) -> Rules {
-        Rules { live, rebuild: Some(rebuild), tools_dir, configurator_running, enabled, inject: true, peer }
+        // Поля потолка той машины здесь больше нет: объявление приезжает умениями (`agreed`), а складывает его с выданным одна
+        // функция — `access::can`. Держи правила ещё и потолок, у одного вопроса снова стало бы два носителя — ровно то, чем была
+        // дыра 11.11 (`f36f5cb`). Ключ `--access` у ребёнка `mcp-1c` берёт потолок не отсюда (`session::tightened`).
+        Rules { live, rebuild: Some(rebuild), tools_dir, configurator_running, enabled, inject: true, kit, asking }
     }
 
     /// Мост 777N: `mcp-1c`. Голый проброс — ни белого списка инструментов,
@@ -399,7 +394,7 @@ impl Rules {
     /// параметров по умолчанию — вызывающий, которому они нужны (`Serve::dispatch`),
     /// подставляет свои `live`/`rebuild` в уже созданное значение, поля для
     /// этого публичные.
-    pub fn for_mcp(enabled: Arc<AtomicBool>, peer: crate::wire::Ceiling) -> Rules {
+    pub fn for_mcp(enabled: Arc<AtomicBool>, kit: Kit, asking: crate::access::Asking) -> Rules {
         Rules {
             live: Live::new(crate::cfg::Cfg::default()),
             rebuild: None,
@@ -407,7 +402,8 @@ impl Rules {
             configurator_running: Arc::new(|| 0),
             enabled,
             inject: false,
-            peer,
+            kit,
+            asking,
         }
     }
 }
@@ -625,9 +621,16 @@ pub async fn pipe_jsonrpc<S>(
     // потолком. Свои git-инструменты (`project_status`/`pull`/`push`) этим
     // потолком не снимаются (см. `VRUNNER_CEILING_TEXT`), и строка об этом
     // не молчит, чтобы разработчик не решил, что и `project_status` исчез.
-    if rules.inject && !cfg.may_write_now() {
+    // Спрашивается та же дверь и та же книга, что на вызове (`handle_request`): второй меры права записи в этом файле нет ни одной,
+    // даже ради строки журнала. Спроси здесь настройки напрямую — журнал однажды сказал бы одно, а отказ на вызове другое.
+    if rules.inject
+        && !matches!(
+            crate::door::may(&rules.kit, &cfg, &rules.asking, crate::access::Ability::WriteData),
+            crate::access::Verdict::Yes
+        )
+    {
         log(Event::Say(format!(
-            "{who}: потолок записи — «только чтение», инструменты из списка tools сняты, свои git-инструменты (project_status/pull/push) работают как раньше (переключите «Запись в базу» → «Чтение и запись», чтобы вернуть первые)"
+            "{who}: запись данных не разрешена, инструменты из списка tools сняты, свои git-инструменты (project_status/pull/push) работают как раньше (включите «Запись в базу» → «Чтение и запись», чтобы вернуть первые)"
         )));
     }
     // Первый ребёнок — тем же `cmd`, что передал вызывающий; следующие (если
@@ -1203,20 +1206,22 @@ async fn handle_request(
     // (коммит, pull/push), и потолок «Запись в базу» их не касается ни в
     // одном положении.
     //
-    // `may_write_now()` — ДЕЙСТВУЮЩЕЕ право текущей карточки: потолок
-    // машины И слово самой карточки, сложенные в одном месте на всю
-    // программу (её докстрока). Спрашивать здесь один потолок машины
-    // нельзя: карточка, помеченная «только чтение», честно объявляет запрет
-    // той стороне по проводу — и писала бы в ту же базу отсюда, местным
-    // агентом. Отказ по умолчанию цел на обеих половинах: разрешает только
-    // точный `read_write`, всё прочее (опечатка, мусор из негодного файла)
-    // — запрет. `cfg` — уже свежий снимок на этот самый вызов
-    // (`rules.live.get()` выше, не захваченный при старте соединения),
-    // поэтому переключение потолка само подхватывается без рестарта моста.
-    // Три меры, и выражение одно на всю программу (`wire::folded_write`): свои две — живым снимком настроек, третья — потолок
-    // той машины, услышанный в `hello` и положенный сюда тем, кто его слышал (`Rules::peer`).
-    let read_only = !crate::wire::folded_write(cfg.may_write_now(), rules.peer);
-    let allowed: &[String] = if off || read_only { &empty } else { &tools };
+    // **Право на вызов спрашивается у ДВЕРИ, и отвечает ей одна книга** (`door::may` → `access::can`). Спрашивается на этот самый
+    // вызов, а не на соединение вперёд: `cfg` — свежий снимок (`rules.live.get()` выше), книга допуска перечитывается тем же
+    // решением, и переключение права само подхватывается без рестарта моста, а отзыв действует немедленно.
+    //
+    // **Второй меры здесь больше нет.** Прежде право складывалось прямо тут из трёх слагаемых (`wire::folded_write`: потолок
+    // машины, слово карточки, потолок той машины), и ровно это было дырой 11.11 (`f36f5cb`) — складывали в двух местах порознь.
+    // Теперь слагаемых столько же, но место одно, и оно не здесь: выданное владельцем лежит в книге рёбер, объявление той стороны
+    // приезжает доводом (`Rules::agreed`), пересечение считает `can`.
+    //
+    // Умение спрашивается одно — запись данных, — и это не упрощение: белый список `[host] tools` сегодня и есть «инструменты,
+    // которые меняют данные в базе», различать внутри него нечем (довод у `allowed` ниже), а набором умений он становится задачей 4.
+    let may_write = matches!(
+        crate::door::may(&rules.kit, &cfg, &rules.asking, crate::access::Ability::WriteData),
+        crate::access::Verdict::Yes
+    );
+    let allowed: &[String] = if off || !may_write { &empty } else { &tools };
     let defaults = connection_args(&cfg);
     match jsonrpc::route_request_with(&line, allowed, &defaults) {
         Route::Drop => Ok(()),
@@ -1253,7 +1258,7 @@ async fn handle_request(
             // обычный белый список `[host] tools`.
             let text = if off {
                 refusal_text()
-            } else if read_only {
+            } else if !may_write {
                 VRUNNER_CEILING_TEXT.to_string()
             } else {
                 format!("инструмент {tool} выключен в 1c-connect.toml (поле tools соединения)")
@@ -2098,8 +2103,35 @@ mod tests {
     /// `Cfg` для тестов: белый список и каталог проекта (временный, не
     /// git-репозиторий — хватает для путей, где `project_status` обязан
     /// просто ответить ошибкой быстро, без настоящего git).
+    /// Комплект для правил: `door::may` читает из него книгу допуска, а её здесь нет — каталога не существует вовсе, и книга
+    /// выходит пустой. Для этих тестов это и нужно: спрашивают они про агентов ЭТОГО компьютера, чьё ребро строится из настроек, а
+    /// не из зачислений. Временного каталога не заводим нарочно — он требовал бы жить дольше возвращённых правил.
+    fn test_kit() -> Kit {
+        Kit::at(std::env::temp_dir().join("onec-bridge-rules-no-such-dir"))
+    }
+
+    /// Кто спрашивает в этих тестах — агенты этого компьютера, и сужать им нечем. Названо помощником, а не литералом в пятнадцати
+    /// местах: случай у них один, и разъехаться ему незачем.
+    fn me() -> crate::access::Asking {
+        crate::access::Asking { who: crate::access::Asker::Known(crate::access::Identity::Me), agreed: crate::access::Ability::every() }
+    }
+
+    /// Те же агенты, но с названным объявлением ТОЙ стороны — для тестов, которым нужно сказать, что сторона у себя запретила.
+    fn me_agreeing(peer: crate::wire::Ceiling) -> crate::access::Asking {
+        crate::access::Asking {
+            who: crate::access::Asker::Known(crate::access::Identity::Me),
+            // Перевод потолка в умения — та же одна функция, что в работе. Напиши тест набор руками, перевод стал бы вторым, и тест
+            // остался бы зелёным при сломанном настоящем.
+            agreed: crate::access::agreed_now(peer),
+        }
+    }
+
     fn test_cfg(allowed: &[&str]) -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
+        // База ЗДЕСЬ: мост vrunner работает с базой этого компьютера, и карточка с базой на другом его не поднимает вовсе. Прежде
+        // это было безразлично — право записи складывалось из потолков и о месте базы не спрашивало; с переходом на книгу рёбер
+        // базы на другом компьютере не существует как записи (мантра замысла), и спрашивать о ней «можно ли» не о чем.
+        cfg.current_mut().base_here = true;
         cfg.current_mut().tools = allowed.iter().map(|s| s.to_string()).collect();
         cfg.current_mut().project = std::env::temp_dir().to_string_lossy().into_owned();
         // Эти тесты писаны до потолка записи и проверяют другое (белый
@@ -2131,7 +2163,9 @@ mod tests {
             std::sync::Arc::new(|_: &Cfg| Ok(tokio::process::Command::new("rebuild-unused"))),
             std::sync::Arc::new(move || running),
             enabled,
-            peer,
+            test_kit(),
+            // Объявление ТОЙ стороны тест по-прежнему называет потолком провода — им он и приезжает.
+            me_agreeing(peer),
         )
     }
 
@@ -2408,7 +2442,7 @@ mod tests {
         // pipe_process, и ответ на tools/call — только отказ, который
         // никогда не превращается в Forward/PlatformCall (их тут вообще
         // нет: этот путь не вызывает route_request_with).
-        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(false)), crate::wire::Ceiling::Full);
+        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(false)), test_kit(), me());
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
         tokio::spawn(pipe_jsonrpc(theirs, Ok(child(("BRIDGE_SCRIPT_RECORD", "1"))), rules, no_log(), move |code, _by_us, err| {
@@ -2456,7 +2490,7 @@ mod tests {
         // наоборот: вперёд уходит только уверенно безопасное, остальное —
         // закрыто по умолчанию. Включено — труба прозрачна, как и была.
         async fn drive(on: bool) -> String {
-            let rules = Rules::for_mcp(Arc::new(AtomicBool::new(on)), crate::wire::Ceiling::Full);
+            let rules = Rules::for_mcp(Arc::new(AtomicBool::new(on)), test_kit(), me());
             let (ours, theirs) = tokio::io::duplex(1 << 16);
             let (tx, _rx) = tokio::sync::oneshot::channel();
             tokio::spawn(pipe_jsonrpc(theirs, Ok(child(("BRIDGE_SCRIPT_RECORD", "1"))), rules, no_log(), move |code, _by_us, err| {
@@ -2494,7 +2528,7 @@ mod tests {
                 seen2.lock().unwrap().push(w);
             }
         });
-        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(false)), crate::wire::Ceiling::Full);
+        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(false)), test_kit(), me());
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
         tokio::spawn(pipe_jsonrpc(theirs, Ok(child(("BRIDGE_SCRIPT_RECORD", "1"))), rules, log, move |code, _by_us, err| {
@@ -2554,7 +2588,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             Arc::new(AtomicBool::new(true)),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2599,7 +2634,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             enabled.clone(),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2640,7 +2676,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             enabled.clone(),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2711,7 +2748,7 @@ mod tests {
     async fn the_mcp_port_does_not_get_our_tools_injected() {
         let mut cmd = child(("BRIDGE_SCRIPT", "1"));
         cmd.env("BRIDGE_SCRIPT_ARGS", "1");
-        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(true)), crate::wire::Ceiling::Full);
+        let rules = Rules::for_mcp(Arc::new(AtomicBool::new(true)), test_kit(), me());
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
         tokio::spawn(pipe_jsonrpc(theirs, Ok(cmd), rules, no_log(), move |code, _by_us, err| {
@@ -2748,7 +2785,7 @@ mod tests {
     /// есть — правка этого места не задела.
     #[tokio::test]
     async fn the_mcp_port_ignores_the_write_ceiling_entirely() {
-        let mut rules = Rules::for_mcp(Arc::new(AtomicBool::new(true)), crate::wire::Ceiling::Full);
+        let mut rules = Rules::for_mcp(Arc::new(AtomicBool::new(true)), test_kit(), me());
         let cfg = crate::cfg::filled_for_test().with_access("read_only");
         rules.live = Live::new(cfg);
         let (replies, raw, _) = talk(
@@ -2932,7 +2969,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             Arc::new(AtomicBool::new(true)),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -2987,7 +3025,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             Arc::new(AtomicBool::new(true)),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -3067,7 +3106,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             Arc::new(AtomicBool::new(true)),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -3147,7 +3187,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             Arc::new(AtomicBool::new(true)),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
@@ -3245,7 +3286,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             enabled.clone(),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         // Не `no_log()`: довершение теста (ниже) следит именно за строкой
         // журнала, которой `EpochEnd::Dormant` отмечает освобождённого
@@ -3353,7 +3395,8 @@ mod tests {
             Arc::new(make_cmd),
             Arc::new(|| 0),
             enabled.clone(),
-            crate::wire::Ceiling::Full,
+            test_kit(),
+            me(),
         );
         let said: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let said2 = said.clone();

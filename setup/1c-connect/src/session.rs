@@ -365,8 +365,8 @@ pub type ToChannel = crate::listen::ToChannel;
 pub enum Incoming<S> {
     /// Местный агент пришёл на петлю: второй стороны у этого потока нет вовсе, запрещать некому.
     Local(S),
-    /// Поток вызовов по каналу: потолок ТОЙ машины приехал сюда вместе с потоком, из того же кадра `hello`, что и допуск.
-    FromPeer(S, crate::wire::Ceiling),
+    /// Поток вызовов по каналу: потолок ТОЙ машины приехал сюда вместе с потоком, из того же кадра `hello`, что и допуск, а вместе с ним — её узловой ключ, то самое тождество, которым дверь спрашивает книгу («можно ли», `door::may`).
+    FromPeer(S, crate::wire::Ceiling, iroh::EndpointId),
     /// Поток агентского клиента, пришедшего снаружи в гостевую дверь (`guest::Door`).
     ///
     /// **Своего потолка случай не несёт — и это решение, а не недосмотр** (замысел 7.12, раздел «Разговор»). Потолок гостя — потолок
@@ -376,7 +376,9 @@ pub enum Incoming<S> {
     ///
     /// Не `Local` (вторая сторона у этого потока есть) и не `FromPeer` (слот потолка там значит «услышан в `hello` ТОЙ машины», а у
     /// гостя `hello` нет вовсе): третий названный случай, а не подстановка безобидного значения в чужой.
-    Guest(S),
+    ///
+    /// **Узловой ключ гостя здесь есть, и он тождество двери.** Гость пришёл через узел iroh, и допуск его решался этим самым ключом (`guest::Door::admit`) — значит и «можно ли» спрашивается о нём же, а не о чём-то похожем.
+    Guest(S, iroh::EndpointId),
     /// Запрос агентского клиента, пришедшего по АДРЕСУ на наш третий порт (`http::serve_http`).
     ///
     /// Своего потолка случай не несёт — по тому же доводу, что у `Guest` выше: потолок этой дороги — потолок МАШИНЫ, он живёт в
@@ -387,19 +389,30 @@ pub enum Incoming<S> {
     /// утверждает «второй стороны у этого потока нет», и при ответе «в сети» (задача 5) это была бы прямая ложь: запрос пришёл с
     /// другой машины сегмента. Случай называется, а не подставляется в чужой, — тот же закон, которым завелись первые три
     /// (находка 11.11, `f36f5cb`).
+    ///
+    /// **Узлового ключа у этого случая нет вовсе, и подставлять сюда чужой нельзя** (решение владельца 26.12). Клиент опознан общим
+    /// ключом КАРТОЧКИ (`agentkey`), а он называет не компьютер, а пул клиентов карточки. Поэтому тождества двери этот случай не
+    /// несёт — он несёт названное «тождества нет» (`access::Asker::ByAddress`), и прочесть его как «агенты этого компьютера» нельзя
+    /// по устройству. Свою нынешнюю проверку дорога сохраняет (общий ключ плюс ключ `--access` у ребёнка) — замены ей пока нет.
     AgentClient(S),
 }
 
 impl<S> Incoming<S> {
-    /// Поток и потолок порознь — для тех, кому нужно то и другое.
-    fn split(self) -> (S, crate::wire::Ceiling) {
+    /// Поток, потолок и тождество порознь — для тех, кому нужно то, другое и третье.
+    ///
+    /// Тождество выводится ЗДЕСЬ, одним матчем по названным случаям, а не собирается каждым зовущим по признакам: собирай его
+    /// порознь — и «агенты этого компьютера» однажды досталось бы потоку с другой машины, то есть повторилась бы находка 11.11 в
+    /// новом месте.
+    fn split(self) -> (S, crate::wire::Ceiling, crate::access::Asker) {
+        use crate::access::{Asker, Identity};
         match self {
-            Incoming::Local(s) => (s, crate::wire::Ceiling::Full),
-            Incoming::FromPeer(s, theirs) => (s, theirs),
-            // Гость ничего не запрещает сверх машины: ужесточать нечем, и потолок машины складывается там же, где всегда.
-            Incoming::Guest(s) => (s, crate::wire::Ceiling::Full),
-            // То же и у агентского клиента по адресу: потолок этой машины, и только он.
-            Incoming::AgentClient(s) => (s, agent_client_ceiling()),
+            Incoming::Local(s) => (s, crate::wire::Ceiling::Full, Asker::Known(Identity::Me)),
+            Incoming::FromPeer(s, theirs, key) => (s, theirs, Asker::Known(Identity::Key(key))),
+            // Гость ничего не запрещает сверх машины: ужесточать нечем, и потолок машины складывается там же, где всегда. А тождество
+            // у него есть — тот самый узловой ключ, которым решался его допуск.
+            Incoming::Guest(s, key) => (s, crate::wire::Ceiling::Full, Asker::Known(Identity::Key(key))),
+            // То же и у агентского клиента по адресу: потолок этой машины, и только он. А вот тождества у него нет — см. его докстроку.
+            Incoming::AgentClient(s) => (s, agent_client_ceiling(), Asker::ByAddress),
         }
     }
 }
@@ -744,7 +757,7 @@ impl Serve {
         //
         // Ребёнку mcp-1c он доезжает ключом `--access`, то есть попадает в команду при сборке; vrunner-mcp спрашивает его на каждый
         // вызов через `Rules`. Разные дороги у одного правила — потому что разные у самих серверов инструментов.
-        let (stream, theirs) = incoming.split();
+        let (stream, theirs, who) = incoming.split();
         let tighten = move |cfg: &Cfg| tightened(cfg, theirs);
         if what == Served::Mcp(McpServer::Vrunner) {
             let (_, cfg0) = self.cfg.get();
@@ -760,7 +773,8 @@ impl Serve {
                 rebuild,
                 Arc::new(bridge::configurator_count),
                 self.enabled.clone(),
-                theirs,
+                self.kit.clone(),
+                crate::access::Asking { who, agreed: crate::access::agreed_now(theirs) },
             );
             let log_journal = self.log.clone();
             let log_exit = self.log.clone();
@@ -778,7 +792,11 @@ impl Serve {
             // окружение), когда владелец локального порта публикации —
             // не наш httpd.
             let cmd0 = bridge::mcp_command_guarded(&tighten(&cfg0), &kit);
-            let mut rules = bridge::Rules::for_mcp(self.enabled.clone(), theirs);
+            let mut rules = bridge::Rules::for_mcp(
+                self.enabled.clone(),
+                self.kit.clone(),
+                crate::access::Asking { who, agreed: crate::access::agreed_now(theirs) },
+            );
             rules.live = self.cfg.clone();
             rules.rebuild = Some(Arc::new(move |cfg: &Cfg| bridge::mcp_command_guarded(&tighten(cfg), &kit)));
             let log_journal = self.log.clone();
@@ -850,7 +868,7 @@ mod tests {
     fn the_ceiling_travels_with_the_stream_and_the_local_agent_says_so_by_name() {
         let mine = crate::cfg::filled_for_test().with_access("read_write");
         let through = |incoming: Incoming<&str>| {
-            let (_, theirs) = incoming.split();
+            let (_, theirs, _) = incoming.split();
             tightened(&mine, theirs).access().to_string()
         };
         assert_eq!(through(Incoming::Local("поток агента")), "read_write", "второй стороны нет — запрещать некому");
@@ -860,11 +878,48 @@ mod tests {
         // уронила бы, а докстрока выше обещает обратное — «ослабь дорогу, и
         // проверка покраснеет».
         assert_eq!(through(Incoming::AgentClient("поток клиента")), "read_write", "на петле потолок ставит только карточка");
-        assert_eq!(through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full)), "read_write", "та сторона не запрещает");
+        let them = iroh::SecretKey::from_bytes(&[7; 32]).public();
         assert_eq!(
-            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::ReadOnly)),
+            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, them)),
+            "read_write",
+            "та сторона не запрещает"
+        );
+        assert_eq!(
+            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::ReadOnly, them)),
             "read_only",
             "та сторона запретила — запрет доезжает до ребёнка, а не теряется по дороге"
+        );
+    }
+
+    /// Тождество спрашивающего едет ВМЕСТЕ с потоком, и у дороги по адресу его нет — названным случаем, а не подстановкой.
+    ///
+    /// Чем опасен случай: право на вызов теперь считает книга рёбер, и спрашивает она «кто». Собирай тождество зовущие по
+    /// признакам — и «агенты этого компьютера» однажды досталось бы потоку с другой машины: ровно дыра 11.11 (`f36f5cb`), только
+    /// страшнее, потому что это не потолок записи, а весь набор. Четвёртая строка здесь главная: агентский клиент по адресу опознан
+    /// общим ключом КАРТОЧКИ, компьютера тот не называет, и прочесть его как «этот компьютер» нельзя по устройству (решение
+    /// владельца 26.12). Таблица перебирает все четыре случая нарочно — подмена любого из них обязана красить этот тест.
+    #[test]
+    fn the_asker_travels_with_the_stream_and_the_one_by_address_has_no_identity() {
+        use crate::access::{Asker, Identity};
+        let them = iroh::SecretKey::from_bytes(&[9; 32]).public();
+        let guest = iroh::SecretKey::from_bytes(&[11; 32]).public();
+        let who = |incoming: Incoming<&str>| incoming.split().2;
+
+        assert_eq!(who(Incoming::Local("поток агента")), Asker::Known(Identity::Me), "петля — это агенты этого компьютера");
+        assert_eq!(
+            who(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, them)),
+            Asker::Known(Identity::Key(them)),
+            "по каналу спрашивает тот самый ключ, которым решался допуск"
+        );
+        assert_eq!(
+            who(Incoming::Guest("поток гостя", guest)),
+            Asker::Known(Identity::Key(guest)),
+            "у гостя узловой ключ есть — им и решался его допуск"
+        );
+        assert_eq!(
+            who(Incoming::AgentClient("поток клиента")),
+            Asker::ByAddress,
+            "а у дороги по адресу тождества нет, и это НАЗВАНО: прочесть его как «этот компьютер» нельзя"
         );
     }
 

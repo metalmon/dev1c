@@ -1155,7 +1155,11 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (log, _seen) = recording_sink();
-        let rules = bridge::Rules::for_mcp(Arc::new(AtomicBool::new(true)), crate::wire::Ceiling::Full);
+        let rules = bridge::Rules::for_mcp(
+            Arc::new(AtomicBool::new(true)),
+            common::kit::Kit::at(std::env::temp_dir().join("onec-listen-rules-no-such-dir")),
+            crate::access::Asking { who: crate::access::Asker::Known(crate::access::Identity::Me), agreed: crate::access::Ability::every() },
+        );
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "listen::tests::__lingering_child", "--nocapture", "--quiet"]);
         cmd.env("LISTEN_LINGER", "1");

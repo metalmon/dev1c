@@ -663,6 +663,70 @@ struct Talk {
     /// Живёт рядом с допуском нарочно: обе величины приходят из одного кадра и кончаются вместе с потоком. Книга хранит своё
     /// (`Party::peer_write`) для показа в карточке, а потоку вызовов нужна живая — та, что эта сторона объявила сейчас.
     peer: crate::wire::Ceiling,
+    /// Звонила ли НАША сторона этот круг.
+    ///
+    /// Читатель один — доказательство допуска (`Admitted::we_dialled`), и через него переходник книги рёбер: записи о стороне в
+    /// книге зачислений может не быть ТОЛЬКО там, где звонили мы (пара B — зачисляют нас, а не мы). Там, где принимали мы, запись
+    /// обязана быть, и её отсутствие значит ОТЗЫВ, а не пару B.
+    ///
+    /// Поле, а не вывод по `reins`: вожжи говорят о том, кто держит поток. Сегодня одно следует из другого, но это совпадение
+    /// устройства, а не утверждение, и читать одно вместо другого значило бы связать два вопроса, которых никто не связывал.
+    we_dialled: bool,
+}
+
+/// Что известно о живом разговоре этой стороны по этой карточке — ровно то, что нужно допуску, и ни полем больше.
+struct Admits {
+    theirs: crate::wire::Ceiling,
+    we_dialled: bool,
+}
+
+/// **Доказательство допуска: поток ЭТОГО ключа пущен для ЭТОЙ карточки.**
+///
+/// **Невыразимо нигде, кроме допуска, и это устройство, а не договорённость.** Поля приватны модулю `peer`, конструктора у типа
+/// нет вовсе, и рождается он в одном месте — `Admission::from_cards`, то есть ровно там, где допуск и состоялся. Всякий другой
+/// модуль может такой довод ПЕРЕДАТЬ, но не СОБРАТЬ.
+///
+/// **Чем куплено (узкое ревью круга 5).** Прежде до двери ехало голое тождество (`Option<access::Identity>`), и «ключ допущен»
+/// было обещанием МАРШРУТА: тип этого не утверждал, утверждала дорога. Пробой такое не прикрыть — «кто вправе быть допущенным» не
+/// говорит никто, — и первая же правка дороги уронила бы это молча. День назван: задача 4 переносит белый список на умения и
+/// делает разбор вызова нужным и мосту 777N, и в этот день гостевой ключ (включая незнакомца за гейтом, `guest::gated`, чей поток
+/// обслуживается и до разрешения человека) молча получил бы ребро с полным набором карточки. Ни один сторож не покраснел бы.
+/// Тип закрывает это заранее: у гостя доказательства нет, и собрать его негде.
+///
+/// Тот же приём и тот же довод уже стоят у запечатанного пароля (`access::sealed`) и у `session::Incoming`, который называет
+/// случаи вместо того, чтобы возить значения.
+///
+/// **Карточка внутри — не украшение.** Допуск проверял, что ОНА обслуживается (`Open::is_for`), а к мигу вызова текущей может
+/// стать другая: доказательство без карточки дало бы ключу ребро на чужую базу (HIGH ревью круга 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    key: EndpointId,
+    card: CardId,
+    we_dialled: bool,
+}
+
+impl Admitted {
+    /// Чей поток допущен.
+    pub fn key(&self) -> EndpointId {
+        self.key
+    }
+
+    /// Для какой карточки допуск выдан. Сверять её обязан всякий, кто решает по этому доводу.
+    pub fn card(&self) -> &CardId {
+        &self.card
+    }
+
+    /// Звонила ли НАША сторона. Только при «да» записи о стороне в книге зачислений может не быть в принципе.
+    pub fn we_dialled(&self) -> bool {
+        self.we_dialled
+    }
+
+    /// Доказательство для пробы. `cfg(test)` нарочно: в продуктовой сборке этой дороги нет вовсе, и собрать доказательство мимо
+    /// допуска нельзя даже по недосмотру.
+    #[cfg(test)]
+    pub(crate) fn for_test(key: EndpointId, card: CardId, we_dialled: bool) -> Admitted {
+        Admitted { key, card, we_dialled }
+    }
 }
 
 /// Живые разговоры принимающей стороны — по СТОРОНЕ, а не по карточке.
@@ -694,9 +758,14 @@ struct Live {
 impl Live {
     /// Запомнить разговор. Возвращает его номер — им он и снимается
     /// (`forget`).
-    fn remember(&self, peer: EndpointId, card: Option<CardId>, reins: Option<Reins>, theirs: Ceiling) -> u64 {
+    fn remember(&self, peer: EndpointId, card: Option<CardId>, reins: Option<Reins>, theirs: Ceiling, we_dialled: bool) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        self.talks.lock().unwrap_or_else(|e| e.into_inner()).entry(peer).or_default().push(Talk { id, card, reins, peer: theirs });
+        self.talks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(peer)
+            .or_default()
+            .push(Talk { id, card, reins, peer: theirs, we_dialled });
         id
     }
 
@@ -712,9 +781,9 @@ impl Live {
     /// который на этой ветке ловили шесть раз. Здесь — только имя правила, данное тому, что и так есть.
     ///
     /// Неопознанный разговор (`card: None`) допуска не даёт никому: карточку, о которой не договорились, назвать нечем.
-    fn admits(&self, peer: EndpointId, card: &CardId) -> Option<Ceiling> {
+    fn admits(&self, peer: EndpointId, card: &CardId) -> Option<Admits> {
         let held = self.talks.lock().unwrap_or_else(|e| e.into_inner());
-        held.get(&peer)?.iter().find(|t| t.card.as_ref() == Some(card)).map(|t| t.peer)
+        held.get(&peer)?.iter().find(|t| t.card.as_ref() == Some(card)).map(|t| Admits { theirs: t.peer, we_dialled: t.we_dialled })
     }
 
     /// Снять разговор с учёта — присмотр за ним кончился. Уже снятого
@@ -1165,7 +1234,9 @@ async fn one_round(
                 peer: channel.peer(),
                 // Потолок той стороны она объявила в `hello_ok`, и здесь он уже сложен с нашими двумя мерами (`write` выше):
                 // в учёт кладём именно её слово, чтобы мост спросил три меры, а не две.
-                id: live.remember(channel.peer(), Some(card.id.clone()), None, if write { Ceiling::Full } else { Ceiling::ReadOnly }),
+                // Звонили МЫ — это пара B, и записи о стороне в нашей книге зачислений не бывает вовсе: зачисляют нас. Отсюда
+                // запасной путь переходника книги рёбер (`access::from_live`, правило `admitted`), и только отсюда.
+                id: live.remember(channel.peer(), Some(card.id.clone()), None, if write { Ceiling::Full } else { Ceiling::ReadOnly }, true),
                 _answering: Falls(tokio::spawn(answer_calls(
                     channel.clone(),
                     channels.clone(),
@@ -1630,12 +1701,12 @@ struct Admission {
     /// Приватный нарочно: наружу он отдаётся только `incoming`, то есть уже приклеенным к потоку. Отдельно взять его и потерять
     /// по дороге (дыра 11.11, `f36f5cb`) этим становится невыразимо.
     theirs: Ceiling,
-    /// Узловой ключ той стороны — то самое тождество, которым дверь спрашивает книгу («можно ли», `door::may`).
+    /// Доказательство допуска — то, чем дверь спрашивает книгу («можно ли», `door::may`).
     ///
-    /// Приватный по тому же доводу, что `theirs`: наружу выходит только приклеенным к потоку (`incoming`). Взять допуск и потерять
-    /// по дороге, о КОМ он, этим становится невыразимо — а потеря тождества страшнее потери потолка: без неё вызов пришлось бы
-    /// судить по признакам, и «агенты этого компьютера» однажды досталось бы потоку с другой машины.
-    peer: EndpointId,
+    /// Приватное по тому же доводу, что `theirs`: наружу выходит только приклеенным к потоку (`incoming`). Взять допуск и потерять
+    /// по дороге, о КОМ и о какой карточке он, этим становится невыразимо — а потеря тождества страшнее потери потолка: без неё
+    /// вызов пришлось бы судить по признакам, и «агенты этого компьютера» однажды досталось бы потоку с другой машины.
+    proof: Admitted,
 }
 
 /// Почему поток вызовов не допущен — с кодом провода и словами человеку рядом, а не в другом конце файла.
@@ -1720,17 +1791,21 @@ impl Admission {
         base_id: &crate::wire::CardRef,
     ) -> Result<Admission, Denied> {
         let card = cards.serving_named(base_id).cloned().ok_or(Denied::NoSuchBase)?;
-        let theirs = live.admits(peer, card.id()).ok_or(Denied::NotHeld)?;
+        let admits = live.admits(peer, card.id()).ok_or(Denied::NotHeld)?;
         let open = serving.now().ok_or(Denied::Off)?;
         if !open.is_for(card.id()) {
             return Err(Denied::NotCurrent);
         }
-        Ok(Admission { card, open, theirs, peer })
+        // Доказательство допуска рождается ЗДЕСЬ и только здесь — после всех четырёх вопросов, а не до них. Собрать его раньше
+        // значило бы иметь на руках «допущен» в тот миг, когда допуск ещё не решён, и первая же ранняя ветка отказа увезла бы его
+        // дальше. Карточка в нём — та самая, которую проверил `Open::is_for`.
+        let proof = Admitted { key: peer, card: card.id().clone(), we_dialled: admits.we_dialled };
+        Ok(Admission { card, open, theirs: admits.theirs, proof })
     }
 
-    /// Поток канала вместе с потолком той машины и её ключом — единственная дорога, которой то и другое выходит из допуска.
+    /// Поток канала вместе с потолком той машины и доказательством допуска — единственная дорога, которой то и другое выходит из допуска.
     fn incoming<S>(&self, stream: S) -> crate::session::Incoming<S> {
-        crate::session::Incoming::FromPeer(stream, self.theirs, self.peer)
+        crate::session::Incoming::FromPeer(stream, self.theirs, self.proof.clone())
     }
 }
 
@@ -1888,8 +1963,15 @@ async fn answering(
     // когда-то разрешили.
     say(&tx, common::Event::Ok(format!("«{shown}»: подключено, {}", access_word(write))));
     let (reins, mut recv) = channel::reins(control);
-    let id =
-        live.remember(peer, served.as_ref().map(|c| c.id().clone()), Some(reins), if write { Ceiling::Full } else { Ceiling::ReadOnly });
+    // Принимали МЫ: сторона зачислена нашей же книгой этим самым разговором, и «записи нет» здесь значит отзыв, а не пару B —
+    // запасного пути переходнику на этой дороге не полагается (`access::from_live`, правило `admitted`).
+    let id = live.remember(
+        peer,
+        served.as_ref().map(|c| c.id().clone()),
+        Some(reins),
+        if write { Ceiling::Full } else { Ceiling::ReadOnly },
+        false,
+    );
     // Щель между решением человека и записью вожжей: спрашиваем допуск ЕЩЁ
     // РАЗ, уже после записи. Отзыв, случившийся в эти микросекунды, либо
     // увидит наши вожжи и порвёт поток сам, либо не увидит — и тогда его
@@ -2291,7 +2373,7 @@ mod tests {
 
         let them = iroh::SecretKey::generate().public();
         let live = Live::default();
-        live.remember(them, Some(buh.clone()), None, Ceiling::ReadOnly);
+        live.remember(them, Some(buh.clone()), None, Ceiling::ReadOnly, false);
 
         let ask = |cards: crate::enroll::Cards, serving: &Serving, r: &crate::wire::CardRef| {
             Admission::from_cards_for_test(cards, &live, serving, them, r)
@@ -2306,7 +2388,7 @@ mod tests {
         // 2. Управляющего потока этой карточки к этому ключу нет.
         let stranger = iroh::SecretKey::generate().public();
         let nobody = Live::default();
-        nobody.remember(stranger, Some(buh.clone()), None, Ceiling::Full);
+        nobody.remember(stranger, Some(buh.clone()), None, Ceiling::Full, false);
         assert!(
             matches!(Admission::from_cards_for_test(cards.clone(), &nobody, &serving, them, &wire_of("Buh")), Err(Denied::NotHeld)),
             "разрешение другой стороны этой стороне допуска не даёт"
@@ -2329,7 +2411,7 @@ mod tests {
         };
         assert_eq!(admitted.card.name, "Buh");
         assert!(
-            matches!(admitted.incoming("поток"), crate::session::Incoming::FromPeer(_, Ceiling::ReadOnly, got) if got == them),
+            matches!(admitted.incoming("поток"), crate::session::Incoming::FromPeer(_, Ceiling::ReadOnly, got) if got.key() == them && *got.card() == buh && !got.we_dialled()),
             "потолок той машины И её ключ выходят из допуска только приклеенными к потоку"
         );
     }
@@ -2426,7 +2508,7 @@ mod tests {
         let watch = Watch {
             live: &live,
             peer,
-            id: live.remember(peer, Some(card.clone()), None, Ceiling::Full),
+            id: live.remember(peer, Some(card.clone()), None, Ceiling::Full, false),
             _answering: Falls(tokio::spawn(async move {
                 let _done = done;
                 // Задача, которая сама никогда не кончается: так же ведёт себя приём входящих, пока канал жив.
@@ -2452,7 +2534,7 @@ mod tests {
         // Ключ из семени, а не случайный: тесту нужен только различимый ключ.
         let peer = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
         let card: CardId = "b1".into();
-        let held = live.remember(peer, Some(card.clone()), None, Ceiling::Full);
+        let held = live.remember(peer, Some(card.clone()), None, Ceiling::Full, true);
 
         assert!(live.admits(peer, &card).is_some(), "поток держится — вызовы по этой карточке обслуживаются");
         assert!(live.alive(peer, held), "и сам разговор на учёте");
@@ -2461,7 +2543,7 @@ mod tests {
         assert!(live.admits(peer, &card).is_none(), "а с учёта он при этом снят: допуск кончился вместе с присмотром");
 
         // Круг кончился — звонящая снимает запись сама, и второй раз снимать нечего.
-        let again = live.remember(peer, Some(card.clone()), None, Ceiling::Full);
+        let again = live.remember(peer, Some(card.clone()), None, Ceiling::Full, true);
         assert!(live.forget(peer, again).is_none(), "вожжей не было — и возвращать нечего");
         assert!(live.admits(peer, &card).is_none(), "после круга допуска нет");
     }
@@ -2533,7 +2615,7 @@ mod tests {
         for (control, card) in got.into_iter().zip([Some("Ромашка"), None, Some("Василёк")]) {
             let (held, ear) = reins(control);
             ears.push(ear);
-            ids.push(live.remember(peer, card.map(CardId::from), Some(held), Ceiling::Full));
+            ids.push(live.remember(peer, card.map(CardId::from), Some(held), Ceiling::Full, false));
         }
         assert!(ids.iter().all(|id| live.alive(peer, *id)), "все три на учёте");
 

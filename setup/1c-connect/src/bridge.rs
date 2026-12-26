@@ -2113,13 +2113,13 @@ mod tests {
     /// Кто спрашивает в этих тестах — агенты этого компьютера, и сужать им нечем. Названо помощником, а не литералом в пятнадцати
     /// местах: случай у них один, и разъехаться ему незачем.
     fn me() -> crate::access::Asking {
-        crate::access::Asking { who: crate::access::Asker::Known(crate::access::Identity::Me), agreed: crate::access::Ability::every() }
+        crate::access::Asking { who: crate::access::Asker::Mine, agreed: crate::access::Ability::every() }
     }
 
     /// Те же агенты, но с названным объявлением ТОЙ стороны — для тестов, которым нужно сказать, что сторона у себя запретила.
     fn me_agreeing(peer: crate::wire::Ceiling) -> crate::access::Asking {
         crate::access::Asking {
-            who: crate::access::Asker::Known(crate::access::Identity::Me),
+            who: crate::access::Asker::Mine,
             // Перевод потолка в умения — та же одна функция, что в работе. Напиши тест набор руками, перевод стал бы вторым, и тест
             // остался бы зелёным при сломанном настоящем.
             agreed: crate::access::agreed_now(peer),
@@ -2332,7 +2332,8 @@ mod tests {
                 Arc::new(AtomicBool::new(true)),
                 kit.clone(),
                 crate::access::Asking {
-                    who: crate::access::Asker::Known(crate::access::Identity::Key(key)),
+                    // Доказательство допуска собрано дорогой пробы: в продуктовой сборке его негде взять мимо `peer::Admission`.
+                    who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(key, cfg.current().id(), false)),
                     agreed: crate::access::agreed_now(declared),
                 },
             )

@@ -458,22 +458,20 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
 /// их ребро строится из настроек, — и требуй дверь книгу допуска всякий раз, негодный `enrolled.toml` снимал бы инструменты и у
 /// местного агента: связь молчаливая, никем не обещанная и ничем не оправданная (находка ревью задачи 2).
 pub fn may(kit: &Kit, cfg: &crate::cfg::Cfg, asking: &crate::access::Asking, what: crate::access::Ability) -> crate::access::Verdict {
-    let crate::access::Asker::Known(id) = &asking.who else {
-        return crate::access::Verdict::NoAccess;
-    };
-    let enrolled = match id {
-        crate::access::Identity::Me => None,
-        crate::access::Identity::Key(_) => match crate::enrolled::Book::open(kit.state()) {
-            Ok(book) => Some(book),
+    // Один матч на все четыре случая: из него разом выходят тождество, нужда в книге зачислений и доказательство допуска.
+    // Разведи их по трём вопросам — и однажды тождество досталось бы одному случаю, а доказательство другому.
+    let (id, enrolled, admitted) = match &asking.who {
+        crate::access::Asker::Mine => (crate::access::Identity::Me, None, None),
+        crate::access::Asker::Admitted(proof) => match crate::enrolled::Book::open(kit.state()) {
+            Ok(book) => (crate::access::Identity::Key(proof.key()), Some(book), Some(proof)),
             Err(_) => return crate::access::Verdict::NoAccess,
         },
+        // Ключ без доказательства и вовсе безымянный — оба отказ, и оба по одному правилу: приговора на руках нет.
+        crate::access::Asker::Unproven(_) | crate::access::Asker::ByAddress => return crate::access::Verdict::NoAccess,
     };
-    // Тождество спрашивающего едет в переходник ВТОРЫМ доводом — как допущенное. Дверь спрашивают только о том потоке, который
-    // допуск уже пустил (`peer::Admission` до всякого вызова), и в паре B это единственный источник права стороны: записи
-    // зачисления у владельца базы там не бывает вовсе. Довод целиком — у `access::from_live`, правило `admitted`.
-    let book = crate::access::from_live(cfg, enrolled.as_ref(), Some(*id));
+    let book = crate::access::from_live(cfg, enrolled.as_ref(), admitted);
     match book.working() {
-        crate::access::Working::Mine(base) => book.can(id, base, what, &asking.agreed),
+        crate::access::Working::Mine(base) => book.can(&id, base, what, &asking.agreed),
         crate::access::Working::None | crate::access::Working::Theirs(..) => crate::access::Verdict::NoAccess,
     }
 }
@@ -2752,7 +2750,8 @@ mod tests {
 
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
         let asking = crate::access::Asking {
-            who: crate::access::Asker::Known(crate::access::Identity::Key(them)),
+            // Доказательство такое, каким его собрал бы допуск пары B: наш круг ЗВОНИЛ, и карточка та же.
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), true)),
             agreed: crate::access::Ability::every(),
         };
         assert_eq!(

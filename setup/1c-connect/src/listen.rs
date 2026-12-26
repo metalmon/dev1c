@@ -1158,7 +1158,7 @@ mod tests {
         let rules = bridge::Rules::for_mcp(
             Arc::new(AtomicBool::new(true)),
             common::kit::Kit::at(std::env::temp_dir().join("onec-listen-rules-no-such-dir")),
-            crate::access::Asking { who: crate::access::Asker::Known(crate::access::Identity::Me), agreed: crate::access::Ability::every() },
+            crate::access::Asking { who: crate::access::Asker::Mine, agreed: crate::access::Ability::every() },
         );
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "listen::tests::__lingering_child", "--nocapture", "--quiet"]);

@@ -366,7 +366,7 @@ pub enum Incoming<S> {
     /// Местный агент пришёл на петлю: второй стороны у этого потока нет вовсе, запрещать некому.
     Local(S),
     /// Поток вызовов по каналу: потолок ТОЙ машины приехал сюда вместе с потоком, из того же кадра `hello`, что и допуск, а вместе с ним — её узловой ключ, то самое тождество, которым дверь спрашивает книгу («можно ли», `door::may`).
-    FromPeer(S, crate::wire::Ceiling, iroh::EndpointId),
+    FromPeer(S, crate::wire::Ceiling, crate::peer::Admitted),
     /// Поток агентского клиента, пришедшего снаружи в гостевую дверь (`guest::Door`).
     ///
     /// **Своего потолка случай не несёт — и это решение, а не недосмотр** (замысел 7.12, раздел «Разговор»). Потолок гостя — потолок
@@ -377,7 +377,7 @@ pub enum Incoming<S> {
     /// Не `Local` (вторая сторона у этого потока есть) и не `FromPeer` (слот потолка там значит «услышан в `hello` ТОЙ машины», а у
     /// гостя `hello` нет вовсе): третий названный случай, а не подстановка безобидного значения в чужой.
     ///
-    /// **Узловой ключ гостя здесь есть, и он тождество двери.** Гость пришёл через узел iroh, и допуск его решался этим самым ключом (`guest::Door::admit`) — значит и «можно ли» спрашивается о нём же, а не о чём-то похожем.
+    /// **Узловой ключ гостя здесь есть, а доказательства допуска для КАРТОЧКИ нет** (решение круга 5). Гостевая дверь пускает по ключу и к той базе, которая открыта сейчас (`guest::Door::admit`), карточки в её допуске нет вовсе, а поток обслуживается ещё до решения человека (`guest::gated`). Поэтому ключ едет названным случаем «доказательства нет» — выдай ему дверь ребро по одному ключу, и незнакомец за гейтом получил бы полный набор карточки.
     Guest(S, iroh::EndpointId),
     /// Запрос агентского клиента, пришедшего по АДРЕСУ на наш третий порт (`http::serve_http`).
     ///
@@ -404,14 +404,14 @@ impl<S> Incoming<S> {
     /// порознь — и «агенты этого компьютера» однажды досталось бы потоку с другой машины, то есть повторилась бы находка 11.11 в
     /// новом месте.
     fn split(self) -> (S, crate::wire::Ceiling, crate::access::Asker) {
-        use crate::access::{Asker, Identity};
+        use crate::access::Asker;
         match self {
-            Incoming::Local(s) => (s, crate::wire::Ceiling::Full, Asker::Known(Identity::Me)),
-            Incoming::FromPeer(s, theirs, key) => (s, theirs, Asker::Known(Identity::Key(key))),
-            // Гость ничего не запрещает сверх машины: ужесточать нечем, и потолок машины складывается там же, где всегда. А тождество
-            // у него есть — тот самый узловой ключ, которым решался его допуск.
-            Incoming::Guest(s, key) => (s, crate::wire::Ceiling::Full, Asker::Known(Identity::Key(key))),
-            // То же и у агентского клиента по адресу: потолок этой машины, и только он. А вот тождества у него нет — см. его докстроку.
+            Incoming::Local(s) => (s, crate::wire::Ceiling::Full, Asker::Mine),
+            Incoming::FromPeer(s, theirs, proof) => (s, theirs, Asker::Admitted(proof)),
+            // Гость ничего не запрещает сверх машины: ужесточать нечем, и потолок машины складывается там же, где всегда. А вот
+            // доказательства допуска у него нет — собрать его негде, см. его докстроку.
+            Incoming::Guest(s, key) => (s, crate::wire::Ceiling::Full, Asker::Unproven(key)),
+            // То же и у агентского клиента по адресу: потолок этой машины, и только он. А тождества у него нет вовсе.
             Incoming::AgentClient(s) => (s, agent_client_ceiling(), Asker::ByAddress),
         }
     }
@@ -845,6 +845,12 @@ mod tests {
     use crate::ops_host::{port_of, McpServer};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    /// Доказательство допуска для пробы: собрать его мимо `peer::Admission` в продуктовой сборке нельзя вовсе — дорога только
+    /// `cfg(test)` (`peer::Admitted::for_test`, там и довод).
+    fn proof(key: iroh::EndpointId) -> crate::peer::Admitted {
+        crate::peer::Admitted::for_test(key, "Ромашка".into(), false)
+    }
+
     /// Потолок ТОЙ машины доезжает до ребёнка `mcp-1c` — ключом `--access`, и ужесточает только в одну сторону.
     ///
     /// До 11.11 он до ребёнка не доезжал вовсе: складывался, показывался человеку и писался в книгу, а пишущие инструменты
@@ -880,12 +886,12 @@ mod tests {
         assert_eq!(through(Incoming::AgentClient("поток клиента")), "read_write", "на петле потолок ставит только карточка");
         let them = iroh::SecretKey::from_bytes(&[7; 32]).public();
         assert_eq!(
-            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, them)),
+            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, proof(them))),
             "read_write",
             "та сторона не запрещает"
         );
         assert_eq!(
-            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::ReadOnly, them)),
+            through(Incoming::FromPeer("поток канала", crate::wire::Ceiling::ReadOnly, proof(them))),
             "read_only",
             "та сторона запретила — запрет доезжает до ребёнка, а не теряется по дороге"
         );
@@ -900,21 +906,21 @@ mod tests {
     /// владельца 26.12). Таблица перебирает все четыре случая нарочно — подмена любого из них обязана красить этот тест.
     #[test]
     fn the_asker_travels_with_the_stream_and_the_one_by_address_has_no_identity() {
-        use crate::access::{Asker, Identity};
+        use crate::access::Asker;
         let them = iroh::SecretKey::from_bytes(&[9; 32]).public();
         let guest = iroh::SecretKey::from_bytes(&[11; 32]).public();
         let who = |incoming: Incoming<&str>| incoming.split().2;
 
-        assert_eq!(who(Incoming::Local("поток агента")), Asker::Known(Identity::Me), "петля — это агенты этого компьютера");
+        assert_eq!(who(Incoming::Local("поток агента")), Asker::Mine, "петля — это агенты этого компьютера");
         assert_eq!(
-            who(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, them)),
-            Asker::Known(Identity::Key(them)),
-            "по каналу спрашивает тот самый ключ, которым решался допуск"
+            who(Incoming::FromPeer("поток канала", crate::wire::Ceiling::Full, proof(them))),
+            Asker::Admitted(proof(them)),
+            "по каналу спрашивает доказательство допуска: ключ ВМЕСТЕ с карточкой, для которой он выдан"
         );
         assert_eq!(
             who(Incoming::Guest("поток гостя", guest)),
-            Asker::Known(Identity::Key(guest)),
-            "у гостя узловой ключ есть — им и решался его допуск"
+            Asker::Unproven(guest),
+            "у гостя ключ есть, а доказательства для карточки нет: его допуск карточки не знает вовсе"
         );
         assert_eq!(
             who(Incoming::AgentClient("поток клиента")),

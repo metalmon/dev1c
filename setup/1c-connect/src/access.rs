@@ -49,6 +49,19 @@ pub enum Ability {
     ProjectFiles,
 }
 
+impl Ability {
+    /// Все умения одним списком — ЕДИНСТВЕННОЕ место, где состав перечислен.
+    ///
+    /// Нужен затем, что «та сторона ничего у себя не сузила» выражается полным набором, а не пустотой: согласие стороны СУЖАЕТ разрешённое владельцем и никогда его не расширяет, и у местного агента, у которого второй стороны нет вовсе, оно полное по определению. Пустой набор значил бы ровно обратное — «согласна ни на что», то есть немое выключение всех вызовов.
+    pub const EVERY: [Ability; 5] =
+        [Ability::ReadData, Ability::WriteData, Ability::ReadConfiguration, Ability::DumpConfiguration, Ability::ProjectFiles];
+
+    /// Полный набор умений — то, что значит «сторона ничего не сузила».
+    pub fn every() -> Abilities {
+        Ability::EVERY.into_iter().collect()
+    }
+}
+
 /// Набор умений — права доступа одной записи.
 ///
 /// **Это ПСЕВДОНИМ готового множества, а не свой тип.** Своему типу пришлось бы заводить `has`, `iter`, `len`, пересечение — то есть переписывать `BTreeSet` словами похуже. Пересечение (самоограничение держателя, замысел, п. 12.3) считается готовым `intersection`, а упорядоченность даёт файлу, который пишется дважды подряд, одни и те же строки — без неё каждая запись переставляла бы права доступа местами и выглядела изменением там, где ничего не менялось.
@@ -260,7 +273,11 @@ pub enum Working {
 /// Книга рёбер — единственный ответчик на вопрос «можно ли».
 #[derive(Debug)]
 pub struct AccessBook {
-    /// Файл, из которого книга прочитана. Пусто — книгу собрал переходник от живых настроек (`from_live`), и файла у неё нет вовсе; записывать такую некуда, и `save` говорит об этом словами. Поле `Option`, а не пустой путь, ровно затем, чтобы «файла нет» нельзя было принять за «файл в текущем каталоге».
+    /// Файл, из которого книга прочитана.
+    ///
+    /// **`None` бывает ровно у одной книги — собранной переходником от живых настроек (`from_live`), и значит он «файла нет вовсе».** Записывать такую некуда, и `save` говорит об этом словами. Поле `Option`, а не пустой путь, ровно затем, чтобы «файла нет» нельзя было принять за «файл в текущем каталоге».
+    ///
+    /// **Вместе с переходником этот случай уходит задачей 6** (замысел, раздел 11, шаг 5): не станет `[[connection]]` — не станет и книги без файла, и `Option` здесь обязан стать обычным путём. Остался `Option` при исчезнувшем переходнике — значит про него забыли.
     path: Option<PathBuf>,
     bases: Vec<Base>,
     edges: Vec<Edge>,
@@ -423,10 +440,16 @@ impl AccessBook {
     ///
     /// Зовётся на КАЖДЫЙ вызов, для своих агентов тоже (держатель `Me`). Следствие принято осознанно (замысел, п. 12.1): дочерний `mcp-1c` идёт одним на базу в полную силу и о правах не знает — при разных наборах у разных держателей фильтровать можно только по вызову, то есть здесь. Вся защита в двери; ребёнок доверенный, и второй меры (`read_only` у ребёнка) не будет.
     ///
+    /// **Согласие стороны приходит ДОВОДОМ, а не полем записи** (замысел, п. 12.3; решение владельца 26.12). `agreed` — на что та сторона согласилась ПРЯМО СЕЙЧАС, из её живого объявления (`wire::Ceiling` в `hello`, переводит `agreed_now`). Полем `Holder::Party` оно быть не вправе: это факт разговора, а не выданного, и запись рядом с объявлением была бы кэшем объявления — та сторона сменит у себя «только чтение», а в книге останется вчерашнее, и расходились бы они молча. В книге лежит ТОЛЬКО выданное владельцем; разговора книга не помнит.
+    ///
+    /// Пересечение считает эта функция, и только она — та самая дыра, которую 11.11 закрывали как Critical (`f36f5cb`): прежде потолок своей машины и объявление той складывались в двух местах порознь, и пишущие инструменты у ребёнка объявлением не гасились. Теперь место одно. Сужать объявление может, расширять — нет: умение обязано быть И в выданном, И в согласованном.
+    ///
+    /// Местному агенту и всякому, кто ничего не объявил, довод — полный набор (`Ability::every`): второй стороны у него нет, сужать нечем.
+    ///
     /// **Поиска по списку нет** — ключ пары. И отвечает функция только про МОИ базы: для чужой базы «можно ли» считает дверь владельца, а мой мост лишь предлагает агентам набор из памятки.
     ///
     /// Проверка номера базы идёт перебором по `bases`, и это сознательная мелочь: баз на компьютере единицы, а свой указатель по ним был бы вторым носителем состава ради экономии, которой не видно.
-    pub fn can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict {
+    pub fn can(&self, who: &Identity, base: BaseId, what: Ability, agreed: &Abilities) -> Verdict {
         if !self.bases.iter().any(|b| b.id == base) {
             return Verdict::NoAccess;
         }
@@ -435,10 +458,10 @@ impl AccessBook {
         };
         match &self.edges[at] {
             Edge::Mine { holder, .. } => match holder {
-                Holder::Me { allowed } => in_set(allowed, what),
+                Holder::Me { allowed } => in_set(allowed, agreed, what),
                 Holder::Party { right, .. } => match right {
                     Right::Paused(_) => Verdict::Paused,
-                    Right::Acts(allowed) => in_set(allowed, what),
+                    Right::Acts(allowed) => in_set(allowed, agreed, what),
                 },
                 // Недостижимо по устройству ключа: код ключуется `EdgeKey::Code`, и запросом о тождестве в него не попасть.
                 // Ветвь стоит здесь не для порядка, а потому что `_` в этом модуле запрещён: заведи кто-то четвёртого держателя — пусть не соберётся.
@@ -529,12 +552,32 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-/// Последняя ветвь «можно ли»: умение в наборе или нет. Отдельной функцией — чтобы два держателя, у которых набор лежит в разных местах, отвечали ОДНИМ кодом, а не двумя похожими.
-fn in_set(allowed: &Abilities, what: Ability) -> Verdict {
-    if allowed.contains(&what) {
+/// Последняя ветвь «можно ли»: умение в выданном И в согласованном. Отдельной функцией — чтобы два держателя, у которых набор лежит в разных местах, отвечали ОДНИМ кодом, а не двумя похожими.
+///
+/// **Пересечение живёт ЗДЕСЬ, одним выражением, и это вся защита.** `allowed` — выданное владельцем, `agreed` — на что согласилась та сторона прямо сейчас. Условие симметрично нарочно: сторона не расширяет себе выданное, а владелец не отменяет её самоограничение. Разведи эти два вопроса по разным местам — и получится ровно `f36f5cb`: одна половина объявляет запрет, другая его не знает.
+///
+/// Слов приговора у двух причин отказа одни: «не разрешено» с именем умения. Различать «владелец не дал» и «вы сами не просили» здесь нечем и незачем — обе чинятся у того, кто сузил, а кто именно, человеку скажет экран, где оба набора видны («Предоставлено» и «Используется», замысел, раздел 9).
+fn in_set(allowed: &Abilities, agreed: &Abilities, what: Ability) -> Verdict {
+    if allowed.contains(&what) && agreed.contains(&what) {
         Verdict::Yes
     } else {
         Verdict::NotAllowed(what)
+    }
+}
+
+/// Объявление той стороны с провода, переведённое в умения, — ОДНА дорога от протокола к правам доступа.
+///
+/// Перевод стоит здесь, а не у `wire::Ceiling`: протокол не знает про умения и знать не должен, а два перевода (у каждого зовущего свой) разошлись бы при первом же новом умении. `Ceiling::Full` — «та сторона ничего не запрещает», то есть полный набор; `ReadOnly` — он же без записи данных.
+///
+/// **Чтения и выгрузки конфигурации объявление не трогает**, хотя могло бы: сегодня протокол знает ровно один запрет — запись. Шире его толковать нельзя, иначе объявление сузило бы права, о которых та сторона ничего не говорила.
+pub fn agreed_now(theirs: crate::wire::Ceiling) -> Abilities {
+    match theirs {
+        crate::wire::Ceiling::Full => Ability::every(),
+        crate::wire::Ceiling::ReadOnly => {
+            let mut set = Ability::every();
+            set.remove(&Ability::WriteData);
+            set
+        }
     }
 }
 
@@ -892,6 +935,14 @@ impl EdgeRow {
 ///
 /// Он нужен затем, что книга рёбер заведена пустой, а доступы у человека уже розданы: без переходника «можно ли» спрашивать было бы не у чего, и переход на единственного ответчика отнял бы доступ у всех разом.
 ///
+/// **Закон переходника: он не вправе отвечать ШИРЕ, чем отвечает замок, который он замещает.** Иначе «единственный ответчик» значит «единственный и более добрый», а это не починка, а дыра с новым именем. Отсюда два правила ниже, и оба куплены находками владельца.
+///
+/// **1. Ребро стороны заводится только при том сочетании, при котором сторону пускает живой приём** — `Combo::AcceptBaseHere`. Зачисления лежат в книге допуска и переживают переключение карточки: переведи человек карточку в «всё на одной машине» (`mode = "local"`) или в «подключаюсь сам» (`role = "dial"`), и живой приём такой стороне не откроется (`peer`: в список принимающих идут только карточки этого сочетания), а книга, построенная по одним зачислениям, сказала бы «да». Ребро `Holder::Me` при этом есть у всякой карточки, чья база здесь: агентам этого компьютера приём не нужен.
+///
+/// **2. Книга этого переходника НЕ КЭШИРУЕТСЯ — она собирается на каждое решение.** Права берутся снимком книги допуска (`Book::of`), а сегодняшняя дверь перечитывает разрешения на КАЖДОЕ решение, чтобы отзыв действовал немедленно. Сохрани зовущий эту книгу между вызовами — и переход внёс бы окно отзыва, которого раньше не было: отозванная сторона работала бы до перезапуска. Цена чтения здесь вторична: переходник временный, а отзыв — обещание человеку.
+///
+/// **3. Отказ чтения — это ОТКАЗ В ДОСТУПЕ, а не «да».** Книги из негодного файла не бывает вовсе: `AccessBook::open` отдаёт отказ, а не пустую книгу, и дороги от беды чтения к приговору `Yes` в этом модуле нет ни одной. Зовущий, у которого книга не прочиталась, обязан отвечать отказом — приговора у него на руках нет.
+///
 /// **Чего он НЕ берёт и почему.**
 /// - Баз на другом компьютере (`base_here == false`) — записью базы такое не бывает вовсе (мантра замысла), а дальним концом ребра стать не может: там нужен номер базы У ВЛАДЕЛЬЦА, а сегодня он живёт строковым ключом карточки (`wire::CardRef`) и числом становится только в задаче 5. Отвечает `can` и так лишь про мои базы.
 /// - Прав доступа сверх трёх, которые старые носители умеют назвать. Чтение данных есть у всякого ребра — так ведёт себя сегодняшний мост; запись берётся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения и выгрузки конфигурации здесь нет: сегодня их решает белый список `[host] tools`, а он становится набором умений в задаче 4 — выдумывать соответствие «инструмент → умение» раньше срока значило бы завести вторую меру того, что та задача и переносит.
@@ -929,22 +980,32 @@ pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: &crate::enrolled::Book) -> Acc
             project: c.project.clone(),
         });
         book.put_edge(Edge::Mine { base, holder: Holder::Me { allowed: allowed_by(mine, &c.project) } });
-        for p in enrolled.of(&c.id()) {
-            // Зачисление стороны, у которой база на ЕЁ конце (`Side::WithBase`), к моей базе отношения не имеет: моим ребром оно не
-            // становится, а чужим стать не может (см. «чего он не берёт» выше). Поэтому берутся только те, у кого агенты.
-            if p.side != crate::wire::Side::WithAgents {
-                continue;
+        // Сторону пускает не зачисление само по себе, а живой приём, и открыт он ровно у одного сочетания (правило 1 выше).
+        // Спрашивается оно ЦЕЛИКОМ, а не по частям (`Combo::of` — единственная дорога от ответов карточки к сочетанию): спроси мы
+        // здесь `role()` и `base_is_here()` порознь, у вопроса «пускает ли эта карточка» стало бы два ответчика, и разошлись бы они
+        // на первой же карточке с непонятным словом роли.
+        if crate::cfg::Combo::of(c) == crate::cfg::Combo::AcceptBaseHere {
+            for p in enrolled.of(&c.id()) {
+                // Зачисление стороны, у которой база на ЕЁ конце (`Side::WithBase`), к моей базе отношения не имеет: моим ребром оно
+                // не становится, а чужим стать не может (см. «чего он не берёт» выше). Поэтому берутся только те, у кого агенты.
+                if p.side != crate::wire::Side::WithAgents {
+                    continue;
+                }
+                book.put_edge(Edge::Mine {
+                    base,
+                    holder: Holder::Party {
+                        key: p.key,
+                        says_name: p.says_name.as_str().to_string(),
+                        // Состояние права у старых носителей не выражено вовсе: «приостановить» — рычаг новой модели, и заводить
+                        // его здесь значило бы выдумать за человека то, чего он не нажимал. Зачисленное — действует.
+                        //
+                        // Объявление той стороны (`Party::peer_write`) в набор НЕ складывается: в книге лежит только выданное
+                        // владельцем, а согласие стороны приходит в `can` доводом из живого разговора. Сложи его здесь — и в книге
+                        // оказался бы кэш объявления, расходящийся с самим объявлением молча (решение владельца 26.12).
+                        right: Right::Acts(allowed_by(mine, &c.project)),
+                    },
+                });
             }
-            book.put_edge(Edge::Mine {
-                base,
-                holder: Holder::Party {
-                    key: p.key,
-                    says_name: p.says_name.as_str().to_string(),
-                    // Состояние права у старых носителей не выражено вовсе: «приостановить» — рычаг новой модели, и заводить его
-                    // здесь значило бы выдумать за человека то, чего он не нажимал. Зачисленное — действует.
-                    right: Right::Acts(allowed_by(mine && p.peer_write, &c.project)),
-                },
-            });
         }
         if c.id() == current {
             working = Working::Mine(base);
@@ -959,7 +1020,7 @@ pub fn from_live(cfg: &crate::cfg::Cfg, enrolled: &crate::enrolled::Book) -> Acc
 
 /// Права доступа, которые старые носители умеют назвать, — одним выражением на обоих держателей.
 ///
-/// Двум похожим выражениям здесь не бывать: у моих агентов и у зачисленной стороны набор считается из разных слагаемых (у стороны прибавляется её собственный потолок), но СОСТАВ набора один, и разойдись он — один держатель получил бы право, которого другому не дают, без единой причины в настройках.
+/// Двум похожим выражениям здесь не бывать: состав набора у моих агентов и у зачисленной стороны ОДИН, и разойдись он — один держатель получил бы право, которого другому не дают, без единой причины в настройках. Самоограничение стороны сюда не входит вовсе: его считает `can` доводом вызова, и второго места ему не заводится.
 fn allowed_by(may_write: bool, project: &str) -> Abilities {
     let mut allowed = Abilities::from([Ability::ReadData]);
     if may_write {
@@ -1016,7 +1077,7 @@ allowed = ["read_data"]
         let book =
             AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("номер базы, которого нет, отвергать при чтении нельзя");
         assert_eq!(book.edges().len(), 1, "ребро обязано остаться в книге: его судьбу решает «может», а не чтение");
-        assert_eq!(book.can(&Identity::Me, BaseId(7), Ability::ReadData), Verdict::NoAccess);
+        assert_eq!(book.can(&Identity::Me, BaseId(7), Ability::ReadData, &Ability::every()), Verdict::NoAccess);
     }
 
     /// Два ребра на одну пару «база — держатель» отвергаются при чтении, и отказ НАЗЫВАЕТ оба места.
@@ -1089,8 +1150,8 @@ allowed = ["read_data", "write_data"]
             matches!(book.edges().first(), Some(Edge::Mine { holder: Holder::Awaited { .. }, .. })),
             "код обязан лежать именно вариантом держателя"
         );
-        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData), Verdict::NoAccess, "выданный код не даёт доступа мне");
-        assert_eq!(book.can(&Identity::Key(a_key(9)), BaseId(1), Ability::ReadData), Verdict::NoAccess, "и никому другому — до ввода");
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData, &Ability::every()), Verdict::NoAccess, "выданный код не даёт доступа мне");
+        assert_eq!(book.can(&Identity::Key(a_key(9)), BaseId(1), Ability::ReadData, &Ability::every()), Verdict::NoAccess, "и никому другому — до ввода");
     }
 
     /// Истёкший код не доживает до памяти: его выбрасывает чтение книги.
@@ -1152,9 +1213,9 @@ allowed = ["read_data", "write_data"]
         };
         assert_eq!(allowed.len(), 2, "набор не теряется приостановкой");
         assert!(allowed.contains(&Ability::WriteData));
-        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ReadData), Verdict::Paused);
+        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ReadData, &Ability::every()), Verdict::Paused);
         assert_eq!(
-            book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles),
+            book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles, &Ability::every()),
             Verdict::Paused,
             "приостановка отвечает ПРЕЖДЕ набора: иначе та сторона услышала бы «не разрешено» и пошла бы просить право, которое у неё есть"
         );
@@ -1306,23 +1367,23 @@ allowed = ["read_data"]
         );
         let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("обычная книга");
 
-        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData), Verdict::Yes);
-        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadConfiguration), Verdict::Yes);
-        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::WriteData), Verdict::NotAllowed(Ability::WriteData));
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData, &Ability::every()), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadConfiguration, &Ability::every()), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::WriteData, &Ability::every()), Verdict::NotAllowed(Ability::WriteData));
         assert_eq!(
-            book.can(&Identity::Me, BaseId(1), Ability::DumpConfiguration),
+            book.can(&Identity::Me, BaseId(1), Ability::DumpConfiguration, &Ability::every()),
             Verdict::NotAllowed(Ability::DumpConfiguration),
             "приговор называет то умение, о котором спросили, а не первое попавшееся"
         );
 
         assert_eq!(
-            book.can(&Identity::Key(key), BaseId(1), Ability::ReadData),
+            book.can(&Identity::Key(key), BaseId(1), Ability::ReadData, &Ability::every()),
             Verdict::Yes,
             "у стороны набор лежит внутри состояния права"
         );
-        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles), Verdict::NotAllowed(Ability::ProjectFiles));
+        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles, &Ability::every()), Verdict::NotAllowed(Ability::ProjectFiles));
         assert_eq!(
-            book.can(&Identity::Key(a_key(6)), BaseId(1), Ability::ReadData),
+            book.can(&Identity::Key(a_key(6)), BaseId(1), Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "чужой отпечаток не подбирает чужое ребро: ключ — пара, а не один номер базы"
         );
@@ -1631,12 +1692,16 @@ allowed = ["read_data"]
 
         assert_eq!(book.bases().len(), 1, "база этого компьютера одна — её и взяли");
         assert_eq!(book.bases()[0].name, "Бухгалтерия");
-        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::ReadData), Verdict::Yes);
-        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::WriteData), Verdict::Yes, "карточка разрешает запись");
+        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::ReadData, &Ability::every()), Verdict::Yes);
+        assert_eq!(
+            book.can(&Identity::Me, book.bases()[0].id, Ability::WriteData, &Ability::every()),
+            Verdict::Yes,
+            "карточка разрешает запись"
+        );
 
         let no_write = from_live(&a_cfg(true, "read_only"), &enrolled);
         assert_eq!(
-            no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData),
+            no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData, &Ability::every()),
             Verdict::NotAllowed(Ability::WriteData),
             "запрет карточки обязан доехать до набора: иначе рядом с книгой осталась бы вторая мера права записи"
         );
@@ -1661,7 +1726,7 @@ allowed = ["read_data"]
         let book = from_live(&cfg, &enrolled);
 
         let base = book.bases()[0].id;
-        assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData), Verdict::Yes);
+        assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
         let Some(Edge::Mine { holder: Holder::Party { says_name, .. }, .. }) =
             book.edges().iter().find(|e| matches!(e, Edge::Mine { holder: Holder::Party { .. }, .. }))
         else {
@@ -1669,9 +1734,163 @@ allowed = ["read_data"]
         };
         assert_eq!(says_name, "ноутбук", "самоназвание доезжает до книги: экран называет чужую машину им");
         assert_eq!(
-            book.can(&Identity::Key(a_key(32)), base, Ability::ReadData),
+            book.can(&Identity::Key(a_key(32)), base, Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "незачисленный отпечаток чужого ребра не подбирает"
+        );
+    }
+
+    /// Сторона, объявившая у себя «только чтение», записи не получает — хотя владелец её выдал.
+    ///
+    /// Чем опасен случай: это дыра `f36f5cb`, закрытая 11.11 как Critical. Прежде потолок своей машины и объявление той складывались
+    /// в двух местах порознь, и пишущие инструменты у ребёнка объявлением не гасились — машина, объявившая у себя запрет, их
+    /// получала и могла писать. Теперь место одно, и это пересечение внутри `может`; проба стоит ровно на него.
+    #[test]
+    fn a_computer_that_declared_read_only_gets_no_write_though_it_was_granted() {
+        let dir = stand("agreed-narrows", "");
+        let cfg = a_cfg(true, "read_write");
+        let key = a_key(41);
+        let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+        let book = from_live(&cfg, &enrolled);
+        let base = book.bases()[0].id;
+
+        let agreed = agreed_now(crate::wire::Ceiling::ReadOnly);
+        assert_eq!(
+            book.can(&Identity::Key(key), base, Ability::WriteData, &agreed),
+            Verdict::NotAllowed(Ability::WriteData),
+            "объявление стороны сужает выданное владельцем"
+        );
+        assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &agreed), Verdict::Yes, "а чтения оно не трогает");
+        assert_eq!(
+            book.can(&Identity::Key(key), base, Ability::WriteData, &Ability::every()),
+            Verdict::Yes,
+            "сняла сторона у себя запрет — запись вернулась тем же вызовом, без перезаписи книги"
+        );
+    }
+
+    /// Сторона, объявившая полный набор, не получает того, чего владелец не выдавал.
+    ///
+    /// Чем опасен случай: встречная половина того же правила. Проба выше зелена и у кода, который слушает ТОЛЬКО объявление
+    /// стороны, — а это передача права самому просителю. Пересечение обязано резать в обе стороны, и обе половины стоят рядом.
+    #[test]
+    fn a_computer_that_declared_everything_gets_only_what_the_owner_granted() {
+        let dir = stand("agreed-cannot-widen", "");
+        let cfg = a_cfg(true, "read_only");
+        let key = a_key(42);
+        let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+        let book = from_live(&cfg, &enrolled);
+        let base = book.bases()[0].id;
+
+        assert_eq!(
+            book.can(&Identity::Key(key), base, Ability::WriteData, &Ability::every()),
+            Verdict::NotAllowed(Ability::WriteData),
+            "расширить себе разрешённое объявлением нельзя: владелец остаётся потолком"
+        );
+        assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
+    }
+
+    /// Полный набор держит ВСЕ умения — и забытое умение сюда не проскочит.
+    ///
+    /// Чем опасен случай: полный набор значит «сторона ничего не сузила». Окажись он неполным, новое умение тихо запретилось бы
+    /// всем сразу, причём у местного агента, у которого сужать нечем вовсе. Матч ниже исчерпывающий нарочно: заведи кто-то шестое
+    /// умение — проба не соберётся, пока его не впишут в `Ability::EVERY`.
+    #[test]
+    fn the_full_set_holds_every_ability() {
+        let all = Ability::every();
+        assert_eq!(all.len(), Ability::EVERY.len(), "список и набор обязаны совпасть по счёту");
+        for a in Ability::EVERY {
+            assert!(all.contains(&a), "{a:?} потерялось по дороге из списка в набор");
+            match a {
+                Ability::ReadData
+                | Ability::WriteData
+                | Ability::ReadConfiguration
+                | Ability::DumpConfiguration
+                | Ability::ProjectFiles => {}
+            }
+        }
+    }
+
+    /// Карточка, переключённая так, что живой приём ей не открывается, доступа стороне не даёт — хотя зачисление в книге допуска лежит.
+    ///
+    /// Чем опасен случай (находка владельца): зачисления переживают переключение карточки. Переведи человек её в «всё на одной
+    /// машине» или в «подключаюсь сам» — живой приём такой стороне не откроется, а книга, построенная по одним зачислениям, сказала
+    /// бы «да». Переходник не вправе отвечать ШИРЕ замка, который он замещает: иначе единственный ответчик оказался бы и
+    /// единственным, и более добрым. Ребро для агентов ЭТОГО компьютера при этом остаётся — приём им не нужен.
+    #[test]
+    fn a_card_that_the_live_reception_would_not_open_gives_a_party_no_access() {
+        let dir = stand("combo-narrows", "");
+        let key = a_key(43);
+        let alone = {
+            let mut cfg = a_cfg(true, "read_write");
+            cfg.current_mut().mode = "local".into();
+            cfg
+        };
+        let dialling = {
+            let mut cfg = a_cfg(true, "read_write");
+            cfg.current_mut().role = "dial".into();
+            cfg
+        };
+        for (what, cfg) in [("всё на одной машине", alone), ("подключаюсь сам", dialling)] {
+            let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+            enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+            let book = from_live(&cfg, &enrolled);
+            let base = book.bases()[0].id;
+            assert_eq!(
+                book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+                Verdict::NoAccess,
+                "{what}: живой приём стороне не открыт, и книга обязана отвечать так же"
+            );
+            assert_eq!(
+                book.can(&Identity::Me, base, Ability::ReadData, &Ability::every()),
+                Verdict::Yes,
+                "{what}: а агентам этого компьютера приём не нужен — их ребро на месте"
+            );
+            std::fs::remove_file(dir.join("enrolled.toml")).expect("стенд между проходами обязан обнуляться");
+        }
+    }
+
+    /// Отзыв, сделанный ДРУГИМ экземпляром книги допуска, доезжает до «можно ли» на следующем же сборе.
+    ///
+    /// Чем опасен случай (находка владельца): права переходник берёт снимком (`Book::of`), а сегодняшняя дверь перечитывает
+    /// разрешения на каждое решение — отзыв действует немедленно. Закэшируй зовущий книгу переходника между вызовами, и переход
+    /// внёс бы окно отзыва, которого раньше не было: отозванная сторона работала бы до перезапуска. Отзыв здесь делается ВТОРЫМ
+    /// экземпляром нарочно: сделай его тот же самый, и проба прошла бы даже у книги, которая о диске ничего не перечитывает.
+    #[test]
+    fn a_revoke_made_by_another_copy_of_the_book_reaches_the_next_verdict() {
+        let dir = stand("revoke-reaches", "");
+        let cfg = a_cfg(true, "read_write");
+        let card = cfg.current().id();
+        let key = a_key(44);
+        let mut first = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        first.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+        let base = from_live(&cfg, &first).bases()[0].id;
+        assert_eq!(from_live(&cfg, &first).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
+
+        let mut second = crate::enrolled::Book::open(&dir).expect("второй экземпляр той же книги");
+        second.revoke(&card, key).expect("отзыв");
+
+        let fresh = crate::enrolled::Book::open(&dir).expect("книга допуска перечитана, как её перечитывает дверь");
+        assert_eq!(
+            from_live(&cfg, &fresh).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            Verdict::NoAccess,
+            "отзыв обязан доехать на следующем же сборе — иначе переход внёс бы окно, которого не было"
+        );
+    }
+
+    /// Беда чтения книги не превращается в «да»: приговора из негодного файла не бывает вовсе.
+    ///
+    /// Чем опасен случай: отказ файла и отказ в доступе — разные вещи, и спутать их можно только в одну сторону безопасно. Здесь это
+    /// держится УСТРОЙСТВОМ, а не вниманием зовущего: `AccessBook::open` отдаёт отказ, а не пустую книгу, и спросить «можно ли» у
+    /// того, чего не прочиталось, нечем — книги на руках нет. Проба сторожит именно устройство: появись у чтения тихий откат на
+    /// пустую книгу, она покраснеет здесь, а не у человека, которому отказали молча.
+    #[test]
+    fn a_book_that_does_not_read_yields_no_verdict_at_all() {
+        let dir = stand("unreadable", "это вообще не toml = = =\n");
+        assert!(
+            AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).is_err(),
+            "негодный файл обязан остаться отказом: пустая книга здесь значила бы молчаливый отзыв всех доступов разом"
         );
     }
 

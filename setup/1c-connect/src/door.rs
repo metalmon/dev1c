@@ -453,14 +453,22 @@ pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, req
 /// **Три случая отказа читаются здесь одинаково, и это правило, а не упрощение.** Тождества нет (`Asker::ByAddress`), книга допуска
 /// не прочиталась, агенты не подключены к базе этого компьютера — во всех трёх приговора на руках нет, и «нет доступа» честнее
 /// молчаливого «да». Правило «беда и неизвестность дают отказ» в этой книге одно на все дороги.
+///
+/// **Зачисления читаются ТОЛЬКО для того тождества, которому они нужны.** У агентов этого компьютера зачислений не бывает вовсе —
+/// их ребро строится из настроек, — и требуй дверь книгу допуска всякий раз, негодный `enrolled.toml` снимал бы инструменты и у
+/// местного агента: связь молчаливая, никем не обещанная и ничем не оправданная (находка ревью задачи 2).
 pub fn may(kit: &Kit, cfg: &crate::cfg::Cfg, asking: &crate::access::Asking, what: crate::access::Ability) -> crate::access::Verdict {
     let crate::access::Asker::Known(id) = &asking.who else {
         return crate::access::Verdict::NoAccess;
     };
-    let Ok(enrolled) = crate::enrolled::Book::open(kit.state()) else {
-        return crate::access::Verdict::NoAccess;
+    let enrolled = match id {
+        crate::access::Identity::Me => None,
+        crate::access::Identity::Key(_) => match crate::enrolled::Book::open(kit.state()) {
+            Ok(book) => Some(book),
+            Err(_) => return crate::access::Verdict::NoAccess,
+        },
     };
-    let book = crate::access::from_live(cfg, &enrolled);
+    let book = crate::access::from_live(cfg, enrolled.as_ref());
     match book.working() {
         crate::access::Working::Mine(base) => book.can(id, base, what, &asking.agreed),
         crate::access::Working::None | crate::access::Working::Theirs(..) => crate::access::Verdict::NoAccess,
@@ -2703,30 +2711,48 @@ mod tests {
 
         assert!(code.contains("from_live("), "книга собирается на это самое решение:\n{code}");
         assert!(code.contains(".can("), "и приговор спрашивается у неё:\n{code}");
-        for dead in [".role", ".mode", ".profile", ".tools", ".write", "Contract", "codes::", "Pending", "may_write"] {
-            assert!(!code.contains(dead), "в теле «можно ли» не должно быть старого носителя «{dead}»:\n{code}");
+        // Список запрещённого перебирает не только ПОЛЯ старых носителей, но и их ответчиков: перефразировать обращение к старому
+        // носителю легче лёгкого — `cfg.current().role` пишется и как `Combo::of(c)`, и как `base_is_here()`, и как
+        // `allows_write()`, — и сторож, знающий одни поля, обходится не умыслом, а привычкой (находка ревью задачи 2).
+        let dead = [
+            ".role", ".mode", ".profile", ".tools", ".write", "Contract", "codes::", "Pending", "may_write", "Combo::", "base_is_here",
+            "allows_write", "enrolled.of", "folded_write",
+        ];
+        for name in dead {
+            assert!(!code.contains(name), "в теле «можно ли» не должно быть старого носителя «{name}»:\n{code}");
         }
     }
 
-    /// **Дочерний мост идёт в полную силу: «только чтение» ему не ставят ни на одном вызове.**
+    /// **У права записи на вызове нет второй меры: мост не складывает его сам, а спрашивает дверь.**
     ///
     /// Чем опасен случай (замысел, раздел 6 и п. 12.1): при разных наборах у разных держателей фильтровать можно только по вызову,
-    /// то есть в двери. Вторая мера у ребёнка — та самая, которой 11.11 закрывали дыру складыванием в двух местах, — уходит, и
+    /// то есть в двери. Вторая мера у моста — та самая, которой 11.11 закрывали дыру складыванием в двух местах, — уходит, и
     /// проверяется здесь, что она ушла СОВСЕМ: ни `wire::folded_write`, ни `Cfg::may_write_now` больше не решают, что предложить
     /// агенту. Останься хоть одно — у права записи снова стало бы два ответчика, и спорить между ними было бы нечем.
     ///
-    /// Что этот сторож НЕ трогает: ключ `--access` у ребёнка `mcp-1c` (`session::tightened`). Он не вторая мера того же вопроса, а
-    /// единственная защита дороги, которая вызовов не разбирает вовсе; уходит он вместе с белым списком `[host] tools` (задача 4).
+    /// **Имя у пробы именно про это, а не про «ребёнок в полную силу».** Так она звалась в плане, и имя лгало бы: ребёнок
+    /// `mcp-1c` по-прежнему собирается с ключом `--access` (`session::tightened`), и этой задачей это не трогается. Он не вторая
+    /// мера того же вопроса, а единственная защита дороги, которая вызовов не разбирает вовсе; уходит он вместе с белым списком
+    /// `[host] tools` (задача 4). Проба доказывает ровно то, что доказывает, — иначе сторож лжёт о себе самом.
+    ///
+    /// Смотрятся ОБА тела, где складывание могло бы вернуться: разбор вызова и подъём канала (`pipe_jsonrpc` — там живёт строка
+    /// журнала о снятых инструментах, и прежде она считала право сама).
     #[test]
-    fn the_child_bridge_is_trusted_in_full_force() {
+    fn the_right_to_write_has_no_second_measure_in_the_bridge() {
         let src = include_str!("bridge.rs");
-        let from = src.find("async fn handle_request(").expect("у разбора вызова прежнее имя");
-        let body = &src[from..src[from..].find("\nasync fn forward(").map(|i| from + i).expect("за разбором вызова идёт `forward`")];
-        let code: String = body.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        let body_of = |head: &str, next: &str| {
+            let from = src.find(head).unwrap_or_else(|| panic!("у «{head}» прежняя подпись"));
+            let to = src[from..].find(next).map(|i| from + i).unwrap_or_else(|| panic!("за «{head}» идёт «{next}»"));
+            src[from..to].lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")
+        };
+        let call = body_of("async fn handle_request(", "\nasync fn forward(");
+        let raise = body_of("pub async fn pipe_jsonrpc<S>(", "\nasync fn handle_request(");
 
-        assert!(code.contains("door::may("), "право на вызов спрашивается у двери:\n{code}");
+        assert!(call.contains("door::may("), "право на вызов спрашивается у двери:\n{call}");
+        assert!(raise.contains("door::may("), "и строка журнала о снятых инструментах — у неё же:\n{raise}");
         for dead in ["folded_write", "may_write_now", "rules.peer"] {
-            assert!(!code.contains(dead), "вторая мера права записи у ребёнка снята совсем, а «{dead}» ещё решает:\n{code}");
+            assert!(!call.contains(dead), "на вызове «{dead}» решать больше не вправе:\n{call}");
+            assert!(!raise.contains(dead), "и на подъёме канала тоже:\n{raise}");
         }
     }
 }

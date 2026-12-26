@@ -2128,10 +2128,6 @@ mod tests {
 
     fn test_cfg(allowed: &[&str]) -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
-        // База ЗДЕСЬ: мост vrunner работает с базой этого компьютера, и карточка с базой на другом его не поднимает вовсе. Прежде
-        // это было безразлично — право записи складывалось из потолков и о месте базы не спрашивало; с переходом на книгу рёбер
-        // базы на другом компьютере не существует как записи (мантра замысла), и спрашивать о ней «можно ли» не о чем.
-        cfg.current_mut().base_here = true;
         cfg.current_mut().tools = allowed.iter().map(|s| s.to_string()).collect();
         cfg.current_mut().project = std::env::temp_dir().to_string_lossy().into_owned();
         // Эти тесты писаны до потолка записи и проверяют другое (белый
@@ -2301,6 +2297,53 @@ mod tests {
         assert_eq!(replies.len(), 1, "{raw}");
         let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["cf_load", "project_status", "project_pull", "project_push"]);
+    }
+
+    /// **Дорога СТОРОНЫ, а не местного агента: зачисленный компьютер получает инструменты, незачисленный — ни одного.**
+    ///
+    /// Чем опасен случай (Important ревью задачи 2): все прочие правила этого файла собраны с тождеством «агенты этого
+    /// компьютера», а сочетание «агенты этого компьютера плюс объявленное той стороной чтение» в работе невозможно вовсе — второй
+    /// стороны у местного агента нет. То есть дорога стороны не была покрыта ни одной пробой моста, и ровно этой дырой прошёл
+    /// Critical ревью: пара B теряла инструменты целиком, а прогон оставался зелёным.
+    ///
+    /// Книга допуска здесь НАСТОЯЩАЯ, на диске, и читает её `door::may` сама — подменить её нечем, и проба меряет ту самую дорогу,
+    /// по которой ходит вызов стороны.
+    #[tokio::test]
+    async fn a_party_gets_the_tools_and_a_stranger_gets_none() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let key = iroh::SecretKey::from_bytes(&[23; 32]).public();
+        let cfg = test_cfg(&["cf_load"]);
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled
+            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
+            .expect("зачисление стороны к карточке стенда");
+
+        let party_rules = |who: iroh::EndpointId| {
+            Rules::for_vrunner(
+                Live::new(cfg.clone()),
+                std::path::PathBuf::new(),
+                std::sync::Arc::new(|_: &Cfg| Ok(tokio::process::Command::new("rebuild-unused"))),
+                std::sync::Arc::new(|| 0),
+                Arc::new(AtomicBool::new(true)),
+                kit.clone(),
+                crate::access::Asking {
+                    who: crate::access::Asker::Known(crate::access::Identity::Key(who)),
+                    agreed: crate::access::Ability::every(),
+                },
+            )
+        };
+
+        let (replies, raw, _) =
+            talk(("BRIDGE_SCRIPT", "1"), party_rules(key), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
+        let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"cf_load"), "зачисленная сторона получает инструменты карточки: {raw}");
+
+        let stranger = iroh::SecretKey::from_bytes(&[24; 32]).public();
+        let (replies, raw, _) =
+            talk(("BRIDGE_SCRIPT", "1"), party_rules(stranger), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
+        let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["project_status", "project_pull", "project_push"], "незачисленному отпечатку базы не дают: {raw}");
     }
 
     #[tokio::test]

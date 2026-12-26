@@ -41,7 +41,7 @@
 - Test: там же, `#[cfg(test)] mod tests`
 
 **Interfaces:**
-- Produces: `Base { id: BaseId, name, path, db_user, db_password, publication, platform, configuration, project }`; `Edge::{Mine { base: BaseId, holder: Holder, allowed: Abilities }, Theirs { owner: EndpointId, their_base: BaseId, says_base: String, allowed: Abilities, used: Abilities, project: String }}` — у чужого ребра ДВА набора: `allowed` это памятка о выданном (правду о нём знает дверь владельца), `used` — самоограничение держателя (замысел, п. 12.3), и расширить себе разрешённое оно не может; `Holder::{Me, Party { key: EndpointId, says_name: String, right: Right }, Awaited { code_hash: [u8; 32], good_until: SystemTime }}`; `Right::{Acts(Abilities), Paused(Abilities)}`; `Ability` (перечисление умений, исчерпывающее) и `Abilities` (их набор); `Identity::{Me, Key(EndpointId)}` — чьё тождество спрашивают; `Verdict::{Yes, NoAccess, Paused, NotAllowed(Ability)}`; `AccessBook::{open(&Path), bases(), edges(), can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict, working() -> Working}`; `Working::{None, Mine(BaseId), Theirs(EndpointId, BaseId)}`.
+- Produces: `Base { id: BaseId, name, path, db_user, db_password, publication, platform, configuration, project }`; `Edge::{Mine { base: BaseId, holder: Holder }, Theirs { owner: EndpointId, says_owner: String, their_base: BaseId, says_base: String, allowed: Abilities, used: Abilities, project: String }}` — `says_owner` это самоназвание чужого компьютера (замысел, раздел 3: «владелец: отпечаток, „имя стороны“»): непроверенное, на экране в кавычках, проверенное рядом — отпечаток. Без него имена чужих машин остались бы у `enrolled::Book` вторым носителем, то есть снос не состоялся бы (поправлено 26.12.2026 по находке ревью задачи 1) — у чужого ребра ДВА набора: `allowed` это памятка о выданном (правду о нём знает дверь владельца), `used` — самоограничение держателя (замысел, п. 12.3), и расширить себе разрешённое оно не может; `Holder::{Me { allowed: Abilities }, Party { key: EndpointId, says_name: String, right: Right }, Awaited { code_hash: [u8; 32], good_until: SystemTime, allowed: Abilities }}` — **набор живёт у ДЕРЖАТЕЛЯ, а не у ребра** (замысел, раздел 3: «разрешено… у Я и Ожидается»), и у стороны он внутри `Right`: иначе у приостановленного ребра оказалось бы два носителя одного набора, то есть ровно тот разряд дефектов, который этот снос и лечит (поправлено 26.12.2026 по находке исполнителя задачи 1); `Right::{Acts(Abilities), Paused(Abilities)}`; `Ability` (перечисление умений, исчерпывающее) и `Abilities` (их набор); `Identity::{Me, Key(EndpointId)}` — чьё тождество спрашивают; `Verdict::{Yes, NoAccess, Paused, NotAllowed(Ability)}`; `AccessBook::{open(&Path), bases(), edges(), can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict, working() -> Working}`; `Working::{None, Mine(BaseId), Theirs(EndpointId, BaseId)}`.
 - Consumes: ничего. На этой задаче книгу никто не зовёт.
 
 - [ ] **Шаг 1: Пробы на форму записей**
@@ -104,6 +104,36 @@ pub fn can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict
 
 ---
 
+## Задача 2б: Дверь спрашивается на каждой дороге, отзыв рвёт дозвоненный разговор
+
+Выделена из задачи 2 на пределе кругов (26.12.2026): три находки, пришедшие шестыми, относятся к дорогам, которых задача 2 не касалась, и ревью одного шага перестало бы быть проверкой одной мысли.
+
+**Files:**
+- Modify: `setup/1c-connect/src/bridge.rs` (`Route::OurCall`), `setup/1c-connect/src/peer.rs` (`Cmd::Revoke`, `Live`), `setup/1c-connect/src/access.rs`
+- Test: там же
+
+**Interfaces:**
+- Consumes: `access::can`, `door::may`, `peer::Admitted` (задача 2).
+- Produces: ничего нового наружу; дорога `OurCall` начинает спрашивать дверь про `Ability::ProjectFiles`.
+
+- [ ] **Шаг 1: Пробы**
+
+```rust
+#[test] fn the_project_tools_ask_the_door_too()            // отозванной стороне git-инструменты не отвечают
+#[test] fn a_paused_party_loses_every_route()              // «приостановлен» закрывает ВСЕ дороги, не только базу
+#[test] fn a_revoke_cuts_a_dialled_talk_as_well()          // отзыв обрывает и дозвоненный разговор
+```
+
+- [ ] **Шаг 2: Прогнать — падают**
+
+- [ ] **Шаг 3: `Route::OurCall` спрашивает дверь.** `NoAccess` и `Paused` — отказ на ЛЮБОЙ дороге; `NotAllowed(WriteData)` закрывает только то, что меняет базу. Граница та же, что названа в `bridge.rs`: потолок записи не про «что может писать», а про «что меняет базу», — но отказ в доступе и приостановка не про границу, а про то, допущен ли спрашивающий вообще.
+
+- [ ] **Шаг 4: Отзыв обрывает дозвоненный разговор.** Сегодня в паре B рвать нечем (`reins: None`), и «записи нет» перестаёт отличаться от «записи не было»: запасной путь выписывает ребро отозванному. Отзыв обязан снимать разговор у `Live`, чтобы доказательство допуска умерло вместе с ним.
+
+- [ ] **Шаг 5: Прогон на сборочной, clippy, коммит**
+
+---
+
 ## Задача 3: Код — вариант держателя, а не вещь
 
 **Files:**
@@ -152,6 +182,12 @@ pub fn can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict
 - [ ] **Шаг 2: Прогнать — падают**
 - [ ] **Шаг 3: `profile_of` и правка набора на ребре**
 - [ ] **Шаг 4: Снять `profile`/`write`/`tools`/`toolset`/`folded_write`** и всех их зовущих.
+
+- [ ] **Шаг 5: Донести до двери СЫРОЕ объявление стороны** (долг задачи 2, перенесён сюда 26.12.2026). Сегодня `enroll::Outcome` складывает объявление из `hello` со своим разрешением на месте (`enroll.rs:1584`, `1827`) и отдаёт наружу только итог; до двери доезжает он, то есть `cfg.may_write` входит в приговор дважды. Направление безопасное — сложенное не шире ни одной половины, — но мера полуторная, и чинится она здесь, где `write` умирает по существу. Форму `Outcome` разбирают в 41 месте девяти файлов; половинчатый путь (сырое у пары A, сложенное у пары B) запрещён — это две меры вместо полуторной.
+
+```rust
+#[test] fn the_party_declaration_reaches_the_door_unfolded() // наше разрешение в приговор дважды не входит
+```
 - [ ] **Шаг 5: Прогон, clippy, коммит** — «Права доступа живут на ребре, имя профиля вычисляется»
 
 ---

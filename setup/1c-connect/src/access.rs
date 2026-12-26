@@ -57,28 +57,40 @@ pub type Abilities = BTreeSet<Ability>;
 /// Информационная база на этом компьютере: поля запуска и каталог проекта.
 ///
 /// **Чужой базы как записи не бывает вовсе** (мантра замысла). Она существует только дальним концом ребра — отпечаток владельца плюс его номер базы, — и потому здесь нет ни флага «база здесь», ни рода записи: все базы, которые тут лежат, мои. Из этого же следует, что у `Base` нет ни прав доступа, ни держателей: кому что можно — вопрос ребра, и двум сторонам одной базы можно разное.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// **Ни `Debug`, ни `Serialize` производными здесь не бывает, и это не вкус.** `db_password` держится в памяти открытым (им запускают 1С), поэтому производный `Debug` увёз бы его в журнал, в отказ и в панику — журнал коннектора прикладывают к обращению в поддержку, и одной отладочной строки хватило бы, чтобы обнулить всю работу по шифрованию. Производный `Serialize` увёз бы его открытым в файл. Печать написана рукой (ниже), а на диск база едет отдельной записью (`BaseRow`), чей пароль нельзя получить иначе как через `secrets::Store::seal`. Тот же приём и тот же довод уже стоят у `cfg::Connection`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Base {
     pub id: BaseId,
     pub name: String,
     /// Каталог информационной базы (словарь: не «путь к базе»).
     pub path: String,
-    /// Поля ниже помечены умолчанием не ради послабления, а потому что база, заведённая без них, РАБОТАЕТ: пользователь и пароль нужны не всякой базе, публикация поднимается сама, версия платформы выбирается лестницей, каталог проекта нужен только обмену файлами. Отказ на их отсутствие остановил бы чтение там, где дело идёт.
-    #[serde(default)]
     pub db_user: String,
-    #[serde(default)]
+    /// Пароль пользователя базы — В ПАМЯТИ открытый, на диске запечатанный. Не открылся — пустая строка, а база названа в `AccessBook::undecryptable`.
     pub db_password: String,
     /// Публикация на веб-сервере — тем же словарём значений, что и прежде (`auto` / `webserver`).
-    #[serde(default)]
     pub publication: String,
-    #[serde(default)]
     pub platform: String,
-    #[serde(default)]
     pub configuration: String,
     /// Каталог проекта — выгрузка конфигурации, с которой работают агенты.
-    #[serde(default)]
     pub project: String,
+}
+
+impl std::fmt::Debug for Base {
+    /// Рукописная печать ровно ради одного поля — пароля. Остальные поля печатаются как есть: отладка, которая не называет ни имени базы, ни каталога, слепа и бесполезна, а секрет здесь один.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Base")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("path", &self.path)
+            .field("db_user", &self.db_user)
+            .field("db_password", &"<скрыт>")
+            .field("publication", &self.publication)
+            .field("platform", &self.platform)
+            .field("configuration", &self.configuration)
+            .field("project", &self.project)
+            .finish()
+    }
 }
 
 /// Состояние права стороны — рычаг ВЛАДЕЛЬЦА: пускаю ли я сейчас.
@@ -250,6 +262,8 @@ pub struct AccessBook {
     /// Указатель в `edges` по ключу пары. Это НЕ второй носитель: рёбра лежат в `edges`, здесь только их места, и строится указатель ровно один раз, из самих рёбер (`Edge::key`). Без него `can` искал бы перебором, а два ребра на одну пару прошли бы чтение молча.
     index: HashMap<EdgeKey, usize>,
     working: Working,
+    /// Базы, чей пароль не распечатался. Список, а не молчание: человек обязан узнать, почему 1С не запускается, а книга из-за пароля не падает (`BaseRow::into_base`).
+    undecryptable: Vec<BaseId>,
 }
 
 impl AccessBook {
@@ -262,13 +276,16 @@ impl AccessBook {
     /// **Истёкшие коды выбрасываются здесь же.** Срок формой не выражается (замысел, раздел 5), и сказателем назначено чтение: в памяти истёкших кодов не бывает. На диск при этом ничего не пишется — чтение книги не правит файл человека; строку снимет первая же запись.
     ///
     /// **Миграций нет.** Старые ключи отвергаются с называнием новых: `deny_unknown_fields` на обеих записях рисует в отказе и неизвестное имя, и список тех, что здесь ждут. В проде никого, живой файл один — владельца.
-    pub fn open(state_dir: &Path) -> Result<AccessBook, String> {
+    pub fn open(state_dir: &Path, store: &crate::secrets::Store) -> Result<AccessBook, String> {
         let path = state_dir.join(FILE);
         let file = match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str::<BookFile>(&text).map_err(|e| format!("файл доступа {} не прочитан: {e}", path.display()))?,
+            Ok(text) => toml::from_str::<BookFile>(&text).map_err(|e| parse_refusal(&path, &text, &e))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BookFile::default(),
             Err(e) => return Err(format!("файл доступа {} не прочитан: {e}", path.display())),
         };
+
+        let mut undecryptable = Vec::new();
+        let bases: Vec<Base> = file.base.into_iter().map(|row| row.into_base(store, &mut undecryptable)).collect();
 
         let now = SystemTime::now();
         let mut edges: Vec<Edge> = Vec::with_capacity(file.edge.len());
@@ -295,7 +312,12 @@ impl AccessBook {
             }
         }
 
-        Ok(AccessBook { path, bases: file.base, edges, index, working: file.working.into() })
+        Ok(AccessBook { path, bases, edges, index, working: file.working.into(), undecryptable })
+    }
+
+    /// Информационные базы, чей пароль не распечатался этим хранилищем. Пусто — всё открылось.
+    pub fn undecryptable(&self) -> &[BaseId] {
+        &self.undecryptable
     }
 
     /// Информационные базы этого компьютера — в том порядке, в каком они лежат в файле.
@@ -349,6 +371,22 @@ impl AccessBook {
     }
 }
 
+/// Отказ разбора файла СВОИМИ словами: что не так и в какой строке — без отрывка самой строки.
+///
+/// **`Display` ошибки `toml` сюда не идёт.** Он рисует отрывок исходного файла с подчёркиванием, и при ошибке типа в строке пароля пароль уехал бы в сообщение, а сообщения коннектора идут в журнал и в обращение в поддержку. Номер строки человеку достаточен: файл у него перед глазами, а мы его содержимого не повторяем.
+///
+/// Номер считается по переводам строк до начала отрезка — `toml` даёт отрезок байтами, а человек считает строками. Отрезка нет (бывает у ошибок, не привязанных к месту) — говорим без номера, но не молчим и не выдумываем «строка 0».
+fn parse_refusal(path: &Path, text: &str, e: &toml::de::Error) -> String {
+    let head = format!("файл доступа {} не прочитан", path.display());
+    match e.span() {
+        Some(at) => {
+            let line = text.get(..at.start).map_or(1, |before| before.matches('\n').count() + 1);
+            format!("{head}, строка {line}: {}", e.message())
+        }
+        None => format!("{head}: {}", e.message()),
+    }
+}
+
 /// Последняя ветвь «можно ли»: умение в наборе или нет. Отдельной функцией — чтобы два держателя, у которых набор лежит в разных местах, отвечали ОДНИМ кодом, а не двумя похожими.
 fn in_set(allowed: &Abilities, what: Ability) -> Verdict {
     if allowed.contains(&what) {
@@ -367,9 +405,75 @@ struct BookFile {
     #[serde(default)]
     working: Option<WorkingRow>,
     #[serde(default)]
-    base: Vec<Base>,
+    base: Vec<BaseRow>,
     #[serde(default)]
     edge: Vec<EdgeRow>,
+}
+
+/// Запечатанное значение — пароль, каким он лежит на диске.
+///
+/// **Открытого текста внутрь не попадает ни одной дорогой.** Поле приватное, конструктора из строки нет, а из `serde` сюда приходит только то, что уже записано в файле. Единственный способ ЗАВЕСТИ такое значение — `secrets::Store::seal`; появится он тогда же, когда появится писатель книги (задача 2), и другого пути ему не оставлено нарочно: именно так открытый пароль однажды и оказывался в файле — не злым умыслом, а тем, что поле было обычной строкой.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Sealed(String);
+
+impl Sealed {
+    /// Распечатывает пароль хранилищем. `field` — имя поля, то же, что было у `seal`: без него шифртексты двух полей одного файла взаимозаменяемы (см. `secrets::Store::seal`).
+    ///
+    /// Значение без префикса `secrets::PREFIX` возвращается как есть — так устроен `Store::open`, и это сознательно: владелец, заполнивший `access.toml` руками, пишет пароль открытым, и первая же запись книги его запечатает. Миграцией это не является — старых файлов у этой книги не бывает вовсе.
+    fn open(&self, store: &crate::secrets::Store) -> Result<String, crate::secrets::OpenError> {
+        store.open("db_password", &self.0)
+    }
+}
+
+/// Информационная база на диске: то же, что `Base`, но с запечатанным паролем.
+///
+/// Отдельная запись нужна ровно затем, чтобы тип пароля на диске отличался от типа пароля в памяти: пока это была одна и та же `String`, ничто не мешало записать открытый текст, и ничто об этом не говорило.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaseRow {
+    id: BaseId,
+    name: String,
+    path: String,
+    /// Поля ниже помечены умолчанием не ради послабления, а потому что база, заведённая без них, РАБОТАЕТ: пользователь и пароль нужны не всякой базе, публикация поднимается сама, версия платформы выбирается лестницей, каталог проекта нужен только обмену файлами. Отказ на их отсутствие остановил бы чтение там, где дело идёт.
+    #[serde(default)]
+    db_user: String,
+    #[serde(default)]
+    db_password: Option<Sealed>,
+    #[serde(default)]
+    publication: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    configuration: String,
+    #[serde(default)]
+    project: String,
+}
+
+impl BaseRow {
+    /// Превращает запись файла в базу, распечатывая пароль. Не открылся — пароль пуст, а номер базы уходит в `bad`.
+    ///
+    /// **Неоткрытый пароль не роняет книгу.** Пароль нужен запуску 1С, а не ответу «можно ли», и уронить из-за него ВСЕ доступы разом было бы наказанием не по вине. Промолчать тоже нельзя — человек увидел бы базу, которая не запускается, и не узнал бы почему. `Foreign` и `Broken` здесь не различаются по тому же доводу, что в `cfg::open_or_mark`: снаружи обе причины читаются одинаково — «пароль не открылся, введите заново».
+    fn into_base(self, store: &crate::secrets::Store, bad: &mut Vec<BaseId>) -> Base {
+        let db_password = match self.db_password {
+            None => String::new(),
+            Some(sealed) => sealed.open(store).unwrap_or_else(|_| {
+                bad.push(self.id);
+                String::new()
+            }),
+        };
+        Base {
+            id: self.id,
+            name: self.name,
+            path: self.path,
+            db_user: self.db_user,
+            db_password,
+            publication: self.publication,
+            platform: self.platform,
+            configuration: self.configuration,
+            project: self.project,
+        }
+    }
 }
 
 /// Ссылка «подключена» на диске: номер базы и, если база чужая, отпечаток её владельца.
@@ -508,7 +612,8 @@ base = 7
 allowed = ["read_data"]
 "#,
         );
-        let book = AccessBook::open(&dir).expect("номер базы, которого нет, отвергать при чтении нельзя");
+        let book =
+            AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("номер базы, которого нет, отвергать при чтении нельзя");
         assert_eq!(book.edges().len(), 1, "ребро обязано остаться в книге: его судьбу решает «может», а не чтение");
         assert_eq!(book.can(&Identity::Me, BaseId(7), Ability::ReadData), Verdict::NoAccess);
     }
@@ -546,7 +651,8 @@ allowed = ["read_data", "write_data"]
 "#
             ),
         );
-        let refusal = AccessBook::open(&dir).expect_err("две записи на одну пару обязаны остановить чтение");
+        let refusal =
+            AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("две записи на одну пару обязаны остановить чтение");
         assert!(refusal.contains("записи доступа 1 и 2"), "отказ обязан назвать ОБА места: {refusal}");
         assert!(refusal.contains("ноутбук"), "отказ обязан назвать, о чьём доступе речь: {refusal}");
     }
@@ -576,7 +682,7 @@ allowed = ["read_data", "write_data"]
                 long_from_now()
             ),
         );
-        let book = AccessBook::open(&dir).expect("ожидающий код — обычная запись книги");
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("ожидающий код — обычная запись книги");
         assert_eq!(book.edges().len(), 1, "отдельного хранилища кодов нет: код лежит ребром");
         assert!(
             matches!(book.edges().first(), Some(Edge::Mine { holder: Holder::Awaited { .. }, .. })),
@@ -610,7 +716,7 @@ allowed = ["read_data"]
                 "cd".repeat(32)
             ),
         );
-        let book = AccessBook::open(&dir).expect("истёкший код — не беда файла");
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("истёкший код — не беда файла");
         assert!(book.edges().is_empty(), "истёкших кодов в памяти не бывает");
     }
 
@@ -639,7 +745,7 @@ allowed = ["read_data", "write_data"]
 "#
             ),
         );
-        let book = AccessBook::open(&dir).expect("приостановленный доступ — обычная запись книги");
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("приостановленный доступ — обычная запись книги");
         let Some(Edge::Mine { holder: Holder::Party { right: Right::Paused(allowed), .. }, .. }) = book.edges().first() else {
             panic!("ребро обязано прочитаться приостановленным, с набором внутри");
         };
@@ -651,5 +757,99 @@ allowed = ["read_data", "write_data"]
             Verdict::Paused,
             "приостановка отвечает ПРЕЖДЕ набора: иначе та сторона услышала бы «не разрешено» и пошла бы просить право, которое у неё есть"
         );
+    }
+
+    /// Отладочная печать книги пароля не несёт — ни одна, ни вся целиком.
+    ///
+    /// Чем опасен случай: журнал коннектора прикладывают к обращению в поддержку, и производный `Debug` напечатал бы `db_password` полем как есть — в журнал, в сообщение об отказе, в панику. Вся работа по шифрованию обнулилась бы одной отладочной строкой. Тот же сторож и тот же довод уже стоят у `cfg::Connection` (`debug_output_never_carries_a_password`).
+    #[test]
+    fn the_debug_output_of_the_book_never_carries_a_password() {
+        let dir = stand("debug", "");
+        let store = crate::secrets::Store::file(&dir);
+        let sealed = store.seal("db_password", "секрет-базы").expect("шифрование в каталоге пробы обязано работать");
+        std::fs::write(
+            dir.join("access.toml"),
+            format!(
+                r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+db_user = "Администратор"
+db_password = "{sealed}"
+"#
+            ),
+        )
+        .unwrap();
+        let book = AccessBook::open(&dir, &store).expect("запечатанный пароль обязан открыться");
+        assert_eq!(book.bases()[0].db_password, "секрет-базы", "в памяти пароль открыт — им запускают 1С");
+        let text = format!("{book:?}");
+        assert!(!text.contains("секрет-базы"), "{text}");
+        assert_eq!(text.matches("<скрыт>").count(), 1, "скрыт ровно один пароль — на одну базу");
+        assert!(text.contains("Бухгалтерия"), "отладка не должна ослепнуть");
+    }
+
+    /// Пароль лежит в файле запечатанным, а не открытым текстом.
+    ///
+    /// Чем опасен случай: проект от открытых паролей в настройках уже отрезался (`secrets::Store`), и новый файл с открытым `db_password` вернул бы ровно то, что было снято. Проверяется обе стороны разом: открытого пароля в файле нет, а в памяти он есть — иначе «запечатано» значило бы «потеряно».
+    #[test]
+    fn a_password_lies_sealed_in_the_file_and_open_only_in_memory() {
+        let dir = stand("sealed", "");
+        let store = crate::secrets::Store::file(&dir);
+        let sealed = store.seal("db_password", "секрет-базы").unwrap();
+        let body = format!(
+            r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+db_password = "{sealed}"
+"#
+        );
+        assert!(!body.contains("секрет-базы"), "шифртекст не содержит пароля — это и есть смысл запечатывания");
+        std::fs::write(dir.join("access.toml"), &body).unwrap();
+        let book = AccessBook::open(&dir, &store).expect("запечатанный пароль обязан открыться");
+        assert_eq!(book.bases()[0].db_password, "секрет-базы");
+        assert!(book.undecryptable().is_empty(), "свой же шифртекст обязан открыться своим же хранилищем");
+    }
+
+    /// Непрочитанный шифртекст не роняет книгу и не молчит: пароль пуст, а база названа.
+    ///
+    /// Чем опасен случай: пароль нужен запуску 1С, а не ответу «можно ли», — ронять из-за него ВСЕ доступы разом было бы наказанием не по вине. Промолчать тоже нельзя: человек увидел бы базу, которая не запускается, и не узнал бы почему. Тот же разбор и тот же довод, что у `cfg::open_or_mark`: `Foreign` и `Broken` здесь не различаются, снаружи обе читаются как «пароль не открылся, введите заново».
+    #[test]
+    fn a_password_that_does_not_open_leaves_the_base_named_not_the_book_dead() {
+        let dir = stand(
+            "foreign",
+            r#"
+[[base]]
+id = 4
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+db_password = "enc1:00112233445566778899aabbccddeeff"
+"#,
+        );
+        let book = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect("чужой шифртекст — не беда всей книги");
+        assert_eq!(book.bases()[0].db_password, "", "неоткрытый пароль в память не попадает даже шифртекстом");
+        assert_eq!(book.undecryptable(), [BaseId(4)], "и база названа — иначе человек не узнает, почему 1С не запускается");
+    }
+
+    /// Отказ разбора файла говорит, ЧТО не так и в какой строке, но самой строки не повторяет.
+    ///
+    /// Чем опасен случай: `Display` ошибки `toml` рисует отрывок исходного файла с подчёркиванием — то есть при ошибке типа в строке пароля в сообщение уехал бы пароль, а сообщения коннектора идут в журнал и в поддержку. Номер строки человеку достаточен: файл у него перед глазами.
+    #[test]
+    fn a_refusal_of_a_broken_file_names_the_line_without_echoing_it() {
+        let dir = stand(
+            "broken",
+            r#"
+[[base]]
+id = 1
+name = "Бухгалтерия"
+path = 'C:\Bases\Buh'
+db_password = ["секрет-базы"]
+"#,
+        );
+        let refusal = AccessBook::open(&dir, &crate::secrets::Store::file(&dir)).expect_err("массив вместо строки — беда файла");
+        assert!(!refusal.contains("секрет-базы"), "отрывок исходной строки в отказ не уходит: {refusal}");
+        assert!(refusal.contains("строка 6"), "но строку отказ называет — иначе человек ищет беду глазами: {refusal}");
     }
 }

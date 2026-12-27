@@ -1910,7 +1910,7 @@ mod tests {
     /// **Имена пишутся по частям** (`concat!`): иначе список нашёл бы сам себя — проба читает и свой файл тоже, как и всякий другой.
     #[test]
     fn no_name_this_plan_buried_survives_anywhere_in_the_tree() {
-        const BURIED: [&str; 8] = [
+        const BURIED: [&str; 9] = [
             concat!("folder::", "developer"),
             concat!("profile_", "label"),
             concat!(".toolset", "()"),
@@ -1920,6 +1920,10 @@ mod tests {
             concat!("rules_read", "_only"),
             // Снят задачей 4б-4 вместе со смыслом поля провода: складывать стало нечего.
             concat!("folded", "_write"),
+            // Переименованная проба `peer`: мера сменилась с потолка машины на выданный набор, и прежнее имя пережило её в двух
+            // докстроках `peer.rs`, посылая читателя искать то, чего нет. Имя пробы попадает в список по тому же праву, что и имя
+            // поля: ссылаются на него так же, а умирает оно так же тихо.
+            concat!("the_write_ceiling_is_read_by_the_same", "_measure_as_the_cards"),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();

@@ -2146,6 +2146,9 @@ pub fn run_mcp(server: McpServer, kit: Kit) -> Result<()> {
     crate::orphan::guard_owner(log.clone());
     // Живость коннектора — отсюда и больше ниоткуда: один вопрос, один
     // способ его задать (управляющая дверь, `allow::connector_alive`).
+    // База сравнения прав — синхронно, до запуска такта и до первого кадра от агента (довод и разряд дефекта целиком у
+    // `session::Live::seed_rights`): взятая первым тактом, она пропустила бы смену прав между рождением ребёнка и этим тактом.
+    live.seed_rights(kit.state());
     let enabled = watch_mcp(kit.clone(), live.clone(), log.clone(), {
         let kit = kit.clone();
         Arc::new(move || crate::allow::connector_alive(&kit))

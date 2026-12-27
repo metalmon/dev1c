@@ -752,13 +752,27 @@ pub fn adopt_cfg(cx: &mut App, cfg: Cfg) {
     // проекта живут теперь в книге рёбер, и правка книги при открытом окне обязана доезжать до экрана ровно так же, как правка
     // toml (задача 4б-3). Считай кадр по одному `cfg` — выданное право сменилось бы, а карточка показывала бы вчерашний профиль.
     let allowed = crate::access::granted_here(ui.kit.state(), &cfg.current().id()).unwrap_or_default();
-    let changed = ui.cfg != cfg || ui.allowed != allowed;
+    let rights_moved = ui.allowed != allowed;
+    let changed = ui.cfg != cfg || rights_moved;
     ui.cfg = cfg;
     ui.allowed = allowed;
     let fresh = (ui.cfg.current().mode == "local").then(|| ui.cfg.clone());
     if let Some(fresh) = fresh {
         if let Some(s) = &conn(cx).session {
             s.update_cfg(fresh);
+        }
+    }
+    // **Права, принятые С ДИСКА, будят пересборку ребёнка той же дорогой, что и щелчок по профилю** (MEDIUM круга по ревью 4б-3).
+    //
+    // Щелчок говорит об этом сам (`save::set_profile`), но правка `access.toml` РУКАМИ или чужим процессом доезжает только сюда —
+    // этим чтением. Без этой строки окно показало бы новый профиль, а дочерний `mcp-1c` доживал бы со старым `--toolset`: на той
+    // трубе двери нет вовсе, и ключи там единственная мера (довод целиком у `door::granted_for`).
+    //
+    // Только на РАЗЛИЧИИ, и это важно: чтение зовётся на каждый показ окна, и безусловная пересборка роняла бы живого ребёнка на
+    // каждое открытие флайаута.
+    if rights_moved {
+        if let Some(s) = &conn(cx).session {
+            s.rights_changed();
         }
     }
     // Текущая карточка могла смениться — а от неё зависит, виден ли вопрос

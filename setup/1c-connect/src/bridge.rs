@@ -63,7 +63,7 @@ where
 /// base. Путь — через `ops_host::mcp_exe`, а не повторён здесь: второй
 /// экземпляр той же строки был ровно той болезнью, из-за которой перенос
 /// `mcp-1c` в свою папку комплекта требовал правки в двух местах.
-pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> tokio::process::Command {
+pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crate::access::Abilities) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(crate::ops_host::mcp_exe(kit));
     // Пароль — переменной окружения, а ключ `--password` убран физически, не
     // просто продублирован переменной рядом: командная строка процесса на
@@ -92,14 +92,24 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> tokio::proc
     // (`server/server.go` форка), и фильтра `tools/list` на нашей стороне
     // нет и не будет — потолок несёт сам ребёнок.
     //
-    // **`--toolset` выводится из ПРАВ, выданных агентам этого компьютера, а
-    // не из поля карточки** (задача 4б-3: набор умений переехал на ребро).
-    // Отображение считает один сказатель — `access::toolset_of`, и там же
-    // весь довод вместе с измеренной дырой («наборы `mcp-1c` не
-    // пересекаются»). Беда чтения книги даёт пустой набор, то есть
-    // бизнес-набор: фейл-клоузд — узкий набор у ребёнка, а не широкий, и
-    // приговор на вызове всё равно спрашивается у двери, которая на
-    // непрочитанной книге отказывает (`door::may`).
+    // **`--toolset` выводится из ПРАВ СПРАШИВАЮЩЕГО, и права приезжают сюда
+    // ДОВОДОМ** (задача 4б-3, круг по ревью). Отображение набора в ключ
+    // считает один сказатель — `access::toolset_of`, и там же весь довод
+    // вместе с измеренной дырой («наборы `mcp-1c` не пересекаются»).
+    //
+    // Своего чтения книги здесь НЕТ, и это не стиль: читал бы здесь — читал
+    // бы про ХОЗЯИНА машины, а ребёнок обслуживает и сторону, и гостя, и
+    // клиента по адресу (HIGH 2 ревью). Спрашивает права один — страж
+    // (`mcp_command_guarded` → `door::granted_for`), и он же отказывает,
+    // когда их нет: пустого набора по умолчанию на этой дороге не бывает
+    // вовсе (HIGH 1 ревью — `unwrap_or_default()` читался как «ничего не
+    // запрещено»).
+    //
+    // **Общая причина, по которой ключи вообще остаются мерой: вызовов
+    // `mcp-1c` никто не разбирает** — у этой трубы двери нет (ветвь
+    // `!rules.inject` в `handle_request`). Конечная точка названа: дверь
+    // начнёт судить и эту дорогу по объявлению самого сервера, и тогда
+    // ключи перестанут быть мерой (довод целиком у `door::granted_for`).
     //
     // `unwrap_or` у `--profile` ниже — НЕ «значение уже проверено
     // `validate()`», как уверяла прежняя редакция этого комментария (круг
@@ -127,7 +137,6 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> tokio::proc
     // неизвестный потолок у него идёт ребёнку как есть, и форк отказывает
     // по нему сам, громко (`mcp-1c`: `ParseAccessMode`, `os.Exit(1)`,
     // измерено по исходнику форка).
-    let allowed = crate::access::granted_here(kit.state(), &cfg.current().id()).unwrap_or_default();
     c.args([
         "--base",
         &cfg.base_url(),
@@ -136,7 +145,7 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> tokio::proc
         "--profile",
         cfg.configuration().unwrap_or("auto"),
         "--toolset",
-        crate::access::toolset_of(&allowed),
+        crate::access::toolset_of(allowed),
         "--access",
         cfg.access(),
     ]);
@@ -174,18 +183,32 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> tokio::proc
 /// опечатку в потолке записи отказывает сам ребёнок (см. докстроку
 /// `mcp_command`).
 ///
-/// Набора инструментов здесь больше нет: он выводится из прав на ребре
-/// (`access::toolset_of`), а негодного значения у набора умений не бывает —
-/// неизвестное имя права отвергает чтение книги (задача 4б-3).
-pub fn mcp_command_guarded(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit) -> Result<tokio::process::Command, String> {
+/// **Права СПРАШИВАЮЩЕГО спрашиваются здесь, и их отсутствие — ОТКАЗ** (круг
+/// по ревью 4б-3, HIGH 1 и HIGH 2). Книга не прочиталась, ребра нет, набор
+/// пуст — команда не собирается вовсе, ребёнок не поднимается, агент читает
+/// отказ словами (`door::NO_RIGHTS_TEXT`). Прежде здесь стоял
+/// `unwrap_or_default()`, то есть пустой набор поднимал ребёнка «с
+/// бизнес-набором»: пустое по умолчанию читалось как «ничего не запрещено», а
+/// обязано читаться как «ничего не разрешено» — и это ровно против закона,
+/// который 4б-3 и вводит («нет ребра — агентам не разрешено»).
+///
+/// Страж стоит перед КАЖДЫМ живым вызывающим, и потому место для этого
+/// вопроса здесь одно. Негодного значения у набора умений не бывает —
+/// неизвестное имя права отвергает чтение книги.
+pub fn mcp_command_guarded(
+    cfg: &crate::cfg::Cfg,
+    kit: &common::kit::Kit,
+    asking: &crate::access::Asking,
+) -> Result<tokio::process::Command, String> {
     cfg.configuration()?;
+    let allowed = crate::door::granted_for(kit, cfg, &cfg.current().id(), asking)?;
     // Три исхода, не два (круг исправления, последний по этой функции):
     // `NotPublished` — публикация не поднята, и ребёнку незачем стартовать
     // с паролем к порту, на котором ничего нет. Команда не собирается, тем
     // же `Err`, что и обычный отказ стража, но своим текстом — человек
     // чинит другое (поднять публикацию, не искать чужой процесс).
     match crate::publication::guard_own_listener(cfg, kit) {
-        crate::publication::Guard::Ours => Ok(mcp_command(cfg, kit)),
+        crate::publication::Guard::Ours => Ok(mcp_command(cfg, kit, &allowed)),
         crate::publication::Guard::Refuse(reason) => Err(reason),
         crate::publication::Guard::NotPublished => {
             Err(format!("порт {}: публикация базы ещё не поднята — сначала опубликуйте её", cfg.http_port()))
@@ -1920,6 +1943,102 @@ mod tests {
         common::kit::Kit::at(std::env::temp_dir())
     }
 
+    /// Права для сборки команды — ДОВОДОМ, как их теперь и передаёт страж (HIGH 1/2 круга по ревью 4б-3): сама `mcp_command` книгу
+    /// больше не читает, и прочитать её «за неё» в пробе значило бы сторожить ту дорогу, которой нет.
+    ///
+    /// Состав берётся у продукта, литералом не пишется: сказатель один (`access::Profile`).
+    fn rights_of(profile: crate::access::Profile) -> crate::access::Abilities {
+        profile.abilities().expect("у именованного профиля состав есть")
+    }
+
+    /// **Прав нет — ребёнок НЕ ПОДНИМАЕТСЯ, и агент читает отказ словами** (HIGH 1 круга по ревью 4б-3, фейл-ОПЕН).
+    ///
+    /// Чем опасен случай: набор для ключа `--toolset` брался как `granted_here(...).unwrap_or_default()`, и непрочитанная книга или
+    /// отсутствие ребра давали ПУСТОЙ набор — а ребёнок на нём всё равно поднимался, с бизнес-набором. Пустое по умолчанию читалось
+    /// как «ничего не запрещено», хотя обязано читаться как «ничего не разрешено», и это прямо против закона, который 4б-3 и
+    /// вводит: нет ребра — агентам не разрешено. Дверь тут не страхует: вызовов `mcp-1c` мост не разбирает вовсе.
+    ///
+    /// Проба меряет обе половины одним стендом и ту самую дорогу продукта (`mcp_command_guarded`, через неё идут все живые
+    /// вызывающие): книги прав нет — отказ; права выданы настоящим писателем — команда собирается.
+    #[test]
+    fn without_granted_rights_the_child_is_not_born_at_all() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let cfg = test_cfg();
+
+        let refusal = crate::ops_host::with_state_dir_for_test(dir.path(), || mcp_command_guarded(&cfg, &kit, &me()))
+            .expect_err("прав не выдано — команде неоткуда взяться");
+        assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "и отказ говорит, чем это чинят: {refusal}");
+
+        // Настоящий писатель — тот же, что стоит за щелчком по профилю в окне.
+        let base = crate::access::base_of_card(&cfg.current().id());
+        crate::access::grant_to_my_agents(dir.path(), base, rights_of(crate::access::Profile::Developer)).expect("выдача прав");
+        let after = crate::ops_host::with_state_dir_for_test(dir.path(), || mcp_command_guarded(&cfg, &kit, &me()));
+
+        // **Вторая половина утверждается ПРИЧИНОЙ, а не `Ok`**, и это не уступка стенду: публикации у него нет, и страж законно
+        // упирается в неё следующей. Зато видно главное — отказ про права ушёл, то есть он случился РАНЬШЕ прочих и снялся ровно
+        // выдачей прав. Тот же приём, что у соседних проб стража: другая причина — другой текст.
+        let why = after.expect_err("публикации у стенда нет — страж упрётся в неё");
+        assert_ne!(why, crate::door::NO_RIGHTS_TEXT, "права выданы — отказывать за них больше не в чем: {why}");
+        assert!(why.contains("публикация"), "и следующая причина — именно она, по порядку стража: {why}");
+    }
+
+    /// **Набор выводится из ребра СПРАШИВАЮЩЕГО, а не хозяина машины** (HIGH 2 круга по ревью 4б-3).
+    ///
+    /// Чем опасен случай: ребёнок обслуживает и вызовы стороны, и гостя, и клиента по адресу, а набор брался у ребра `Holder::Me`.
+    /// Шире прежнего от этого не становилось (до 4б-3 набор шёл из профиля карточки, тоже не из прав стороны), но в новой модели
+    /// верный ответ один — иначе «настраиваемый» у стороны молча получал бы МОЙ набор.
+    ///
+    /// Стенд ставит расхождение нарочно: хозяину выдан «Разработчик» (чтение конфигурации есть — набор разработчика), стороне
+    /// зачислением достаётся набор старых носителей (чтения конфигурации там нет вовсе — набор бизнес-пользователя). Совпади они,
+    /// проба не проверяла бы ничего.
+    #[tokio::test]
+    async fn the_childs_toolset_follows_the_asker_not_the_owner() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let key = iroh::SecretKey::from_bytes(&[57; 32]).public();
+        let cfg = test_cfg();
+        let base = crate::access::base_of_card(&cfg.current().id());
+        crate::access::grant_to_my_agents(dir.path(), base, rights_of(crate::access::Profile::Developer)).expect("выдача прав");
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled
+            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
+            .expect("зачисление стороны к карточке стенда");
+
+        let mine = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect("права хозяина выданы");
+        assert_eq!(crate::access::toolset_of(&mine), "developer", "у хозяина «Разработчик» — набор разработчика");
+
+        let party = crate::access::Asking {
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(key, cfg.current().id(), false)),
+            agreed: crate::access::Ability::every(),
+        };
+        let theirs = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &party).expect("сторона зачислена — права есть");
+        assert_eq!(
+            crate::access::toolset_of(&theirs),
+            "business",
+            "у стороны чтения конфигурации нет — и МОЙ набор ей не достаётся: {theirs:?}"
+        );
+        assert_ne!(mine, theirs, "расхождение в стенде настоящее, иначе проба молчала бы");
+
+        // **И сборка команды спрашивает именно этого ответчика** — иначе выше проверялось бы устройство, которым никто не
+        // пользуется. Сторож здесь ТЕКСТОВЫЙ, и вот что он держит: сборка команды книгу не читает вовсе (принципала она не знает и
+        // знать не должна — набор приезжает доводом), а страж зовёт `granted_for`. Чего не держит: что `granted_for` отвечает верно
+        // — это меряют обе половины выше, функционально.
+        let src = include_str!("bridge.rs");
+        let body_of = |head: &str| {
+            let from = src.find(head).unwrap_or_else(|| panic!("у «{head}» прежняя подпись"));
+            let to = src[from..].find("\n}\n").map(|i| from + i).expect("у тела есть конец");
+            src[from..to].lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")
+        };
+        let build = body_of("pub fn mcp_command(");
+        for dead in ["granted_here", "AccessBook::", "granted_for"] {
+            assert!(!build.contains(dead), "сборка команды прав не спрашивает — они приезжают доводом; найдено «{dead}»:\n{build}");
+        }
+        let guard = body_of("pub fn mcp_command_guarded(");
+        assert!(guard.contains("granted_for("), "а страж спрашивает права СПРАШИВАЮЩЕГО:\n{guard}");
+        assert!(!guard.contains("granted_here"), "и не хозяина машины:\n{guard}");
+    }
+
     /// Тем же приёмом, что `--base`/`--user`: `mcp_command` просто собирает
     /// флаг по `cfg`, не заглядывая ни на диск, ни в сеть. Имя у ребёнка —
     /// `--profile` (расхождение с `Cfg::configuration()` объяснено в её
@@ -1929,13 +2048,13 @@ mod tests {
     fn the_profile_reaches_the_child_as_a_flag() {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().configuration = "buh_3_0".into();
-        let c = mcp_command(&cfg, &kit_for_test());
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into()).collect();
         let i = args.iter().position(|a| a == "--profile").expect("--profile нет среди аргументов");
         assert_eq!(args[i + 1], "buh_3_0");
 
         cfg.current_mut().configuration = String::new();
-        let c2 = mcp_command(&cfg, &kit_for_test());
+        let c2 = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args2: Vec<String> = c2.as_std().get_args().map(|a| a.to_string_lossy().into()).collect();
         let i2 = args2.iter().position(|a| a == "--profile").expect("--profile нет среди аргументов");
         assert_eq!(args2[i2 + 1], "auto", "пустое значение — это auto, а не пропущенный флаг");
@@ -1951,7 +2070,7 @@ mod tests {
         let c = crate::cfg::filled_for_test();
         // Потолок — поле МАШИНЫ (`Cfg::write`), не карточки: с 10.11 его ставит `with_access`.
         let c = c.with_access("read_only");
-        let cmd = mcp_command(&c, &kit_for_test());
+        let cmd = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(argv.windows(2).any(|w| w == ["--toolset", "business"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "{argv:?}");
@@ -1978,7 +2097,11 @@ mod tests {
         let cfg = crate::cfg::filled_for_test();
         let base = crate::access::base_of_card(&cfg.current().id());
         let toolset_now = |kit: &Kit| -> String {
-            let argv: Vec<String> = mcp_command(&cfg, kit).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            // Права читаются ТЕМ ЖЕ стражем, через который идут все живые вызывающие: проба меряет дорогу продукта целиком —
+            // от книги на диске до ключа в команде, — а не только отображение набора в слово.
+            let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
+            let argv: Vec<String> =
+                mcp_command(&cfg, kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             let at = argv.iter().position(|a| a == "--toolset").expect("--toolset среди аргументов");
             argv[at + 1].clone()
         };
@@ -1997,7 +2120,7 @@ mod tests {
     #[test]
     fn empty_toolset_and_write_reach_the_child_as_their_defaults() {
         let cfg = crate::cfg::filled_for_test();
-        let c = mcp_command(&cfg, &kit_for_test());
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let argv: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(argv.windows(2).any(|w| w == ["--toolset", "business"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "{argv:?}");
@@ -2010,12 +2133,12 @@ mod tests {
     #[test]
     fn rebuilding_the_command_after_the_ceiling_changes_carries_the_new_access() {
         let c = crate::cfg::filled_for_test().with_access("read_only");
-        let before = mcp_command(&c, &kit_for_test());
+        let before = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args_before: Vec<String> = before.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args_before.windows(2).any(|w| w == ["--access", "read_only"]), "{args_before:?}");
 
         let c = c.with_access("read_write");
-        let after = mcp_command(&c, &kit_for_test());
+        let after = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args_after: Vec<String> = after.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args_after.windows(2).any(|w| w == ["--access", "read_write"]), "{args_after:?}");
     }
@@ -2024,7 +2147,7 @@ mod tests {
     fn the_db_password_never_appears_in_the_command_line() {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().db_password = "секрет-базы".into();
-        let c = mcp_command(&cfg, &kit_for_test());
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into()).collect();
         assert!(!args.iter().any(|a| a.contains("секрет-базы")), "{args:?}");
         assert!(!args.iter().any(|a| a == "--password"), "{args:?}");
@@ -2046,7 +2169,7 @@ mod tests {
     #[test]
     fn mcp_command_carries_no_quiet_flag_the_fork_does_not_know() {
         let cfg = crate::cfg::filled_for_test();
-        let c = mcp_command(&cfg, &kit_for_test());
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let args: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(!args.iter().any(|a| a == "--quiet"), "форк не знает --quiet, а комплект теперь несёт его сборку: {args:?}");
     }
@@ -2090,14 +2213,14 @@ mod tests {
 
         let mut cfg = crate::cfg::filled_for_test();
         assert!(cfg.dump_override().is_none(), "этот случай проверяет набор без --dump");
-        let c = mcp_command(&cfg, &kit_for_test());
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         assert_eq!(flag_names(&c), expected_without_dump, "без своего каталога выгрузки");
 
         cfg.current_mut().dump = "C:\\own\\dump".into();
         assert!(cfg.dump_override().is_some(), "этот случай проверяет набор с --dump");
         let mut expected_with_dump = expected_without_dump.clone();
         expected_with_dump.insert("--dump".into());
-        let c2 = mcp_command(&cfg, &kit_for_test());
+        let c2 = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         assert_eq!(flag_names(&c2), expected_with_dump, "со своим каталогом выгрузки");
     }
 
@@ -2137,7 +2260,7 @@ mod tests {
         cfg.current_mut().publication = "auto".into();
         cfg.current_mut().http_port = Some(port);
         cfg.current_mut().db_password = "секрет-базы".into();
-        let guarded = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &kit_for_test()));
+        let guarded = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &granted_kit(), &me()));
         assert!(guarded.is_err());
         drop(listener);
     }
@@ -2160,7 +2283,7 @@ mod tests {
         // Непустой пароль — этот тест про текст отказа (он называет пароль
         // только когда пароль есть, см. докстроку `refuse_unless_ours`).
         cfg.current_mut().db_password = "секрет-базы".into();
-        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &kit_for_test())).unwrap_err();
+        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &granted_kit(), &me())).unwrap_err();
         assert!(err.contains("pid-файл") && err.contains("пароль базы не отправлен"), "{err}");
         drop(listener);
     }
@@ -2171,7 +2294,7 @@ mod tests {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().configuration = "мусор".into();
         cfg.current_mut().db_password = "секрет-базы".into();
-        let err = mcp_command_guarded(&cfg, &kit_for_test()).unwrap_err();
+        let err = mcp_command_guarded(&cfg, &granted_kit(), &me()).unwrap_err();
         assert!(err.contains("configuration") && err.contains("допустимые значения"), "{err}");
     }
 
@@ -2198,7 +2321,7 @@ mod tests {
         // Пароль есть — доказывает, что отказ не от него и не от обычного
         // стража (тот назвал бы "pid-файл", этот — нет).
         cfg.current_mut().db_password = "секрет-базы".into();
-        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &kit_for_test())).unwrap_err();
+        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &granted_kit(), &me())).unwrap_err();
         assert!(err.contains("не поднята"), "{err}");
         assert!(!err.contains("pid-файл"), "другая причина, другой текст, чем у обычного отказа стража: {err}");
     }
@@ -2219,7 +2342,7 @@ mod tests {
         cfg.current_mut().publication = "auto".into();
         cfg.current_mut().http_port = Some(port);
         cfg.current_mut().configuration = "generic".into();
-        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &kit_for_test())).unwrap_err();
+        let err = crate::ops_host::with_state_dir_for_test(&dir, || mcp_command_guarded(&cfg, &granted_kit(), &me())).unwrap_err();
         assert!(err.contains("pid-файл"), "{err}");
         drop(listener);
     }

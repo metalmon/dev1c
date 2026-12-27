@@ -1814,7 +1814,9 @@ mod tests {
         assert_eq!(tightened.current().base_path, live.current().base_path, "остальные поля не тронуты");
         assert_eq!(tightened.current().db_user, live.current().db_user, "остальные поля не тронуты");
         let kit = common::kit::Kit::at(std::env::temp_dir());
-        let cmd = crate::bridge::mcp_command(&tightened, &kit);
+        // Права — доводом: набор сюда не относится вовсе, проба про ключ `--access` (задача 4б-3, круг по ревью).
+        let allowed = crate::access::Profile::BusinessUser.abilities().expect("состав");
+        let cmd = crate::bridge::mcp_command(&tightened, &kit, &allowed);
         let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--access", "read_only"]), "{args:?}");
     }

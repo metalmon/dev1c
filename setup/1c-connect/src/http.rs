@@ -1187,7 +1187,9 @@ mod tests {
             let cfg = crate::cfg::filled_for_test().with_access(access);
             // То же, что делает `Serve::serve` с потоком агентского клиента.
             let tightened = crate::session::tightened(&cfg, crate::session::agent_client_ceiling());
-            let cmd = crate::bridge::mcp_command(&tightened, &kit);
+            // Права — доводом: проба про ключ `--access`, и набор к ней отношения не имеет (задача 4б-3, круг по ревью).
+            let allowed = crate::access::Profile::BusinessUser.abilities().expect("состав");
+            let cmd = crate::bridge::mcp_command(&tightened, &kit, &allowed);
             let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert!(argv.windows(2).any(|w| w == ["--access", want]), "{access}: {argv:?}");
         }

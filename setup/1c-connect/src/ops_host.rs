@@ -1983,6 +1983,9 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
         // То же, но про чужой комплект за дверью: причина повторяется каждый
         // такт, а человеку нужна одна строка.
         let mut last_kit_note: Option<String> = None;
+        // Права агентов текущей базы, какими их видел прошлый такт. `None` — такта ещё не было: первый не будит пересборку, иначе
+        // всякий подъём `serve` ронял бы только что рождённого ребёнка (довод у самого сравнения ниже).
+        let mut last_rights: Option<crate::access::Abilities> = None;
         loop {
             // Живой есть, но обслуживает он ДРУГОЙ комплект — это не «мёртв», и
             // молчать об этом нельзя: иначе человек ищет мёртвый коннектор
@@ -2000,6 +2003,26 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
             }
             let (enabled, cfg) = mcp_tick(&kit, served == crate::door::Served::Mine);
             out.store(enabled, Ordering::Relaxed);
+            // **Права тоже перечитываются тактом, и по РАЗЛИЧИЮ будят пересборку ребёнка** (MEDIUM круга по ревью 4б-3).
+            //
+            // Чем это куплено: `rights_changed` дёргает окно, когда человек щёлкает профиль. **У процесса `serve` окна нет** — права
+            // меняет либо другой процесс (окно на той же машине, подкоманда), либо правка `access.toml` руками, и без этого такта он
+            // об этом не узнаёт вовсе: ребёнок доживал бы со старым `--toolset` до перезапуска.
+            //
+            // **Поколение растёт на РАЗЛИЧИИ, а не на такте** — ровно поэтому это не возвращает беду, которой боится докстрока
+            // `Live::set`: пять тиков в секунду на неизменных правах не бьют ничего. Сравнение лежит здесь, рядом с тем, которое
+            // такт уже делает для параметров, и той же формы.
+            //
+            // **Ошибка чтения — РАЗЛИЧИЕ В СТОРОНУ ОТКАЗА:** непрочитанная книга даёт пустой набор, пустой набор не равен прежнему,
+            // и ребёнок пересобирается — а страж (`bridge::mcp_command_guarded`) на пустых правах откажет и не поднимет его вовсе.
+            // Так беда файла доезжает до ребёнка отказом, а не тишиной.
+            //
+            // Общая причина, по которой это вообще нужно, та же, что у двух соседних находок: **вызовов `mcp-1c` никто не
+            // разбирает**, и ключи, с которыми ребёнок родился, там единственная мера. Конечная точка — дверь начнёт судить и эту
+            // дорогу по объявлению самого сервера (довод целиком у `door::granted_for`); тогда этот такт станет не нужен.
+            //
+            // Считается это ПОСЛЕ обновления параметров (ниже по такту): карточку называет живая ячейка, и на первом такте она ещё
+            // пуста — спроси права раньше, и первый же `serve` ронял бы только что рождённого ребёнка на «смене» с пустышки.
             match cfg {
                 Ok(cfg) => {
                     live.set(cfg);
@@ -2023,6 +2046,12 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
                     }
                 }
             }
+            // Права текущей базы — разбор целиком выше по такту, у объявления `last_rights`.
+            let rights_now = crate::access::granted_here(kit.state(), &live.get().1.current().id()).unwrap_or_default();
+            if last_rights.as_ref().is_some_and(|was| was != &rights_now) {
+                live.rights_changed();
+            }
+            last_rights = Some(rights_now);
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     });
@@ -4154,6 +4183,46 @@ mod tests {
     /// случаи (несчитанный файл, мусор, хвостовой комментарий) — в
     /// `trusts_read_write_denies_by_default` ниже, без треска потоков и
     /// `sleep`.
+    /// **Смена прав на диске будит пересборку ребёнка в процессе БЕЗ ОКНА** (MEDIUM круга по ревью 4б-3).
+    ///
+    /// Чем опасен случай: `rights_changed` дёргает окно, когда человек щёлкает профиль. У процесса `serve` окна нет — права меняет
+    /// другой процесс или правка `access.toml` руками, — и без этого такта ребёнок доживал бы со старым `--toolset` до перезапуска.
+    /// Дверь тут не страхует: вызовов `mcp-1c` мост не разбирает вовсе, и ключ там единственная мера.
+    ///
+    /// Проба строит положение тем же путём, каким его строит продукт: права правятся настоящим писателем
+    /// (`access::grant_to_my_agents`, он же стоит за щелчком), а наблюдается то единственное, по чему мост и действует, —
+    /// поколение живой ячейки.
+    ///
+    /// **Держит она и обратную половину:** такт на НЕИЗМЕННЫХ правах поколения не бьёт. Это и есть довод, по которому новый вход не
+    /// возвращает беду, которой боится докстрока `Live::set`: пять тиков в секунду не рестартуют ребёнка.
+    #[test]
+    fn watch_mcp_wakes_a_rebuild_when_the_rights_change_on_disk() {
+        let dir = mcp_test_dir("watch-mcp-rights");
+        let kit = Kit::at(&dir);
+        let store = crate::secrets::Store::file(kit.state());
+        let cfg = crate::cfg::filled_for_test();
+        std::fs::write(kit.state_path(crate::cfg::FILE), cfg.render(&store).unwrap()).unwrap();
+        crate::allow::write(&kit, true).unwrap();
+        let base = crate::access::base_of_card(&cfg.current().id());
+        crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
+
+        let (alive, _door) = a_serving_connector(&kit, "watch-rights");
+        let live = crate::session::Live::new(Cfg::default());
+        let log: Sink = Arc::new(|_| {});
+        let _enabled = watch_mcp(kit.clone(), live.clone(), log, alive);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let settled = live.get().0;
+
+        // Неизменные права — поколение стоит: такт сам по себе ребёнка не роняет.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(live.get().0, settled, "на неизменных правах такт поколения не бьёт");
+
+        // Сузили права ЧУЖОЙ рукой — такт обязан разбудить пересборку.
+        crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::BusinessUser.abilities().unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_ne!(live.get().0, settled, "права сменились на диске — ребёнка обязаны пересобрать");
+    }
+
     #[test]
     fn watch_mcp_keeps_the_previous_read_write_only_on_an_exact_match_from_a_broken_file() {
         let dir = mcp_test_dir("watch-mcp-write-ceiling");

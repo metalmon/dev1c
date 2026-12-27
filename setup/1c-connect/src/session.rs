@@ -854,14 +854,17 @@ impl Serve {
             // отказывает, не собрав команду (и не положив пароль в
             // окружение), когда владелец локального порта публикации —
             // не наш httpd.
-            let cmd0 = bridge::mcp_command_guarded(&tighten(&cfg0), &kit);
-            let mut rules = bridge::Rules::for_mcp(
-                self.enabled.clone(),
-                self.kit.clone(),
-                crate::access::Asking { who, agreed: crate::access::agreed_now(theirs) },
-            );
+            // **Кто спрашивает — в сборку команды, а не только в правила** (HIGH 2 ревью 4б-3). Ключи `--toolset`/`--access` на этой
+            // трубе единственная мера: вызовов `mcp-1c` мост не разбирает вовсе. Значит набор обязан выводиться из ребра
+            // СПРАШИВАЮЩЕГО, а не хозяина машины, — и доехать он может только отсюда, где случай ещё назван (`Incoming::split`).
+            // Довод целиком и конечная точка — у `door::granted_for`.
+            let asking = crate::access::Asking { who, agreed: crate::access::agreed_now(theirs) };
+            let cmd0 = bridge::mcp_command_guarded(&tighten(&cfg0), &kit, &asking);
+            let mut rules = bridge::Rules::for_mcp(self.enabled.clone(), self.kit.clone(), asking.clone());
             rules.live = self.cfg.clone();
-            rules.rebuild = Some(Arc::new(move |cfg: &Cfg| bridge::mcp_command_guarded(&tighten(cfg), &kit)));
+            // Пересборка спрашивает права ЗАНОВО, тем же стражем: между рождением ребёнка и рестартом владелец мог их сузить, и
+            // пересобранный ребёнок обязан родиться на новых, а не на тех, что приехали сюда при подъёме потока.
+            rules.rebuild = Some(Arc::new(move |cfg: &Cfg| bridge::mcp_command_guarded(&tighten(cfg), &kit, &asking)));
             let log_journal = self.log.clone();
             let log_exit = self.log.clone();
             tokio::spawn(bridge::pipe_jsonrpc(stream, cmd0, rules, log_journal, move |code, by_us, err| {

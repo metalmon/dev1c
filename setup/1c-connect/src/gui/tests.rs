@@ -86,21 +86,21 @@ fn a_second_field_joining_the_list_is_noted_again() {
 
 /// Круг исправления 4 задачи 3 (проверка безопасности): `adopt_cfg`
 /// толкает перечитанный с диска `Cfg` в живой сеанс КАК ЕСТЬ, даже если в
-/// сеансе уже лежало что-то другое (здесь — потолок, подменённый напрямую,
-/// мимо обычного пути). Это и есть довод финального решения
-/// `gui::tray::apply_access` (поправка ведущего, вторая для этой ветки):
-/// второй источник истины для потолка рядом с файлом смысла не имел бы —
-/// `adopt_cfg` всё равно откатит его на диск при первом же показе окна.
-/// Честный откат, не баг (докстрока `adopt_cfg`): другого источника правды
-/// для «перечитать файл» нет.
+/// сеансе уже лежало что-то другое (здесь — поле, подменённое напрямую, мимо
+/// обычного пути записи). Закон тот же: второй источник правды рядом с файлом
+/// смысла не имеет — `adopt_cfg` всё равно откатит его на диск при первом же
+/// показе окна. Честный откат, не баг (докстрока `adopt_cfg`): другого
+/// источника правды для «перечитать файл» нет.
+///
+/// Прежде подменялся ПОТОЛОК записи; его не стало (задача 4б-4b), и подменяется
+/// обычное поле карточки. Закон от этого не изменился ни буквой: он про
+/// `adopt_cfg`, а не про то, какое поле разошлось.
 #[test]
-fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
+fn adopt_cfg_rolls_back_a_live_only_change_to_what_is_on_disk() {
     in_app_with(
         |ui| {
             ui.cfg.current_mut().mode = "local".into();
-            // Потолок — поле МАШИНЫ с 10.11 (докстрока `Cfg::write`): «в файле
-            // read_write» значит корневой ключ, а не ключ карточки.
-            ui.cfg = ui.cfg.clone().with_access("read_write");
+            ui.cfg.current_mut().db_user = "на-диске".into();
         },
         |cx| {
             // Настоящий `Session` — та же ячейка (`Live`), что и в работающей
@@ -114,17 +114,18 @@ fn adopt_cfg_rolls_back_a_live_only_tightening_to_what_is_on_disk() {
                 (ui.cfg.clone(), ui.kit.clone())
             };
             let session = crate::session::start(cfg, kit, Arc::new(|_| {}), |_| {});
-            // Живое ужесточение — то же самое, что `apply_access` делает в ветке
-            // отказа записи: клон живого `Cfg` с одним подменённым полем.
-            session.update_cfg(session.cfg_now().with_access("read_only"));
-            assert_eq!(session.cfg_now().access(), "read_only", "вводная: живое ужесточение применилось");
+            // Живая правка мимо файла: клон живого `Cfg` с одним подменённым полем.
+            let mut live_only = session.cfg_now();
+            live_only.current_mut().db_user = "только-в-сеансе".into();
+            session.update_cfg(live_only);
+            assert_eq!(session.cfg_now().current().db_user, "только-в-сеансе", "вводная: живая правка применилась");
             conn_of(cx, |d| d.session = Some(session));
-            // Показ окна перечитывает файл, где `write` всё ещё "read_write" —
-            // запись на диск не удалась, файл её не увидел.
+            // Показ окна перечитывает файл, где поле всё ещё прежнее — записи на
+            // диск не было, файл её не увидел.
             let from_disk = cx.global::<Ui>().cfg.clone();
             adopt_cfg(cx, from_disk);
             let s = conn_of(cx, |d| d.session.take()).expect("сеанс потерян");
-            assert_eq!(s.cfg_now().access(), "read_write", "откат на то, что в файле — честный, не баг");
+            assert_eq!(s.cfg_now().current().db_user, "на-диске", "откат на то, что в файле — честный, не баг");
             let _ = s.stop();
         },
     );

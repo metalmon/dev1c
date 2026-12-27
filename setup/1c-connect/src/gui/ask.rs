@@ -290,7 +290,9 @@ mod tests {
 
     fn cfg_with_base(here: bool, write: bool) -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
-        cfg.write = if write { crate::cfg::WriteCeiling::ReadWrite } else { crate::cfg::WriteCeiling::ReadOnly };
+        // Запись разрешает (или запрещает) КАРТОЧКА — потолка машины больше нет (задача 4б-4b). Пустое поле ничего не запрещает,
+        // `read_only` запрещает: та же пара значений, тем же одним ответчиком.
+        cfg.current_mut().write = if write { String::new() } else { "read_only".into() };
         let c = cfg.current_mut();
         c.base_path = "C:\\Bases\\UNF-edu".into();
         c.base_here = here;
@@ -523,7 +525,6 @@ mod tests {
     #[test]
     fn switching_the_current_card_while_a_local_client_waits_takes_the_base_off_the_screen() {
         let mut cfg = crate::cfg::cfg_with(&["Buh", "Клевер"]);
-        cfg.write = crate::cfg::WriteCeiling::ReadWrite;
         for c in cfg.connections.iter_mut() {
             c.base_here = true;
         }

@@ -677,33 +677,6 @@ fn a_tray_key_lands_in_the_current_connections_block_and_keeps_the_file_readable
     });
 }
 
-/// Потолок машины ложится в КОРЕНЬ файла и не задевает ни блоки соединений,
-/// ни чужой шифртекст: он пишется тем же приёмом «правим текст файла, а не
-/// перерисовываем его» (`save_tray_ceiling`), и обе опасности у него те же,
-/// что у ключей карточки, — поэтому и проверены тем же способом.
-#[test]
-fn the_machine_ceiling_lands_in_the_root_and_keeps_the_rest_of_the_file() {
-    in_app(|cx| {
-        let store = crate::secrets::Store::file(ui_of(cx).kit.state());
-        let mut host = ui_of(cx).cfg.current().clone();
-        host.db_password = "секрет с другой машины".into();
-        let rendered = Cfg::of_one(host).render(&store).unwrap();
-        std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), &rendered).unwrap();
-        let password_line = rendered.lines().find(|l| l.starts_with("db_password = ")).unwrap().to_string();
-        ui_of(cx).cfg.current_mut().db_password = String::new();
-
-        save_tray_ceiling(ui_of(cx), "read_write").unwrap();
-
-        let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
-        let root = after.split(cfg::CONNECTION).next().unwrap_or_default();
-        assert!(root.contains("write = \"read_write\""), "потолок — корневой ключ, до первого блока:\n{after}");
-        let back: Cfg = toml::from_str(&after).expect("файл после записи разбирается");
-        assert_eq!(back.access(), "read_write");
-        assert_eq!(back.current().write, "", "право записи карточки щелчком потолка не меняется");
-    });
-}
-
 /// Important 1 ревью задачи 2: переключатель в трее правит ОДИН ключ текстом,
 /// а не перерисовывает файл через `render` — иначе шифртекст пароля, который
 /// `ui.cfg` прочитал пустым (чужая машина или чужая учётка, `load_unchecked`),

@@ -147,15 +147,14 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
         "--toolset",
         crate::access::toolset_of(allowed),
         "--access",
-        // **Узкое из двух: права ребра и временная граница машины** (HIGH 1 круга по ревью 4б-3). Прежде здесь стоял один
-        // `cfg.access()` — потолок МАШИНЫ, — и ребро, которому выдано одно «Чтение данных», под машиной `read_write` получало
-        // ребёнка с полной записью. Разбор целиком у `access::access_of`; машинная половина остаётся границей ровно пока живо поле
-        // `Connection::write` (`door::ceiling_bound`, там срок и обратное условие), и уходит вместе с ним в 4б-4.
+        // **Одна мера: права ребра, и складывать тут больше нечего** (задача 4б-4b). Прежде здесь стояло узкое из двух — права
+        // ребра и потолок МАШИНЫ, — а ещё раньше один машинный потолок, из-за чего ребро с одним «Чтением данных» получало под
+        // машиной `read_write` ребёнка с полной записью. Машинного потолка не стало: право принадлежит ребру.
         //
-        // Складывается здесь, а не внутри `access_of`: та отвечает за половину ребра, а `cfg` сюда приезжает уже суженным по
-        // карточке и по объявлению той стороны (`session::tightened`). Узкое из двух — значит «читай-пиши» только когда обе
-        // половины сказали «можно».
-        if cfg.allows_write() { crate::access::access_of(allowed) } else { cfg.access() },
+        // Верхняя граница, оставшаяся до задачи 6, — слово КАРТОЧКИ, и сюда она приезжает уже внутри `allowed`: его считает дверь
+        // (`door::granted_for`), и она же применяет границу (`door::ceiling_bound`). Складывать её ВТОРОЙ раз здесь значило бы
+        // завести две меры на один вопрос — ровно то, чем было ужесточение настроек на месте, снятое этой же задачей.
+        crate::access::access_of(allowed),
     ]);
     c.env("MCP_1C_PASSWORD", &cfg.current().db_password);
     // Только свой каталог выгрузки, не записанное умолчание: см.
@@ -391,7 +390,7 @@ pub fn vrunner_ceiling_text() -> String {
 ///
 /// **Причин отказа тут правда две, пока жива граница**, и совет называет обе: выданное право и пункт меню значка. Умрёт граница в
 /// 4б-4 — из этой строки уходит вторая половина, и уходит ОДИН раз, а не в двух местах.
-pub const ALTER_BASE_ADVICE: &str = "База на этом компьютере — выдайте агентам профиль «Разработчик» и проверьте «Запись в базу» в меню значка; база чужая — попросите право «Изменение информационной базы» у того, у кого она стоит";
+pub const ALTER_BASE_ADVICE: &str = "База на этом компьютере — выдайте агентам профиль «Разработчик»; база чужая — попросите право «Изменение информационной базы» у того, у кого она стоит";
 
 /// Доступа к базе нет вовсе — отказ на ЛЮБОЙ дороге, включая обмен файлами
 /// проекта (задача 2б).
@@ -504,7 +503,7 @@ impl Rules {
     ) -> Rules {
         // Поля потолка той машины здесь больше нет: объявление приезжает умениями (`agreed`), а складывает его с выданным одна
         // функция — `access::can`. Держи правила ещё и потолок, у одного вопроса снова стало бы два носителя — ровно то, чем была
-        // дыра 11.11 (`f36f5cb`). Ключ `--access` у ребёнка `mcp-1c` берёт потолок не отсюда (`session::tightened`).
+        // дыра 11.11 (`f36f5cb`). Ключ `--access` у ребёнка `mcp-1c` берётся не отсюда, а у выданного набора (`mcp_command`).
         Rules { live, born: None, rebuild: Some(rebuild), tools_dir, configurator_running, enabled, inject: true, kit, asking }
     }
 
@@ -2039,9 +2038,13 @@ mod tests {
             .expect("за подъёмом канала идёт разбор строки")
             .to_string();
         assert!(raise.contains("{ALTER_BASE_ADVICE}"), "и строка журнала берёт совет из того же одного источника:\n{raise}");
-        // Пока жива временная граница потолка, совет обязан называть ОБЕ причины — иначе половина читателей чинит не то.
-        assert!(on_call.contains("Запись в базу"), "граница жива — совет называет и пункт меню: {on_call}");
-        assert!(on_call.contains("Разработчик"), "и выданное право: {on_call}");
+        // **Совет называет ровно то, чем дело и чинится, — и ни пунктом больше.** Пока был жив машинный потолок, причин было две, и
+        // совет называл обе: выдачу прав и пункт меню значка. Пункта не стало (задача 4б-4b), и упоминание о нём послало бы
+        // человека туда, где теперь нечего нажимать, — а это хуже молчания.
+        assert!(on_call.contains("Разработчик"), "совет называет выданное право: {on_call}");
+        assert!(!on_call.contains("меню значка"), "и не посылает в меню значка, которого у записи больше нет: {on_call}");
+        // Вторая половина совета — про ЧУЖУЮ базу: там чинится не выдачей у себя, а просьбой к тому, у кого база стоит.
+        assert!(on_call.contains("попросите право"), "и называет вторую дорогу — чужую базу: {on_call}");
     }
 
     /// **Ключ `--access` следует за РЕБРОМ, а не за машиной** (HIGH 1 второго круга по ревью 4б-3).
@@ -2050,15 +2053,17 @@ mod tests {
     /// которому выдано одно «Чтение данных», под машиной `read_write` давало ребёнку ПОЛНУЮ ЗАПИСЬ. Дверь тут не спасает и спасти
     /// не может: вызовов `mcp-1c` мост не разбирает вовсе, ключ там единственная мера. Тот же потребитель, что дал HIGH в 4а.
     ///
-    /// Стенд ставит расхождение нарочно: машина `read_write`, а на ребре одно чтение данных. Совпади они, проба молчала бы.
+    /// Стенд ставит расхождение нарочно: карточка записи себе не запрещает, а на ребре одно чтение данных. Совпади они, проба
+    /// молчала бы.
     ///
-    /// Вторая половина — что машинный потолок остаётся ВЕРХНЕЙ границей, пока поле живо: права полные, машина закрыта, и ключ всё
-    /// равно `read_only`. Уходит она вместе с полем в 4б-4 — так же, как три пробы о самой границе.
+    /// Вторая половина — что ВЕРХНЯЯ ГРАНИЦА ещё действует: права полные, а карточка запись себе запретила, и ключ всё равно
+    /// `read_only`. Машинного потолка в ней больше нет (задача 4б-4b); слово карточки уйдёт задачей 6 — вместе с тремя пробами о
+    /// самой границе.
     #[test]
     fn the_access_key_follows_the_edge_not_the_machine() {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
-        let cfg = test_cfg(); // машина `read_write`
+        let cfg = test_cfg();
         let base = crate::access::base_of_card(&cfg.current().id());
         let key_now = |kit: &Kit| -> String {
             let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
@@ -2068,22 +2073,24 @@ mod tests {
             argv[at + 1].clone()
         };
 
-        // Ребру выдано одно чтение данных — записи у ребёнка быть не должно, как бы ни была открыта машина.
+        // Ребру выдано одно чтение данных — записи у ребёнка быть не должно, что бы ни стояло в настройках.
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([crate::access::Ability::ReadData]))
             .expect("выдача прав");
-        assert_eq!(key_now(&kit), "read_only", "машина открыта, а ребру запись не выдана — ребёнок пишет только по выданному");
+        assert_eq!(key_now(&kit), "read_only", "ребру запись не выдана — ребёнок пишет только по выданному");
 
         // А с выданной записью — «читай-пиши»: граница сужает, но не запрещает выданное.
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Profile::BusinessUser.abilities().unwrap())
             .expect("выдача прав");
-        assert_eq!(key_now(&kit), "read_write", "запись выдана и машина открыта — обе половины сказали «можно»");
+        assert_eq!(key_now(&kit), "read_write", "запись выдана, запрета нет — ключ широкий");
 
-        // И обратная половина: машина закрыта — ключ узкий при любых правах (временная граница, умирает с полем в 4б-4).
-        let closed = cfg.clone().with_access("read_only");
+        // И обратная половина: карточка запись себе ЗАПРЕТИЛА — ключ узкий при любых правах (временная граница, уходит с полем
+        // `Connection::write` в задаче 6).
+        let mut closed = cfg.clone();
+        closed.current_mut().write = "read_only".into();
         let allowed = crate::door::granted_for(&kit, &closed, &closed.current().id(), &me()).expect("права выданы");
         let argv: Vec<String> =
             mcp_command(&closed, &kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "закрытая машина — верхняя граница: {argv:?}");
+        assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "запрет карточки — верхняя граница: {argv:?}");
     }
 
     /// **Требование совпадает с набором, который поднимется: непустота проверкой не была** (MEDIUM 2 второго круга по ревью).
@@ -2254,12 +2261,12 @@ mod tests {
     #[test]
     fn the_child_gets_the_toolset_the_access_and_the_configuration() {
         let c = crate::cfg::filled_for_test();
-        // Потолок — поле МАШИНЫ (`Cfg::write`), не карточки: с 10.11 его ставит `with_access`.
-        let c = c.with_access("read_only");
+        // Ключ `--access` берётся у ПРАВ, и больше ни у чего (задача 4б-4b): «Бизнес-пользователь» запись данных несёт, значит
+        // здесь «читай-пиши». Прежде это место ставило машине `read_only` и ждало его же в ключе — мерой, которой больше нет.
         let cmd = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
         let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(argv.windows(2).any(|w| w == ["--toolset", "business"]), "{argv:?}");
-        assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "{argv:?}");
+        assert!(argv.windows(2).any(|w| w == ["--access", "read_write"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w[0] == "--profile"), "{argv:?}");
     }
 
@@ -2300,33 +2307,35 @@ mod tests {
         assert_eq!(toolset_now(&kit), "business", "сужение обязано доехать до команды — параметры при этом не менялись ни разу");
     }
 
-    /// Пустые `toolset`/`write` доходят как резолвленные умолчания
-    /// (`business`/`read_only`), не как пропущенные флаги — тот же приём,
-    /// что у `--profile` в `the_profile_reaches_the_child_as_a_flag`.
+    /// Оба ключа доходят до ребёнка РЕЗОЛВЛЕННЫМИ значениями, а не пропущенными флагами — тот же приём, что у `--profile` в
+    /// `the_profile_reaches_the_child_as_a_flag`. Выводятся они теперь оба из одного — из выданных прав: набор без чтения
+    /// конфигурации даёт `business`, набор без записи данных — `read_only`.
     #[test]
-    fn empty_toolset_and_write_reach_the_child_as_their_defaults() {
+    fn the_toolset_and_the_access_reach_the_child_as_resolved_values() {
         let cfg = crate::cfg::filled_for_test();
-        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
+        // «Разработчик» нарочно: чтения конфигурации в нём есть, а записи ДАННЫХ нет — значит ключи обязаны разойтись, и проба
+        // видит, что каждый считается своим вопросом, а не одним на двоих.
+        let c = mcp_command(&cfg, &kit_for_test(), &rights_of(crate::access::Profile::Developer));
         let argv: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(argv.windows(2).any(|w| w == ["--toolset", "business"]), "{argv:?}");
+        assert!(argv.windows(2).any(|w| w == ["--toolset", "developer"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "{argv:?}");
     }
 
-    /// Шаг 6 брифа: после смены потолка на уже работающем ребёнке
-    /// пересборка несёт другой `--access` — именно этот факт даёт жить
-    /// `rules.live`/`rebuild` (`Serve::dispatch`, `EpochEnd::Restart`) без
-    /// всякого GUI.
+    /// Шаг 6 брифа: после смены ПРАВ на уже работающем ребёнке пересборка несёт другой `--access` — именно этот факт даёт жить
+    /// `rules.live`/`rebuild` (`Serve::dispatch`, `EpochEnd::Restart`) без всякого GUI.
+    ///
+    /// Прежде менялся потолок машины; менять стало нечего (задача 4б-4b), и меняется то, что теперь и решает, — выданный набор.
     #[test]
-    fn rebuilding_the_command_after_the_ceiling_changes_carries_the_new_access() {
-        let c = crate::cfg::filled_for_test().with_access("read_only");
-        let before = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
-        let args_before: Vec<String> = before.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(args_before.windows(2).any(|w| w == ["--access", "read_only"]), "{args_before:?}");
-
-        let c = c.with_access("read_write");
-        let after = mcp_command(&c, &kit_for_test(), &rights_of(crate::access::Profile::BusinessUser));
-        let args_after: Vec<String> = after.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(args_after.windows(2).any(|w| w == ["--access", "read_write"]), "{args_after:?}");
+    fn rebuilding_the_command_after_the_rights_change_carries_the_new_access() {
+        let c = crate::cfg::filled_for_test();
+        let key_of = |p: crate::access::Profile| -> String {
+            let cmd = mcp_command(&c, &kit_for_test(), &rights_of(p));
+            let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let at = argv.iter().position(|a| a == "--access").expect("--access среди аргументов");
+            argv[at + 1].clone()
+        };
+        assert_eq!(key_of(crate::access::Profile::Developer), "read_only", "записи данных в наборе нет — ключ узкий");
+        assert_eq!(key_of(crate::access::Profile::BusinessUser), "read_write", "выдали запись — пересборка несёт её ребёнку");
     }
 
     #[test]
@@ -2710,7 +2719,7 @@ mod tests {
     fn test_cfg() -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().project = std::env::temp_dir().to_string_lossy().into_owned();
-        cfg.with_access("read_write")
+        cfg
     }
 
     /// `granted` — выданы ли агентам этого компьютера права доступа (профиль «Разработчик»). Прежде на его месте стоял белый
@@ -3649,17 +3658,18 @@ mod tests {
         assert!(!text.contains("ibconnection") && !text.contains("db-user"), "{text}");
     }
 
-    /// Решение владельца — закрыть потолком vrunner (778N), не mcp-1c
+    /// Решение владельца — судить право у vrunner (778N), не у mcp-1c
     /// (777N): у того нет ни белого списка, ни своих инструментов, и
-    /// разбор JSON-RPC он не ведёт вовсе (`inject == false`) — его потолок
-    /// несёт сам ребёнок ключом `--access` (`mcp_command_guarded`). Этот
-    /// тест ставит `read_only` в ту же `cfg`, что видел бы vrunner, и
-    /// проверяет, что список и вызов по-прежнему приходят от ребёнка как
-    /// есть — правка этого места не задела.
+    /// разбор JSON-RPC он не ведёт вовсе (`inject == false`) — право
+    /// несёт сам ребёнок ключами рождения (`mcp_command_guarded`). Этот
+    /// тест берёт карточку, которая запись себе ЗАПРЕЩАЕТ, и проверяет,
+    /// что список и вызов по-прежнему приходят от ребёнка как есть:
+    /// на этой трубе мост не судит ничего.
     #[tokio::test]
-    async fn the_mcp_port_ignores_the_write_ceiling_entirely() {
+    async fn the_mcp_port_judges_no_call_of_its_own() {
         let mut rules = Rules::for_mcp(Arc::new(AtomicBool::new(true)), granted_kit(), me());
-        let cfg = crate::cfg::filled_for_test().with_access("read_only");
+        let mut cfg = crate::cfg::filled_for_test();
+        cfg.current_mut().write = "read_only".into();
         rules.live = Live::new(cfg);
         let (replies, raw, _) = talk(
             ("BRIDGE_SCRIPT", "1"),
@@ -3912,9 +3922,12 @@ mod tests {
         w.write_all(list1).await.unwrap();
         w.write_all(b"\n").await.unwrap();
         let reply1 = wait_line(&mut lines, |l| l.starts_with('{') && l.contains("\"id\":1")).await;
-        assert!(reply1.contains("cf_load"), "потолок «чтение-запись» — список как раньше: {reply1}");
+        assert!(reply1.contains("cf_load"), "запрета нет — список как раньше: {reply1}");
 
-        let cfg_b = live.get().1.with_access("read_only");
+        // Щёлкнуто то, что теперь и решает по эту сторону, — запрет КАРТОЧКИ (граница двери). Прежде здесь менялся потолок машины,
+        // умерший задачей 4б-4b; само же свойство, которое проба стережёт, прежнее: смена доезжает до живого моста без переподключения.
+        let mut cfg_b = live.get().1;
+        cfg_b.current_mut().write = "read_only".into();
         live.set(cfg_b);
         let list2 = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         w.write_all(list2).await.unwrap();

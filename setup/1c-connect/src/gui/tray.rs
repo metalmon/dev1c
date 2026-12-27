@@ -6,8 +6,8 @@
 use super::{
     badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, conn, conn_update, descriptor_changed,
     ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
-    save_tray_ceiling, save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme,
-    toggle_agent, toggle_link, view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
+    save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme, toggle_agent, toggle_link,
+    view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
 use crate::editors;
@@ -42,10 +42,6 @@ pub struct Tray {
     gtk: Gtk,
     icon: TrayIcon,
     toggle: MenuItem,
-    /// Потолок записи (корневой ключ `write`, `Cfg::access()`) — радио из
-    /// двух пунктов: нативный пункт отмечает себя сам по щелчку, вернуть
-    /// отметку на действующее значение обязаны мы.
-    access: [CheckMenuItem; 2],
     agents: [CheckMenuItem; 4],
     /// Само меню и раздел агентов в нём — чтобы раздел можно было убрать и
     /// вернуть на месте, а не гасить серым (решение владельца 30.10: «может
@@ -76,26 +72,6 @@ const THEMES: [(theme::Choice, &str, &str); 3] = [
 /// `request_current_mode_change`).
 const MODE_WORDS: [(&str, &str); 2] = [("tunnel", "Со второй стороной"), ("local", "Всё на одной машине")];
 
-/// Потолок записи (`Cfg::access()`, значения — те же слова, что понимает
-/// дочерний `mcp-1c`, `read_write`/`read_only`: перевод создал бы третью
-/// таблицу соответствий без всякой пользы) → id пункта меню и его подпись.
-/// Поля в окне нет — потолок пишет только этот пункт, и пишет он КОРНЕВОЙ
-/// ключ `write` (`gui::save::save_tray_ceiling`): с 10.11 потолок — свойство
-/// машины, а не поле карточки, и до того один орган управления правил поле
-/// другого понятия (докстрока `cfg::Cfg::write`).
-/// «Только чтение» — первым, как отмеченное по умолчанию (решение
-/// владельца 1.11, `Cfg::access()`).
-///
-/// Накрывает инструменты канала `mcp-1c` — не весь агентский доступ:
-/// канал `vrunner` этим потолком не ограничен (подробнее — докстрока
-/// `apply_access`).
-const ACCESS: [(&str, &str, &str); 2] =
-    [("read_only", "access:read_only", "Только чтение"), ("read_write", "access:read_write", "Чтение и запись")];
-
-/// Заголовок подменю «Запись в базу» — называет дело (может ли агент менять
-/// данные), а не механику ключа `--access`.
-const ACCESS_SUBMENU: &str = "Запись в базу";
-
 /// Набор локальных агентов живёт одним реестром в `editors::AGENTS`
 /// (решение владельца 29.10, «Четыре локальных агента, и настраиваются они
 /// по-разному») — здесь id пункта меню строится из `def.id` как
@@ -121,8 +97,6 @@ pub enum MenuAction {
     Open,
     Toggle,
     Check,
-    /// Выбор пункта подменю «Запись в базу» — несёт "read_write" или "read_only".
-    Access(&'static str),
     /// Щелчок по галочке подменю «Локальные агенты» — несёт "zed" или "pi".
     Agent(&'static str),
     Theme(theme::Choice),
@@ -143,11 +117,6 @@ pub fn menu_action(id: &str) -> Option<MenuAction> {
     for (choice, theme_id, _) in THEMES {
         if id == theme_id {
             return Some(MenuAction::Theme(choice));
-        }
-    }
-    for (access, access_id, _) in ACCESS {
-        if id == access_id {
-            return Some(MenuAction::Access(access));
         }
     }
     for def in editors::AGENTS.iter() {
@@ -241,17 +210,9 @@ pub fn build(gtk: Gtk, tx: UnboundedSender<Ev>, choice: theme::Choice, autostart
     let open = MenuItem::with_id(OPEN, "Открыть окно", true, None);
     let toggle = MenuItem::with_id("toggle", crate::gui::toggle_label(false), true, None);
     let check = MenuItem::with_id("check", "Проверить", true, None);
-    // Отметка при создании меню: умолчание «только чтение», пока не
-    // прочитано из toml — `build` не получает конфиг, в отличие от `choice`
-    // (тот читает `theme::Choice::load` до вызова). `launch` поправляет её на
-    // настоящий потолок сразу после `build`, до показа окна (`Tray::set_access`)
-    // — так что галочка никогда не достаётся человеку неверной.
-    let access_items = ACCESS.map(|(a, id, text)| CheckMenuItem::with_id(id, text, true, a == "read_only", None));
-    let access_refs: Vec<&dyn IsMenuItem> = access_items.iter().map(|i| i as &dyn IsMenuItem).collect();
-    let access_submenu = Submenu::with_items(ACCESS_SUBMENU, true, &access_refs)?;
     // Начальные галочка и доступность — оба `false`: `launch` поправляет их
-    // сразу после `build` (`Tray::set_agents`), тем же приёмом, что у потолка
-    // записи выше — здесь ни `Found`, ни режим ещё не читали.
+    // сразу после `build` (`Tray::set_agents`): здесь ни `Found`, ни режим ещё
+    // не читали.
     let agent_items = editors::AGENTS.map(|def| CheckMenuItem::with_id(agent_menu_id(def.id), def.label, false, false, None));
     let agent_refs: Vec<&dyn IsMenuItem> = agent_items.iter().map(|i| i as &dyn IsMenuItem).collect();
     let agents_submenu = Submenu::with_items(AGENTS_SUBMENU, true, &agent_refs)?;
@@ -269,7 +230,6 @@ pub fn build(gtk: Gtk, tx: UnboundedSender<Ev>, choice: theme::Choice, autostart
         &toggle,
         &check,
         &PredefinedMenuItem::separator(),
-        &access_submenu,
         &agents_submenu,
         &themes_submenu,
         &autostart,
@@ -312,13 +272,11 @@ pub fn build(gtk: Gtk, tx: UnboundedSender<Ev>, choice: theme::Choice, autostart
     }));
 
     let themes = [items[0].clone(), items[1].clone(), items[2].clone()];
-    let access = [access_items[0].clone(), access_items[1].clone()];
     let agents = [agent_items[0].clone(), agent_items[1].clone(), agent_items[2].clone(), agent_items[3].clone()];
     Ok(Tray {
         gtk,
         icon: tray,
         toggle,
-        access,
         agents,
         themes,
         autostart,
@@ -363,15 +321,6 @@ impl Tray {
     pub fn set_theme(&self, choice: theme::Choice) {
         for (item, (c, ..)) in self.themes.iter().zip(THEMES) {
             item.set_checked(c == choice);
-        }
-    }
-
-    /// Отмечает ровно один пункт подменю «Запись в базу»: нативный пункт
-    /// отмечает себя сам по щелчку, и вернуть отметку на действующее
-    /// значение обязаны мы.
-    pub fn set_access(&self, access: &str) {
-        for (item, (a, ..)) in self.access.iter().zip(ACCESS) {
-            item.set_checked(a == access);
         }
     }
 
@@ -1412,120 +1361,6 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
     super::panel::sync_card_topology(cx, &name);
 }
 
-/// Записать потолок записи и сообщить об этом уже работающему ребёнку — без
-/// перезапуска сеанса (в отличие от `apply_mode`/`apply_publication` выше):
-/// потолок не меняет транспорт, только флаг у `mcp_command` на канале
-/// `mcp-1c`, а механизм донести его без разрыва соединения с агентом уже
-/// есть — `Session::update_cfg` кладёт новый `Cfg` в общую ячейку
-/// (`rules.live`), и действующий ребёнок пересобирается на ней же на
-/// следующий запрос (`Serve::dispatch`, `EpochEnd::Restart`). Вопроса
-/// человеку здесь нет: это не смена базы (`save_needs_confirm` на одном
-/// только `write` и так молчит), а независимая настройка потолка.
-///
-/// **Область действия — только канал `mcp-1c`.** Канал `vrunner` этим
-/// потолком не ограничен: у него свой список инструментов
-/// (`Rules::for_vrunner`), среди них есть пишущие в базу (например,
-/// загрузка конфигурации), и подпись «Запись в базу» в меню не обещает
-/// большего — решение, закрывать ли и этот канал потолком, за владельцем
-/// (находка проверки безопасности на `c22b058`: своего списка пишущих имён
-/// `vrunner` здесь нет и заводить его в этой задаче не просили).
-///
-/// **Действует на вызовы ПОСЛЕ смены, а не на уже идущий.** Пересборка
-/// происходит, когда у моста нет вызова без ответа (`bridge.rs`,
-/// `in_flight == 0` в `pipe_jsonrpc`) — начатый вызов доигрывает со старым
-/// ребёнком, как и начинался; только следующий застаёт пересобранного.
-/// Иначе быть не может: ответ ребёнка, уже начавшего работу, нельзя
-/// отозвать на середине.
-/// Текст отказа, когда потолок НЕ применён — запись в файл не удалась.
-/// Поправка ведущего к кругу исправления 4 (вторая, окончательная для этой
-/// ветки): первая версия оставляла потолок применённым только в живом
-/// сеансе, но показ окна тут же (`window::show_window`, ниже) перечитывает
-/// файл и откатывает его — фраза «применено к сеансу» оказывалась ложью
-/// уже в момент произнесения, а трей показывал бы защиту, которой нет.
-/// Второй источник истины (переменная-перекрытие рядом с файлом) снял бы
-/// эту ложь, но завёл бы ровно то расхождение двух источников одного
-/// значения, с которым вся эта ночь правок и боролась (вывод/выбор порта,
-/// живая ячейка/файл, pid/личность процесса) — решение ведущего: не
-/// плодить его снова. Один источник (файл), честный отказ, видимый
-/// индикатор (трей читает факт после перечитывания — см. `apply_access`).
-/// Отдельная функция — чтобы текст проверялся тестом без `cx`.
-fn access_not_applied_line(e: &str) -> String {
-    format!("запись в базу (mcp-1c): ограничение НЕ применено — настройки не сохранились: {e}")
-}
-
-/// Записать потолок записи МАШИНЫ — единственный зовущий,
-/// `on_menu::MenuAction::Access` (пункт «Запись в базу»).
-///
-/// **Чего здесь больше нет и почему.** Пока потолок был полем карточки, этой
-/// функции приходилось сохранять КАРТОЧКУ целиком (`save_host`), со всеми её
-/// полями и всей её проверкой, — а когда проверка отказывала (свежий
-/// комплект, поля ещё пустые), догонять одним ключом в блок соединения. Двух
-/// путей записи здесь больше нет: потолок — поле машины, его ключ лежит в
-/// корне файла и ни от одной карточки не зависит. Вместе с этим ушёл и страж
-/// на пустом списке соединений (находка ревью задачи 3): он стоял против
-/// `Cfg::current_mut()`, заводившей карточку-фантом, а эта функция до
-/// `current_mut()` больше не доходит — завести карточку потолком стало
-/// невозможно. Человек, у которого карточек ещё нет, выбирает потолок
-/// машины так же, как и любой другой: он про машину, а не про карточку.
-fn apply_access(cx: &mut App, access: &'static str) {
-    match save_tray_ceiling(cx.global_mut::<Ui>(), access) {
-        Ok(()) => {
-            if let Some(tray) = &cx.global::<Ui>().tray {
-                tray.set_access(access);
-            }
-            // В сеанс едет НЕ весь `ui.cfg` (его никто не проверял: в окне
-            // могут лежать недописанные поля), а уже годный `Cfg` живой
-            // ячейки с одним подменённым полем — ровно то, ради чего
-            // `Cfg::with_access` и существует. Так ужесточение доходит до
-            // работающего ребёнка даже тогда, когда остальные поля в окне
-            // ещё негодны.
-            if let Some(s) = &conn(cx).session {
-                s.update_cfg(s.cfg_now().with_access(access));
-            }
-            let mut label = access;
-            for (a, _, text) in ACCESS {
-                if a == access {
-                    label = text;
-                }
-            }
-            note_line(
-                cx,
-                Line {
-                    kind: Kind::Ok,
-                    text: format!(
-                        "запись в базу (mcp-1c): {} — действует на вызовы mcp-1c после смены; выгрузку и загрузку через vrunner не ограничивает",
-                        label.to_lowercase()
-                    ),
-                },
-            );
-        }
-        Err(e) => {
-            // Честный отказ, не живое ужесточение (финальное решение круга
-            // исправления 4, поправка ведущего — см. докстроку
-            // `access_not_applied_line`). Сеанс здесь не трогаем вовсе:
-            // показ окна ниже перечитает файл сам, и если бы ключ лёг, он
-            // дошёл бы до сеанса тем же путём, что и любая другая правка
-            // toml руками (`adopt_cfg`); не лёг — не дойдёт, и журнал обязан
-            // сказать это прямо, не создавая видимость защиты.
-            note_line(cx, Line { kind: Kind::Fail, text: access_not_applied_line(&e) });
-            view_change(cx, |v| v.set_tab(tab_for_unsaved_switch()));
-            window::show_window(cx);
-            // Трей отражает ФАКТИЧЕСКИЙ потолок — то, что реально лежит в
-            // `ui.cfg` после перечитывания файла показом окна выше
-            // (`adopt_cfg`), не то, что человек нажал: иначе галочка
-            // обещала бы защиту, которой может не быть.
-            let factual = cx.global::<Ui>().cfg.access().to_string();
-            if let Some(tray) = &cx.global::<Ui>().tray {
-                tray.set_access(&factual);
-            }
-        }
-    }
-    // Кадра не просим: про удачу и про отказ говорят строки журнала, вкладку
-    // открывает её собственный ответ, а галочка потолка стоит в ТРЕЕ. Поле
-    // потолка в окне читает `ui.cfg`, перечитанный показом окна (`adopt_cfg`),
-    // и показ этот идёт тем же нажатием.
-}
-
 /// Левый щелчок (отжатие кнопки) по значку — показать окно (открыть или
 /// поднять уже открытое на передний план); закрывает окно только явное
 /// действие человека в самом окне, не трей. Меню — только по правому, сюда
@@ -1553,25 +1388,6 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
             if conn(cx).busy.is_none() {
                 run_check(cx);
             }
-        }
-        MenuAction::Access(access) => {
-            // Без вопроса человеку: потолок не действие над базой и не
-            // меняет транспорт (см. `apply_access`), спрашивать не о чем.
-            // Отказ на пустом списке соединений (находка ревью задачи 3) —
-            // не здесь: страж стоит в самой `apply_access` (Minor 2 круга
-            // починки 1 задачи 6), у защищаемого действия, а не у
-            // вызывающего — второй вызывающий иначе открыл бы ту же дверь
-            // без присмотра.
-            let blocked = mode_change_blocked(conn(cx));
-            let ui = cx.global::<Ui>();
-            let current = ui.cfg.access().to_string();
-            if blocked || access == current {
-                if let Some(tray) = &ui.tray {
-                    tray.set_access(&current);
-                }
-                return;
-            }
-            apply_access(cx, access);
         }
         // Независимая галочка, не радио-группа: нативный пункт уже
         // переключил сам себя, и `is_checked()` здесь читает то, что он
@@ -1633,11 +1449,11 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        access_not_applied_line, agent_available, agent_checked, agent_menu_id, apply_switch_current_decision, busy_now_word, busy_refusal,
-        host_for_mode_change, icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_switch,
-        raise_session_after_mode_change, save_host, save_tray_ceiling, session_back_refusal, should_raise_session, switch_current_outcome,
-        toggle_enabled, unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind,
-        MenuAction, ModeWrite, PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, ACCESS, ACCESS_SUBMENU, AGENTS_SUBMENU,
+        agent_available, agent_checked, agent_menu_id, apply_switch_current_decision, busy_now_word, busy_refusal, host_for_mode_change,
+        icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_switch,
+        raise_session_after_mode_change, save_host, session_back_refusal, should_raise_session, switch_current_outcome, toggle_enabled,
+        unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind, MenuAction, ModeWrite,
+        PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, AGENTS_SUBMENU,
     };
     use crate::cfg::Connection;
     use crate::editors;
@@ -1646,7 +1462,6 @@ mod tests {
     use crate::gui::{Busy, Running, Which, TRAY_PNG};
     use common::Phase;
     use std::time::Instant;
-    use tray_icon::menu::{CheckMenuItem, IsMenuItem, Submenu};
 
     #[test]
     fn menu_ids_map_to_actions_and_unknown_ids_to_nothing() {
@@ -1696,85 +1511,6 @@ mod tests {
         assert!(m.text.starts_with("режим работы: Локально. В файл это не записано"), "{}", m.text);
     }
 
-    /// Значения toml — слова, что понимает ребёнок (`read_only`/`read_write`),
-    /// подписи — человеческие: человек читает название, а не имя режима.
-    #[test]
-    fn the_access_submenu_speaks_in_human_words() {
-        assert_eq!(menu_action("access:read_only"), Some(MenuAction::Access("read_only")));
-        assert_eq!(menu_action("access:read_write"), Some(MenuAction::Access("read_write")));
-        assert_eq!(menu_action("access:read"), None);
-        let labels: Vec<&str> = ACCESS.iter().map(|(_, _, text)| *text).collect();
-        assert_eq!(labels, vec!["Только чтение", "Чтение и запись"]);
-        assert_eq!(ACCESS.map(|(v, ..)| v), ["read_only", "read_write"]);
-        assert_eq!(ACCESS_SUBMENU, "Запись в базу");
-    }
-
-    /// Отмечен ровно умолчальный пункт, «Только чтение».
-    #[test]
-    fn access_submenu_has_two_checked_items() {
-        let items = ACCESS.map(|(a, id, text)| CheckMenuItem::with_id(id, text, true, a == "read_only", None));
-        let refs: Vec<&dyn IsMenuItem> = items.iter().map(|i| i as &dyn IsMenuItem).collect();
-        let submenu = Submenu::with_items(ACCESS_SUBMENU, true, &refs).unwrap();
-        assert_eq!(submenu.text(), "Запись в базу");
-        assert_eq!(submenu.items().len(), 2);
-        assert_eq!(items[0].text(), "Только чтение");
-        assert_eq!(items[1].text(), "Чтение и запись");
-        assert!(items[0].is_checked());
-        assert!(!items[1].is_checked());
-    }
-
-    /// Тот же предел, что у `choosing_a_mode_writes_the_toml_and_restarts_the_session`:
-    /// обработчик меню нуждается в `cx: &mut App` (GPUI, без headless-
-    /// гарнеса здесь) — под тестом то, что можно без него: запись потолка,
-    /// от которой зависит пересборка `mcp_command` (шаг 6 брифа — там же
-    /// проверено, что пересборка несёт новый `--access`).
-    ///
-    /// Красный тест починки 10.11: ключ обязан лечь в КОРЕНЬ файла, а
-    /// карточка — остаться нетронутой. Прежде щелчок в меню писал
-    /// `write = "read_write"` в блок ТЕКУЩЕГО соединения, и оба `contains`
-    /// ниже проходили бы на одном и том же — поэтому карточка проверяется
-    /// отдельным чтением модели, а не поиском подстроки в тексте.
-    #[test]
-    fn choosing_an_access_ceiling_writes_the_machine_key_not_the_card() {
-        let mut ui = Ui::for_test();
-        assert_eq!(ui.cfg.access(), "read_only");
-        let was = ui.cfg.current().write.clone();
-        save_tray_ceiling(&mut ui, "read_write").unwrap();
-        assert_eq!(ui.cfg.access(), "read_write");
-        assert_eq!(ui.cfg.current().write, was, "щелчок потолка не трогает право записи карточки");
-        let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-        let root: String = text.split(crate::cfg::CONNECTION).next().unwrap_or_default().into();
-        assert!(root.contains("write = \"read_write\""), "потолок обязан лежать в корне файла, до первого блока: {text}");
-        let blocks = text.split(crate::cfg::CONNECTION).skip(1).collect::<String>();
-        assert!(!blocks.contains("write = \"read_write\""), "в блок соединения потолок попадать не должен: {text}");
-    }
-
-    /// Потолок — свойство МАШИНЫ, и карточек для него не требуется: на пустом
-    /// списке соединений он пишется так же, как на непустом, и карточки при
-    /// этом не заводит. Прежде здесь стоял отказ словами (находка ревью
-    /// задачи 3) — он защищал от карточки-фантома, которую заводила
-    /// `Cfg::current_mut()`; теперь заводить её нечем, и отказывать человеку
-    /// не в чем.
-    #[test]
-    fn the_ceiling_needs_no_cards_at_all() {
-        let mut ui = Ui::for_test();
-        ui.cfg.connections.clear();
-        save_tray_ceiling(&mut ui, "read_write").unwrap();
-        assert_eq!(ui.cfg.access(), "read_write");
-        assert!(ui.cfg.connections.is_empty(), "потолок не имеет права заводить карточку");
-    }
-
-    /// Неизвестное слово в потолок не пишется вовсе — отказ словами ДО записи
-    /// на диск, тем же разбором, которым читается файл человека.
-    #[test]
-    fn an_unknown_ceiling_is_refused_before_anything_is_written() {
-        let mut ui = Ui::for_test();
-        let before = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap_or_default();
-        let e = save_tray_ceiling(&mut ui, "может быть").unwrap_err();
-        assert!(e.contains("read_write") && e.contains("read_only"), "{e}");
-        assert_eq!(std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap_or_default(), before);
-    }
-
     /// Окно отказывает на пути с `..` и НИЧЕГО не пишет. Своей проверки у окна для
     /// этого нет и не нужно: «Сохранить» зовёт `cfg.validate()` (`save_host`), и
     /// правило живёт в одном месте (`cfg::has_parent_component`). Тест стоит здесь
@@ -1797,40 +1533,6 @@ mod tests {
                 "отказ не должен ничего записывать"
             );
         });
-    }
-
-    /// Круг исправления задачи 3 (проверка безопасности на `c22b058`):
-    /// ужесточение потолка не должно зависеть от того, годны ли остальные
-    /// поля `ui.cfg` — иначе переключатель показал бы «Только чтение», пока
-    /// работающий ребёнок остаётся на `read_write`, и это молчаливый
-    /// неверный результат, худший из возможных. `Cfg::with_access` меняет
-    /// ровно одно поле на уже годном `Cfg` (том, что лежит в живой ячейке
-    /// сеанса), не трогая остальные.
-    #[test]
-    fn a_tightened_ceiling_reaches_the_rebuilt_command_even_with_bad_fields_elsewhere() {
-        let live = crate::cfg::filled_for_test().with_access("read_write");
-        assert!(live.validate().is_ok(), "вводная: живая ячейка держит годный Cfg");
-        let tightened = live.clone().with_access("read_only");
-        assert_eq!(tightened.current().base_path, live.current().base_path, "остальные поля не тронуты");
-        assert_eq!(tightened.current().db_user, live.current().db_user, "остальные поля не тронуты");
-        let kit = common::kit::Kit::at(std::env::temp_dir());
-        // Права — доводом: набор сюда не относится вовсе, проба про ключ `--access` (задача 4б-3, круг по ревью).
-        let allowed = crate::access::Profile::BusinessUser.abilities().expect("состав");
-        let cmd = crate::bridge::mcp_command(&tightened, &kit, &allowed);
-        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(args.windows(2).any(|w| w == ["--access", "read_only"]), "{args:?}");
-    }
-
-    /// Поправка ведущего к кругу исправления 4: строка при отказе диска
-    /// обязана сказать, что потолок НЕ применён, а не что он применён к
-    /// сеансу — прежняя формулировка описывала состояние, которого не
-    /// бывает (показ окна тут же откатывает живую ячейку).
-    #[test]
-    fn the_write_failure_line_says_the_ceiling_was_not_applied() {
-        let line = access_not_applied_line("диск только для чтения");
-        assert!(line.contains("НЕ применено"), "{line}");
-        assert!(!line.contains("применено к работающему сеансу"), "{line}");
-        assert!(line.contains("диск только для чтения"), "{line}");
     }
 
     #[test]

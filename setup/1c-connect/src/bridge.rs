@@ -48,9 +48,9 @@ where
         };
         for fr in f.push(&buf[..n]) {
             let Frame::Line(l) = fr else { continue };
-            // `inject = false`: своих инструментов у этой трубы нет (они живут у моста vrunner той стороны), значит `tools/list`
-            // получит отказ словами, а не пустой список.
-            if let Some(reply) = degraded_reply(&l, false, said) {
+            // `None`: своих инструментов у этой трубы нет вовсе (они живут у моста vrunner той стороны), значит `tools/list`
+            // получит отказ словами, а не пустой список. Приговора двери о них тут не бывает — спрашивать не о чем.
+            if let Some(reply) = degraded_reply(&l, None, said) {
                 if sw.write_all(&reply).await.is_err() {
                     return;
                 }
@@ -410,7 +410,9 @@ pub struct Rules {
 
 impl Rules {
     /// Мост 778N: `vrunner-mcp`. Белый список из `[host] tools`, свои
-    /// инструменты подмешиваются в `tools/list` и исполняются мостом.
+    /// инструменты исполняются мостом и предлагаются в `tools/list` ровно
+    /// там, где их разрешает позвать дверь (задача 4б: «можно ли показать» и
+    /// «можно ли позвать» — два вопроса к одному ответчику).
     pub fn for_vrunner(
         live: Live,
         tools_dir: std::path::PathBuf,
@@ -533,11 +535,22 @@ fn count_platform<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> usize {
         .count()
 }
 
-/// id → (id, список допущенных инструментов, действовавший на момент
-/// запроса) — ответ на `tools/list` обязан фильтроваться тем же списком,
-/// каким был отфильтрован сам запрос, даже если параметры успели смениться
-/// до того, как ребёнок ответил.
-type Pending = Arc<Mutex<HashMap<String, (Value, Vec<String>)>>>;
+/// id → (id, список допущенных инструментов, можно ли наши) — всё, чем
+/// шьётся ответ на `tools/list`, и всё это на момент САМОГО запроса: ответ
+/// обязан быть тем, каким был отфильтрован сам запрос, даже если параметры
+/// или права успели смениться до того, как ребёнок ответил.
+///
+/// Третье поле — приговор двери о праве «Обмен файлами проекта»
+/// (`door::may_project_files`), тот же, по которому эти инструменты и
+/// ИСПОЛНЯЮТСЯ (`Route::OurCall`). Он лежит здесь рядом с первым по одной
+/// причине: оба решают, что агент увидит в ответе, и оба обязаны быть
+/// снятыми в один миг — разнеси их, и список однажды собрался бы из прав
+/// одного мига и имён другого.
+///
+/// Приговором целиком, а не признаком «можно»: уйди ребёнок, не ответив, —
+/// отвечать придётся отказом, а отказу нужны СЛОВА причины, и достать их
+/// вторым вопросом к двери было бы второй мерой того же права.
+type Pending = Arc<Mutex<HashMap<String, (Value, Vec<String>, crate::access::Verdict)>>>;
 type Running = Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>;
 
 fn key(id: &Value) -> String {
@@ -720,9 +733,19 @@ pub async fn pipe_jsonrpc<S>(
                         log(Event::Warn(format!("{who}: {e} — отвечаю отказом вызовам, пока не исправится")));
                         last_logged_error = Some(e.clone());
                     }
-                    if wait_and_reply_degraded(&mut sr, &mut buf, &mut f, &mut pending_frames, &handshake, rules.inject, who, &e, &out_tx)
-                        .await
-                        .is_err()
+                    if wait_and_reply_degraded(
+                        &mut sr,
+                        &mut buf,
+                        &mut f,
+                        &mut pending_frames,
+                        &handshake,
+                        ours_for(&rules, &cfg),
+                        who,
+                        &e,
+                        &out_tx,
+                    )
+                    .await
+                    .is_err()
                     {
                         break 'connection (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
                     }
@@ -745,9 +768,19 @@ pub async fn pipe_jsonrpc<S>(
                         log(Event::Warn(format!("{who}: не удалось запустить: {msg} — отвечаю отказом вызовам, пока не исправится")));
                         last_logged_error = Some(msg.clone());
                     }
-                    if wait_and_reply_degraded(&mut sr, &mut buf, &mut f, &mut pending_frames, &handshake, rules.inject, who, &msg, &out_tx)
-                        .await
-                        .is_err()
+                    if wait_and_reply_degraded(
+                        &mut sr,
+                        &mut buf,
+                        &mut f,
+                        &mut pending_frames,
+                        &handshake,
+                        ours_for(&rules, &cfg),
+                        who,
+                        &msg,
+                        &out_tx,
+                    )
+                    .await
+                    .is_err()
                     {
                         break 'connection (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
                     }
@@ -907,7 +940,7 @@ pub async fn pipe_jsonrpc<S>(
                                     if let Frame::Line(l) = &fr {
                                         if let Some(reply) = degraded_reply(
                                             l,
-                                            rules.inject,
+                                            ours_for(&rules, &cfg),
                                             &not_running(who, "параметры сменились, а предыдущий вызов не завершился вовремя"),
                                         ) {
                                             let _ = out_tx.send(reply).await;
@@ -1066,15 +1099,19 @@ pub async fn pipe_jsonrpc<S>(
     };
 
     // Ребёнок ушёл, не ответив на tools/list. Наши инструменты агент получает
-    // всё равно — но только у моста, который их вообще подмешивает; у 777N
-    // своих нет, и прежде этот `tools/list` не получал ОТВЕТА ВООБЩЕ. Молчать
-    // здесь нельзя по тому же закону, по которому нельзя отдавать пустой
-    // список (см. `degraded_reply`): агент ждёт ответа, а дождался бы разрыва
-    // соединения без слов. Теперь — ошибка с причиной, той же формулировкой.
-    let unanswered: Vec<Value> = pending.lock().unwrap().drain().map(|(_, (id, _))| id).collect();
-    for id in unanswered {
+    // всё равно — но только у моста, который их вообще подмешивает, и только
+    // если дверь разрешает их ПОЗВАТЬ (`ours_or_refusal`); у 777N своих нет, и
+    // прежде этот `tools/list` не получал ОТВЕТА ВООБЩЕ. Молчать здесь нельзя
+    // по тому же закону, по которому нельзя отдавать пустой список (см.
+    // `degraded_reply`): агент ждёт ответа, а дождался бы разрыва соединения
+    // без слов. Теперь — ошибка с причиной, той же формулировкой.
+    //
+    // Приговор о наших инструментах берётся тот, что лежит рядом с `id` — снятый на момент САМОГО запроса, как и список имён:
+    // спрашивать дверь заново здесь значило бы ответить на тот запрос правом другого мига.
+    let unanswered: Vec<(Value, crate::access::Verdict)> = pending.lock().unwrap().drain().map(|(_, (id, _, v))| (id, v)).collect();
+    for (id, verdict) in unanswered {
         let reply = if rules.inject {
-            jsonrpc::list_reply(&id, jsonrpc::our_tools())
+            ours_or_refusal(&id, verdict)
         } else {
             jsonrpc::error_reply(&id, SERVER_ERROR, &not_running(who, "процесс закончился, не ответив на список инструментов"))
         };
@@ -1265,6 +1302,16 @@ async fn handle_request(
         crate::access::Verdict::Yes
     );
     let allowed: &[String] = if off || !may_write { &empty } else { &tools };
+    // **Право на наши инструменты каталога проекта спрашивается ОДИН раз на строку — здесь.** Спрашивают его оба ответа: список
+    // (`Route::ListRequest` ниже и все дороги, где ребёнка нет) и сам вызов (`Route::OurCall`). Прежде спрашивал только вызов, а
+    // список предлагал эти три имени безусловно — то есть «можно ли показать» и «можно ли позвать» отвечались порознь, и для
+    // стороны без права «Обмен файлами проекта» они расходились: агент читал `project_pull` в списке как обещание, шёл звать и
+    // получал отказ словами (задача 4б плана «Доступ вместо соединений», долг 3). Это не две меры одного права, а два вопроса к
+    // ОДНОМУ ответчику — и теперь ответчика зовут один раз, а приговор ездит обоим.
+    //
+    // Приговором целиком, а не признаком: отказу нужны ТРИ разных слова (нет доступа, приостановлен, право не дано), а списку —
+    // только «да». Сведи его к `bool` здесь, и слова пришлось бы доставать вторым вопросом к той же двери.
+    let for_project_files = crate::door::may_project_files(&rules.kit, &cfg, &cfg.current().id(), &rules.asking);
     let defaults = connection_args(&cfg);
     match jsonrpc::route_request_with(&line, allowed, &defaults) {
         Route::Drop => Ok(()),
@@ -1279,13 +1326,12 @@ async fn handle_request(
                 // запроса (не `tools` целиком): иначе под `read_only`
                 // ответ ребёнка фильтровался бы полным списком toml, и
                 // `cf_load` вернулся бы в `tools/list`, хотя вызвать его
-                // нельзя. Свои инструменты (`our_tools`) `rewrite_list_reply`
-                // подмешивает на последней странице безусловно — право
-                // «Запись данных» им не писано (см. довод у `allowed` выше), а
-                // своё у них спрашивается на ВЫЗОВЕ (`Route::OurCall`): два
-                // места, спрашивающих одно право, разошлись бы — список
-                // показывал бы одно, а вызов отвечал другое.
-                pending.lock().unwrap().insert(key(&id), (id, allowed.to_vec()));
+                // нельзя. Рядом едет приговор о наших инструментах — тем же
+                // правилом «на момент этого запроса» и по доводу у
+                // `for_project_files` выше: право «Запись данных» им и правда
+                // не писано, но своё у них есть, и список обязан спрашивать
+                // ту же дверь, что и вызов.
+                pending.lock().unwrap().insert(key(&id), (id, allowed.to_vec(), for_project_files));
                 forward_counted(s, &line, in_flight, reply_expected).await
             }
             // Ребёнка нет (спячка) — список инструментов редактору отвечаем
@@ -1294,7 +1340,7 @@ async fn handle_request(
             // `unanswered` ниже) — список в редакторе остаётся живым, как
             // того требует заголовок `ops_host::run_mcp`.
             None => {
-                let _ = out.send(jsonrpc::list_reply(&id, jsonrpc::our_tools())).await;
+                let _ = out.send(ours_or_refusal(&id, for_project_files)).await;
                 Ok(())
             }
         },
@@ -1366,19 +1412,10 @@ async fn handle_request(
             // право, и закрывает дорогу всем.
             //
             // Три причины — три текста, тем же правилом, что у
-            // `Route::Disabled` выше: человек чинит не одно и то же.
-            let refusal = match crate::door::may_project_files(&rules.kit, &cfg, &cfg.current().id(), &rules.asking) {
-                crate::access::Verdict::Yes => None,
-                crate::access::Verdict::NoAccess => Some(NO_ACCESS_TEXT),
-                crate::access::Verdict::Paused => Some(PAUSED_TEXT),
-                crate::access::Verdict::NotAllowed(what) => {
-                    // Умение в отказе — то самое, о котором спросили: `access::in_set` отвечает именем вопроса, а вопрос здесь
-                    // один. Своего словаря умений в мосте поэтому нет — он был бы вторым носителем того же имени.
-                    debug_assert_eq!(what, crate::access::Ability::ProjectFiles, "дверь ответила не про то умение, о котором спросили");
-                    Some(PROJECT_FILES_TEXT)
-                }
-            };
-            if let Some(text) = refusal {
+            // `Route::Disabled` выше: человек чинит не одно и то же. Приговор
+            // спрошен ОДИН раз на строку, выше (`for_project_files`), и тот же
+            // самый приговор решает, предлагать ли эти имена в списке.
+            if let Some(text) = project_files_refusal(for_project_files) {
                 let _ = out.send(jsonrpc::text_reply(&id, text, true)).await;
                 return Ok(());
             }
@@ -1504,6 +1541,58 @@ fn capture_handshake(line: &[u8], handshake: &HandshakeCell) {
 /// ОТКАЗ, а не успешный ответ с нулём инструментов.
 const SERVER_ERROR: i64 = -32603;
 
+/// Слова отказа на наши инструменты каталога проекта по приговору двери —
+/// ЕДИНСТВЕННЫЙ сказатель, и зовут его двое: сам вызов (`Route::OurCall`) и
+/// ответ на `tools/list` там, где список нечем наполнить (`ours_or_refusal`).
+///
+/// `None` — приговор «да», отказывать не в чем. Матч исчерпывающий: заведись
+/// у двери пятый приговор, здесь не соберётся, а не промолчит «можно».
+///
+/// Двух списков этих слов не бывает нарочно: список и вызов говорят об ОДНОМ
+/// отказе, и разойдись они словами, человек чинил бы по двум разным советам
+/// одну и ту же причину.
+fn project_files_refusal(v: crate::access::Verdict) -> Option<&'static str> {
+    match v {
+        crate::access::Verdict::Yes => None,
+        crate::access::Verdict::NoAccess => Some(NO_ACCESS_TEXT),
+        crate::access::Verdict::Paused => Some(PAUSED_TEXT),
+        crate::access::Verdict::NotAllowed(what) => {
+            // Умение в отказе — то самое, о котором спросили: `access::in_set` отвечает именем вопроса, а вопрос здесь один.
+            // Своего словаря умений в мосте поэтому нет — он был бы вторым носителем того же имени.
+            debug_assert_eq!(what, crate::access::Ability::ProjectFiles, "дверь ответила не про то умение, о котором спросили");
+            Some(PROJECT_FILES_TEXT)
+        }
+    }
+}
+
+/// Ответ на `tools/list` там, где наполнить его можно ТОЛЬКО своими
+/// инструментами: ребёнка нет вовсе (спячка, уход, неудачный запуск), а
+/// чужих имён взять неоткуда.
+///
+/// Можно — список из трёх. Нельзя — ОШИБКА со словами причины, а не успешный
+/// ответ с нулём инструментов: пустой список этой дорогой невыразим по тому
+/// же закону и тем же замером живого агента, что у `degraded_reply` (там
+/// разбор целиком). Отказ при этом называет настоящую причину — приговор
+/// двери, а не «ребёнка нет»: чинится тут право, а не процесс.
+/// Приговор двери о наших инструментах каталога проекта для ответа, который
+/// собирается БЕЗ ребёнка. `None` — у этого моста своих инструментов нет
+/// вовсе (777N), и спрашивать не о чем.
+///
+/// Отдельной функцией, потому что зовущих три и все три — дороги «ребёнка
+/// поднять не вышло»: три одинаковых выражения подряд разошлись бы на первой
+/// же правке, а разойтись им тут нельзя — агент получил бы на одной дороге
+/// обещание, а на другой отказ.
+fn ours_for(rules: &Rules, cfg: &crate::cfg::Cfg) -> Option<crate::access::Verdict> {
+    rules.inject.then(|| crate::door::may_project_files(&rules.kit, cfg, &cfg.current().id(), &rules.asking))
+}
+
+fn ours_or_refusal(id: &Value, v: crate::access::Verdict) -> Vec<u8> {
+    match project_files_refusal(v) {
+        None => jsonrpc::list_reply(id, jsonrpc::our_tools()),
+        Some(why) => jsonrpc::error_reply(id, SERVER_ERROR, why),
+    }
+}
+
 /// Слова отказа «мост есть, ребёнка нет» — одни на `tools/list` и на
 /// `tools/call`: читатель чинит одно и то же, и две формулировки одной
 /// причины расходились бы молча.
@@ -1519,14 +1608,21 @@ fn not_running(who: &str, why: &str) -> String {
 /// записи в журнал.
 ///
 /// **`tools/list` отвечает СПИСКОМ только там, где список непуст** (починка
-/// 25.11). У 778N это свои инструменты — их и спрашивать не у кого, они есть
-/// всегда. У 777N своих нет, и прежде здесь отдавался пустой список: ответ
-/// по форме успешный, а по смыслу — тишина в его одежде. Человек читал
-/// `1c: connected, 0 tools` и заключал, что продукт не умеет ничего, тогда
-/// как причина была названа — только некому (замер живого агента `pi` 25.11).
-/// Пустой список инструментов этой функцией больше невыразим: нет своих —
-/// значит ошибка JSON-RPC с причиной, и её агент покажет человеку.
-fn degraded_reply(line: &[u8], inject: bool, said: &str) -> Option<Vec<u8>> {
+/// 25.11). У 778N это свои инструменты, у 777N своих нет, и прежде там
+/// отдавался пустой список: ответ по форме успешный, а по смыслу — тишина в
+/// его одежде. Человек читал `1c: connected, 0 tools` и заключал, что продукт
+/// не умеет ничего, тогда как причина была названа — только некому (замер
+/// живого агента `pi` 25.11). Пустой список инструментов этой функцией
+/// невыразим: нет своих — значит ошибка JSON-RPC с причиной.
+///
+/// **`ours` — приговор двери о праве «Обмен файлами проекта», и `None` значит
+/// «своих инструментов у этого моста нет вовсе»** (так ходит 777N и труба в
+/// канал, `refuse_calls`). Прежде здесь стоял признак `inject`, а список
+/// предлагался безусловно: «их и спрашивать не у кого, они есть всегда» —
+/// правда до задачи 2б, после которой у них появилось своё право. Названный
+/// случай вместо безобидного значения: приговора у 777N не бывает, и
+/// подставлять ему «да» было бы неправдой в сторону разрешения.
+fn degraded_reply(line: &[u8], ours: Option<crate::access::Verdict>, said: &str) -> Option<Vec<u8>> {
     let v: Value = serde_json::from_slice(line).ok()?;
     let method = v.get("method")?.as_str()?.to_string();
     let id = v.get("id").cloned();
@@ -1542,7 +1638,10 @@ fn degraded_reply(line: &[u8], inject: bool, said: &str) -> Option<Vec<u8>> {
         Some(out)
     } else if method.eq_ignore_ascii_case("tools/list") {
         let id = id?;
-        Some(if inject { jsonrpc::list_reply(&id, jsonrpc::our_tools()) } else { jsonrpc::error_reply(&id, SERVER_ERROR, said) })
+        Some(match ours {
+            Some(v) => ours_or_refusal(&id, v),
+            None => jsonrpc::error_reply(&id, SERVER_ERROR, said),
+        })
     } else {
         let id = id?;
         Some(jsonrpc::text_reply(&id, said, true))
@@ -1632,7 +1731,7 @@ async fn wait_and_reply_degraded<R>(
     f: &mut Framer,
     pending_frames: &mut std::collections::VecDeque<Frame>,
     handshake: &HandshakeCell,
-    inject: bool,
+    ours: Option<crate::access::Verdict>,
     who: &str,
     reason: &str,
     out_tx: &mpsc::Sender<Vec<u8>>,
@@ -1646,7 +1745,7 @@ where
             let fr = pending_frames.pop_front().unwrap();
             if let Frame::Line(l) = &fr {
                 capture_handshake(l, handshake);
-                if let Some(reply) = degraded_reply(l, inject, &said) {
+                if let Some(reply) = degraded_reply(l, ours, &said) {
                     let _ = out_tx.send(reply).await;
                 }
             }
@@ -1696,18 +1795,20 @@ async fn replay_handshake(stdin: &mut tokio::process::ChildStdin, handshake: &Ha
 }
 
 /// Одна строка от ребёнка: ответ на tools/list переписывается, но только у
-/// моста, который подмешивает свои инструменты; остальное как есть. Список
-/// допущенных инструментов для фильтрации берётся не из текущих параметров
-/// (к моменту ответа они могли уже смениться), а из того, что действовало
-/// на момент самого запроса — он и лежит в `pending` рядом с `id`.
+/// моста, который подмешивает свои инструменты; остальное как есть.
+///
+/// И список допущенных имён для фильтрации, и приговор двери о наших
+/// инструментах берутся не из текущих параметров (к моменту ответа и те, и
+/// права могли уже смениться), а из того, что действовало на момент самого
+/// запроса, — оба лежат в `pending` рядом с `id`.
 fn rewrite_reply(fr: Frame, inject: bool, pending: &Pending) -> Vec<u8> {
     match fr {
         Frame::Raw(b) => b,
         Frame::Line(mut l) => {
             let entry = jsonrpc::is_response_with_id(&l).and_then(|id| pending.lock().unwrap().remove(&key(&id)));
             if inject {
-                if let Some((_, allowed)) = &entry {
-                    if let Some((_, out)) = jsonrpc::rewrite_list_reply(&l, allowed) {
+                if let Some((_, allowed, verdict)) = &entry {
+                    if let Some((_, out)) = jsonrpc::rewrite_list_reply(&l, allowed, *verdict == crate::access::Verdict::Yes) {
                         return out;
                     }
                 }
@@ -2494,6 +2595,82 @@ mod tests {
         // (Medium ревью задачи 2б: прежде здесь стояли два `assert_ne!`, и подмена на третий текст проходила молча).
         for refusal in [NO_ACCESS_TEXT, PAUSED_TEXT, PROJECT_FILES_TEXT] {
             assert_ne!(text, refusal, "зачисленной стороне обмен файлами проекта разрешён, а вызов отказан дверью: {raw}");
+        }
+    }
+
+    /// **`tools/list` предлагает наши инструменты ровно там, где их можно и ПОЗВАТЬ** (задача 4б плана «Доступ вместо
+    /// соединений», долг 3).
+    ///
+    /// Чем опасен случай: `rewrite_list_reply` добавляла наши три имени на последней странице БЕЗУСЛОВНО, а вызов спрашивал
+    /// дверь (`Route::OurCall` → `door::may_project_files`). Для стороны без права «Обмен файлами проекта» — и для той, чей
+    /// доступ отозван или приостановлен, — они расходились: агент читал `project_pull` в списке как обещание, шёл звать и
+    /// получал отказ словами. Это не вторая мера, а два вопроса к ОДНОМУ ответчику про один факт, и разъезжались они молча.
+    ///
+    /// Стенд ровно тот же, что у соседней пробы про вызов (`the_project_tools_ask_the_door_too`), и это нарочно: обе половины
+    /// меряются одной книгой на диске, одним ключом и одним приговором. Оба вопроса заданы В ОДНОМ разговоре — иначе проба
+    /// сравнивала бы ответы двух разных мигов, а расходились они именно внутри одного.
+    ///
+    /// **Чего проба НЕ держит:** что ответ соберётся правом того же мига, в который задан запрос. Это держит форма — приговор
+    /// лежит в `Pending` рядом с `id` и списком имён, — а не текст и не эта проба; подмени кто-нибудь его свежим вопросом к
+    /// двери на миг ответа ребёнка, и здесь осталось бы зелено.
+    #[tokio::test]
+    async fn the_list_offers_our_tools_only_where_the_door_lets_them_be_called() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let key = iroh::SecretKey::from_bytes(&[31; 32]).public();
+        let cfg = test_cfg(&[]);
+        let party_rules = || {
+            Rules::for_vrunner(
+                Live::new(cfg.clone()),
+                std::path::PathBuf::new(),
+                std::sync::Arc::new(|_: &Cfg| Ok(tokio::process::Command::new("rebuild-unused"))),
+                std::sync::Arc::new(|| 0),
+                Arc::new(AtomicBool::new(true)),
+                kit.clone(),
+                crate::access::Asking {
+                    who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(key, cfg.current().id(), false)),
+                    agreed: crate::access::Ability::every(),
+                },
+            )
+        };
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_status","arguments":{}}}"#;
+        let offered = |replies: &[serde_json::Value]| -> Vec<String> {
+            replies
+                .iter()
+                .find(|r| r["id"] == 1)
+                .and_then(|r| r["result"]["tools"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let answered = |replies: &[serde_json::Value]| -> String {
+            replies
+                .iter()
+                .find(|r| r["id"] == 2)
+                .and_then(|r| r["result"]["content"][0]["text"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+
+        // Записи у ключа нет — доступ не предоставлен. Отказ на вызове стоял и прежде; проба про СПИСОК.
+        let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[list, call]).await;
+        assert_eq!(answered(&replies), NO_ACCESS_TEXT, "вызов отказан дверью: {raw}");
+        for ours in crate::jsonrpc::OUR_TOOLS {
+            assert!(!offered(&replies).contains(&ours.to_string()), "список обещал {ours}, а вызов его отказывает: {raw}");
+        }
+
+        // А с записью оба ответа согласны с другой стороны: список предлагает, вызов исполняется.
+        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
+        enrolled
+            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
+            .expect("зачисление стороны к карточке стенда");
+        let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[list, call]).await;
+        for ours in crate::jsonrpc::OUR_TOOLS {
+            assert!(offered(&replies).contains(&ours.to_string()), "право есть, а {ours} в списке нет: {raw}");
+        }
+        for refusal in [NO_ACCESS_TEXT, PAUSED_TEXT, PROJECT_FILES_TEXT] {
+            assert_ne!(answered(&replies), refusal, "список предложил, а дверь на вызове отказала: {raw}");
         }
     }
 
@@ -3784,21 +3961,30 @@ mod tests {
     /// с причиной, а не успешным ответом с нулём инструментов: человек, читающий «connected, 0 tools», заключает, что продукт не
     /// умеет ничего (замер живого агента `pi` 25.11, 0 инструментов при девяти у здоровой базовой стороны).
     ///
-    /// У моста со своими (778N, `vrunner-mcp`) список остаётся списком — он непуст всегда, в нём как минимум наши три.
+    /// У моста со своими (778N, `vrunner-mcp`) список остаётся списком — пока дверь разрешает их ПОЗВАТЬ. Отказала — тоже слова,
+    /// и слова самого отказа: обещать в списке то, что вызову откажут, нельзя ни одной дорогой (задача 4б, долг 3).
     #[test]
     fn a_bridge_with_no_child_answers_tools_list_with_words_not_an_empty_list() {
         let list = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let said = not_running("mcp-1c", "публикация базы ещё не поднята");
 
-        let out = degraded_reply(list, false, &said).expect("ответ обязателен");
+        let out = degraded_reply(list, None, &said).expect("ответ обязателен");
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert!(v.get("result").is_none(), "успешного ответа тут быть не должно: {v}");
         let message = v.pointer("/error/message").and_then(Value::as_str).expect("слова причины: {v}");
         assert_eq!(message, said, "агент обязан прочитать ту же причину, что человек в журнале");
 
-        let ours: Value = serde_json::from_slice(&degraded_reply(list, true, &said).unwrap()).unwrap();
+        let ours: Value =
+            serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Yes), &said).unwrap()).unwrap();
         let tools = ours.pointer("/result/tools").and_then(Value::as_array).expect("у 778N список: {ours}");
-        assert!(!tools.is_empty(), "свои инструменты есть всегда — список не бывает пустым");
+        assert!(!tools.is_empty(), "право есть — список не бывает пустым");
+
+        // Приостановленной стороне не предлагают даже там, где предлагать больше нечего: отказ со СВОИМИ словами, а не «ребёнка
+        // нет» — чинится тут право, а не процесс.
+        let no: Value =
+            serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Paused), &said).unwrap()).unwrap();
+        assert!(no.get("result").is_none(), "обещать нечего: {no}");
+        assert_eq!(no.pointer("/error/message").and_then(Value::as_str), Some(PAUSED_TEXT), "{no}");
     }
 
     /// Труба, которой вести вызов некуда (`peer::pipe_calls`: партнёра нет, связь не держится): агент получает СЛОВА на каждый

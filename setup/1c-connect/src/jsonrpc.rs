@@ -353,15 +353,27 @@ pub fn error_reply(id: &Value, code: i64, message: &str) -> Vec<u8> {
 }
 
 /// Ответ ребёнка на `tools/list`: чужие инструменты вырезаются, на последней
-/// странице добавляются наши. `None` — это не такой ответ. `local` — режим
-/// работы: от него зависят описания наших инструментов (`our_tools`).
-pub fn rewrite_list_reply(line: &[u8], allowed: &[String]) -> Option<(Value, Vec<u8>)> {
+/// странице добавляются наши. `None` — это не такой ответ.
+///
+/// **`ours` — приговор двери о праве «Обмен файлами проекта», и он тот же, по
+/// которому эти инструменты ИСПОЛНЯЮТСЯ** (`bridge::Route::OurCall` →
+/// `door::may_project_files`). Доводом, а не вопросом на месте: решает его
+/// один ответчик, и спрашивается он на момент САМОГО запроса — к мигу ответа
+/// ребёнка право могли отозвать или вернуть, а список обязан быть тем, по
+/// которому вызов и судится.
+///
+/// Прежде наши инструменты добавлялись здесь безусловно, и это была вторая
+/// мера одного права с обратным знаком: список предлагал `project_pull`
+/// стороне, которой каталога проекта не выдали, а вызов отвечал ей отказом
+/// словами. Агент читает список как обещание и идёт звать — то есть расходились
+/// они ровно там, где человек это и увидит.
+pub fn rewrite_list_reply(line: &[u8], allowed: &[String], ours: bool) -> Option<(Value, Vec<u8>)> {
     let mut v = parse(line)?;
     let id = v.get("id")?.clone();
     let last_page = v.pointer("/result/nextCursor").is_none();
     let tools = v.pointer_mut("/result/tools")?.as_array_mut()?;
     tools.retain(|t| t.get("name").and_then(Value::as_str).is_some_and(|n| allowed.iter().any(|a| a == n)));
-    if last_page {
+    if last_page && ours {
         tools.extend(our_tools());
     }
     let mut out = serde_json::to_vec(&v).ok()?;
@@ -734,7 +746,7 @@ mod tests {
     #[test]
     fn list_reply_is_filtered_and_ours_are_appended_on_the_last_page() {
         let line = br#"{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"cf_load"},{"name":"infobase_delete"},{"name":"task_status"}]}}"#;
-        let (id, out) = rewrite_list_reply(line, &allowed()).unwrap();
+        let (id, out) = rewrite_list_reply(line, &allowed(), true).unwrap();
         assert_eq!(id, json!(7));
         let v: Value = serde_json::from_slice(&out).unwrap();
         let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -742,10 +754,24 @@ mod tests {
         assert_eq!(out.last(), Some(&b'\n'));
     }
 
+    /// Нет права «Обмен файлами проекта» — нет и наших инструментов в списке.
+    ///
+    /// Держит эта проба ровно половину случая: что довод доходит до вырезания. ВТОРАЯ половина — что доводом сюда приезжает
+    /// приговор той же двери, которой судится вызов, — живёт у моста (`bridge::tests::the_list_offers_our_tools_only_where_the_door_lets_them_be_called`):
+    /// там настоящая книга на диске, настоящий `door::may_project_files` и оба ответа рядом.
+    #[test]
+    fn our_tools_are_absent_from_the_list_when_the_door_refuses_them() {
+        let line = br#"{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"cf_load"}]}}"#;
+        let (_, out) = rewrite_list_reply(line, &allowed(), false).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["cf_load"], "права нет — предлагать нечего: {}", String::from_utf8_lossy(&out));
+    }
+
     #[test]
     fn a_page_with_next_cursor_is_filtered_but_not_extended() {
         let line = br#"{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"x"},{"name":"cf_load"}],"nextCursor":"p2"}}"#;
-        let (_, out) = rewrite_list_reply(line, &allowed()).unwrap();
+        let (_, out) = rewrite_list_reply(line, &allowed(), true).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 1);
         assert_eq!(v["result"]["nextCursor"], "p2");
@@ -753,8 +779,8 @@ mod tests {
 
     #[test]
     fn replies_without_tools_are_not_list_replies() {
-        assert!(rewrite_list_reply(br#"{"jsonrpc":"2.0","id":7,"result":{"ok":1}}"#, &allowed()).is_none());
-        assert!(rewrite_list_reply(b"not json", &allowed()).is_none());
+        assert!(rewrite_list_reply(br#"{"jsonrpc":"2.0","id":7,"result":{"ok":1}}"#, &allowed(), true).is_none());
+        assert!(rewrite_list_reply(b"not json", &allowed(), true).is_none());
         assert_eq!(is_response_with_id(br#"{"jsonrpc":"2.0","id":7,"result":{"ok":1}}"#), Some(json!(7)));
         assert_eq!(is_response_with_id(br#"{"jsonrpc":"2.0","id":7,"method":"x"}"#), None);
     }

@@ -147,7 +147,15 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
         "--toolset",
         crate::access::toolset_of(allowed),
         "--access",
-        cfg.access(),
+        // **Узкое из двух: права ребра и временная граница машины** (HIGH 1 круга по ревью 4б-3). Прежде здесь стоял один
+        // `cfg.access()` — потолок МАШИНЫ, — и ребро, которому выдано одно «Чтение данных», под машиной `read_write` получало
+        // ребёнка с полной записью. Разбор целиком у `access::access_of`; машинная половина остаётся границей ровно пока живо поле
+        // `Connection::write` (`door::ceiling_bound`, там срок и обратное условие), и уходит вместе с ним в 4б-4.
+        //
+        // Складывается здесь, а не внутри `access_of`: та отвечает за половину ребра, а `cfg` сюда приезжает уже суженным по
+        // карточке и по объявлению той стороны (`session::tightened`). Узкое из двух — значит «читай-пиши» только когда обе
+        // половины сказали «можно».
+        if cfg.allows_write() { crate::access::access_of(allowed) } else { cfg.access() },
     ]);
     c.env("MCP_1C_PASSWORD", &cfg.current().db_password);
     // Только свой каталог выгрузки, не записанное умолчание: см.
@@ -370,7 +378,20 @@ pub fn disabled_text(reason: Option<&str>) -> String {
 /// `Connection::write` (`door::ceiling_bound`, там срок и обратное условие), а значит отказ на этой дороге бывает двух причин, и
 /// назвать надо обе — иначе человек, выдавший профиль «Разработчик» и забывший про пункт меню, пойдёт чинить выданное право.
 /// **Умрёт граница — из текста уходит и предложение про «Запись в базу», тем же коммитом.**
-pub const VRUNNER_CEILING_TEXT: &str = "изменение информационной базы не разрешено: этот канал целиком — выгрузка и загрузка конфигурации, синтакс-контроль, тесты и обслуживание базы, и без этого права он не предлагает ничего. База на этом компьютере — выдайте агентам профиль «Разработчик» и проверьте «Запись в базу» в меню значка; база чужая — попросите право «Изменение информационной базы» у того, у кого она стоит";
+pub fn vrunner_ceiling_text() -> String {
+    format!("изменение информационной базы не разрешено: этот канал целиком — выгрузка и загрузка конфигурации, синтакс-контроль, тесты и обслуживание базы, и без этого права он не предлагает ничего. {ALTER_BASE_ADVICE}")
+}
+
+/// **Что делать человеку, когда канал закрыт, — ОДНА строка на обоих, кто ему это говорит** (M1 ревью 4б): отказ на вызове
+/// (`VRUNNER_CEILING_TEXT`) и строка журнала при подъёме канала (`pipe_jsonrpc`).
+///
+/// Прежде совет был написан в двух местах и говорил РАЗНОЕ: журнал звал включить «Запись в базу», а отказ — выдать профиль; при
+/// отказе временной границей (`door::ceiling_bound`) первый совет чинил, а второй нет, и наоборот. Оба читают одну дверь и одно
+/// умение, значит и советовать обязаны одно.
+///
+/// **Причин отказа тут правда две, пока жива граница**, и совет называет обе: выданное право и пункт меню значка. Умрёт граница в
+/// 4б-4 — из этой строки уходит вторая половина, и уходит ОДИН раз, а не в двух местах.
+pub const ALTER_BASE_ADVICE: &str = "База на этом компьютере — выдайте агентам профиль «Разработчик» и проверьте «Запись в базу» в меню значка; база чужая — попросите право «Изменение информационной базы» у того, у кого она стоит";
 
 /// Доступа к базе нет вовсе — отказ на ЛЮБОЙ дороге, включая обмен файлами
 /// проекта (задача 2б).
@@ -720,8 +741,11 @@ pub async fn pipe_jsonrpc<S>(
     // узнать сразу, почему vrunner вдруг не предлагает ни одного
     // инструмента, а не гадать между сломанным vrunner и своими же правами.
     // Свои git-инструменты (`project_status`/`pull`/`push`) этим правом не
-    // снимаются (см. `VRUNNER_CEILING_TEXT`), и строка об этом не молчит,
+    // снимаются (см. `vrunner_ceiling_text`), и строка об этом не молчит,
     // чтобы разработчик не решил, что и `project_status` исчез.
+    //
+    // **Совет человеку — ОДИН на оба текста** (`ALTER_BASE_ADVICE`, M1 ревью 4б): прежде журнал и отказ на вызове советовали
+    // разное, и при отказе временной границей один из двух советов не чинил ничего.
     //
     // Обещать им РАБОТУ эта строка при этом не вправе: с задачи 2б у них
     // своё право («Обмен файлами проекта»), и отказ в доступе или
@@ -737,7 +761,7 @@ pub async fn pipe_jsonrpc<S>(
         )
     {
         log(Event::Say(format!(
-            "{who}: изменение информационной базы не разрешено, инструменты этого канала сняты все до одного, свои git-инструменты (project_status/pull/push) этим правом не снимаются — у них своё, «Обмен файлами проекта» (выдайте агентам профиль «Разработчик», чтобы вернуть первые)"
+            "{who}: изменение информационной базы не разрешено, инструменты этого канала сняты все до одного, свои git-инструменты (project_status/pull/push) этим правом не снимаются — у них своё, «Обмен файлами проекта». {ALTER_BASE_ADVICE}"
         )));
     }
     // Первый ребёнок — тем же `cmd`, что передал вызывающий; следующие (если
@@ -1326,7 +1350,7 @@ async fn handle_request(
     // ниже тут же отвечают отказом по переключателю вместо обычного текста.
     let (_, cfg) = rules.live.get();
     let empty: Vec<String> = Vec::new();
-    // **Белый список `[host] tools` умер, и его место занял сам продукт** (задача 4б-3). Имена, которые мост вообще предлагает у
+    // **Белый список имён в настройках умер, и его место занял сам продукт** (задача 4б-3). Имена, которые мост вообще предлагает у
     // этого канала, — это `cfg::DEFAULT_TOOLS`, двенадцать штук; поля, которым человек расширял их до сорока девяти или урезал
     // поштучно, больше нет.
     //
@@ -1388,15 +1412,15 @@ async fn handle_request(
         Route::ListRequest { id, line } => match stdin {
             Some(s) => {
                 // Список для фильтрации ответа ребёнка — `allowed`, то есть
-                // уже с учётом потолка «только чтение» на МОМЕНТ ЭТОГО
-                // запроса (не `tools` целиком): иначе под `read_only`
-                // ответ ребёнка фильтровался бы полным списком toml, и
-                // `cf_load` вернулся бы в `tools/list`, хотя вызвать его
-                // нельзя. Рядом едет приговор о наших инструментах — тем же
-                // правилом «на момент этого запроса» и по доводу у
-                // `for_project_files` выше: право «Запись данных» им и правда
-                // не писано, но своё у них есть, и список обязан спрашивать
-                // ту же дверь, что и вызов.
+                // уже с учётом права «Изменение информационной базы» на
+                // МОМЕНТ ЭТОГО запроса: без права он пуст, и `cf_load` в
+                // ответе ребёнка не выживет — показать то, что вызвать
+                // нельзя, список не вправе.
+                //
+                // Рядом едет приговор о наших инструментах каталога проекта —
+                // тем же правилом «на момент этого запроса» и по доводу у
+                // `for_project_files` выше: право у них своё, и спрашивать
+                // его список обязан у той же двери, что и вызов.
                 pending.lock().unwrap().insert(key(&id), (id, allowed.to_vec(), for_project_files));
                 forward_counted(s, &line, in_flight, reply_expected).await
             }
@@ -1423,7 +1447,7 @@ async fn handle_request(
             let text = if off {
                 refusal_text()
             } else if !may_alter {
-                VRUNNER_CEILING_TEXT.to_string()
+                vrunner_ceiling_text()
             } else {
                 format!("инструмент {tool} этот канал не предлагает")
             };
@@ -1983,7 +2007,150 @@ mod tests {
         assert!(why.contains("публикация"), "и следующая причина — именно она, по порядку стража: {why}");
     }
 
-    /// **Набор выводится из ребра СПРАШИВАЮЩЕГО, а не хозяина машины** (HIGH 2 круга по ревью 4б-3).
+    /// **Совет человеку — один на оба текста одного отказа** (M1 ревью 4б).
+    ///
+    /// Чем опасен случай: отказ на вызове и строка журнала при подъёме канала спрашивают ОДНУ дверь и ОДНО умение, а советовали
+    /// разное — журнал звал включить «Запись в базу», отказ звал выдать профиль. При отказе временной границей потолка первый совет
+    /// чинил, а второй нет; при отказе правом — наоборот. Человек читает то один, то другой и чинит не то.
+    ///
+    /// Проба держит связь, а не текст: совет берётся из одного источника, и оба его несут. Перепиши кто-нибудь один своими
+    /// словами — покраснеет.
+    #[test]
+    fn both_texts_of_one_refusal_give_the_same_advice() {
+        let on_call = vrunner_ceiling_text();
+        assert!(on_call.contains(ALTER_BASE_ADVICE), "отказ на вызове несёт общий совет: {on_call}");
+        // Строка журнала собирается у места (`pipe_jsonrpc`); здесь утверждается, что она берёт совет оттуда же, а не пишет свой.
+        let src = include_str!("bridge.rs");
+        let raise = src[src.find("pub async fn pipe_jsonrpc<S>(").expect("подпись на месте")..]
+            .split("\nasync fn handle_request(")
+            .next()
+            .expect("за подъёмом канала идёт разбор строки")
+            .to_string();
+        assert!(raise.contains("{ALTER_BASE_ADVICE}"), "и строка журнала берёт совет из того же одного источника:\n{raise}");
+        // Пока жива временная граница потолка, совет обязан называть ОБЕ причины — иначе половина читателей чинит не то.
+        assert!(on_call.contains("Запись в базу"), "граница жива — совет называет и пункт меню: {on_call}");
+        assert!(on_call.contains("Разработчик"), "и выданное право: {on_call}");
+    }
+
+    /// **Ключ `--access` следует за РЕБРОМ, а не за машиной** (HIGH 1 второго круга по ревью 4б-3).
+    ///
+    /// Чем опасен случай: набор инструментов уже выводился из ребра, а потолок записи по-прежнему брался у машины — и ребро,
+    /// которому выдано одно «Чтение данных», под машиной `read_write` давало ребёнку ПОЛНУЮ ЗАПИСЬ. Дверь тут не спасает и спасти
+    /// не может: вызовов `mcp-1c` мост не разбирает вовсе, ключ там единственная мера. Тот же потребитель, что дал HIGH в 4а.
+    ///
+    /// Стенд ставит расхождение нарочно: машина `read_write`, а на ребре одно чтение данных. Совпади они, проба молчала бы.
+    ///
+    /// Вторая половина — что машинный потолок остаётся ВЕРХНЕЙ границей, пока поле живо: права полные, машина закрыта, и ключ всё
+    /// равно `read_only`. Уходит она вместе с полем в 4б-4 — так же, как три пробы о самой границе.
+    #[test]
+    fn the_access_key_follows_the_edge_not_the_machine() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let cfg = test_cfg(); // машина `read_write`
+        let base = crate::access::base_of_card(&cfg.current().id());
+        let key_now = |kit: &Kit| -> String {
+            let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
+            let argv: Vec<String> =
+                mcp_command(&cfg, kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let at = argv.iter().position(|a| a == "--access").expect("--access среди аргументов");
+            argv[at + 1].clone()
+        };
+
+        // Ребру выдано одно чтение данных — записи у ребёнка быть не должно, как бы ни была открыта машина.
+        crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([crate::access::Ability::ReadData]))
+            .expect("выдача прав");
+        assert_eq!(key_now(&kit), "read_only", "машина открыта, а ребру запись не выдана — ребёнок пишет только по выданному");
+
+        // А с выданной записью — «читай-пиши»: граница сужает, но не запрещает выданное.
+        crate::access::grant_to_my_agents(dir.path(), base, crate::access::Profile::BusinessUser.abilities().unwrap())
+            .expect("выдача прав");
+        assert_eq!(key_now(&kit), "read_write", "запись выдана и машина открыта — обе половины сказали «можно»");
+
+        // И обратная половина: машина закрыта — ключ узкий при любых правах (временная граница, умирает с полем в 4б-4).
+        let closed = cfg.clone().with_access("read_only");
+        let allowed = crate::door::granted_for(&kit, &closed, &closed.current().id(), &me()).expect("права выданы");
+        let argv: Vec<String> =
+            mcp_command(&closed, &kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(argv.windows(2).any(|w| w == ["--access", "read_only"]), "закрытая машина — верхняя граница: {argv:?}");
+    }
+
+    /// **Требование совпадает с набором, который поднимется: непустота проверкой не была** (MEDIUM 2 второго круга по ревью).
+    ///
+    /// Чем опасен случай: ребро с одним «Обменом файлами проекта» непусто — и поднимался бизнес-набор, то есть чтение ДАННЫХ
+    /// доставалось тому, кому его не выдавали. Порог — «Чтение данных», и он один на оба набора: бизнес-набор читает данные по
+    /// определению, а у разработчика есть `execute_query` (замер 2.11).
+    #[test]
+    fn a_right_that_raises_no_toolset_raises_no_child() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let cfg = test_cfg();
+        let base = crate::access::base_of_card(&cfg.current().id());
+
+        for lone in [crate::access::Ability::ProjectFiles, crate::access::Ability::ReadConfiguration, crate::access::Ability::AlterBase] {
+            crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([lone])).expect("выдача прав");
+            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me())
+                .expect_err("чтения данных не выдано — поднимать нечего");
+            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{lone:?}: {refusal}");
+        }
+
+        // А с чтением данных — поднимается, и это та же одна проверка с другой стороны.
+        crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([crate::access::Ability::ReadData]))
+            .expect("выдача прав");
+        assert!(crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).is_ok(), "чтение данных — пол для подъёма");
+    }
+
+    /// **Гостю и дороге по адресу — МИНИМУМ, и только там, где база открыта** (MEDIUM 3 второго круга по ревью).
+    ///
+    /// Чем опасен случай: прежде им давался именованный профиль «Бизнес-пользователь», то есть и ЗАПИСЬ данных, — а выдать можно
+    /// только тому, кого опознал. Тождества у этих дорог нет вовсе, значит выдавать им нечего: остаётся одно чтение данных, и
+    /// `--access read_only` выходит следствием отсутствия записи, а не отдельным правилом.
+    ///
+    /// Вторая половина — что книга читается ПЕРЕД этим и для них: база без выдачи отказывает и минимуму.
+    #[test]
+    fn the_nameless_roads_get_the_minimum_and_only_where_the_base_is_open() {
+        let dir = crate::project::tempdir::Dir::new();
+        let kit = Kit::at(dir.path());
+        let cfg = test_cfg();
+        let base = crate::access::base_of_card(&cfg.current().id());
+        let nameless = [crate::access::Asker::ByAddress, crate::access::Asker::Unproven(iroh::SecretKey::from_bytes(&[61; 32]).public())];
+
+        for who in nameless.clone() {
+            let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
+            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+                .expect_err("база без выдачи отказывает и безымянной дороге");
+            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+        }
+
+        // **Выдано, но НЕ ТО**: у агентов владельца один обмен файлами проекта. Непустота проверкой тут не была бы — безымянная
+        // дорога получила бы чтение данных, которого не выдавали никому (поправка координатора). Это и есть клетка дефекта.
+        crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([crate::access::Ability::ProjectFiles]))
+            .expect("выдача прав");
+        for who in nameless.clone() {
+            let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
+            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+                .expect_err("чтения данных не выдавали никому — и безымянной дороге его взять неоткуда");
+            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+        }
+
+        // И объявление самого спрашивающего сужает так же: права у владельца полные, а сторона объявила у себя... нечего.
+        crate::access::grant_to_my_agents(dir.path(), base, crate::access::Ability::every()).expect("выдача прав");
+        for who in nameless.clone() {
+            let asking = crate::access::Asking { who, agreed: crate::access::Abilities::new() };
+            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+                .expect_err("спрашивающий сам не объявил чтения данных — выдавать нечего");
+            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+        }
+
+        // Владелец открыл базу — и даже на самом широком его наборе безымянной дороге достаётся одно чтение данных.
+        for who in nameless {
+            let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
+            let got = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking).expect("база открыта — минимум даётся");
+            assert_eq!(got, crate::access::Abilities::from([crate::access::Ability::ReadData]), "минимум и ничего сверх: {got:?}");
+            assert_eq!(crate::access::access_of(&got), "read_only", "записи в минимуме нет — и ключ узкий следствием");
+        }
+    }
+
+    /// **Набор выводится из ребра СПРАШИВАЮЩЕГО, а не хозяина машины** (HIGH 2 первого круга по ревью 4б-3).
     ///
     /// Чем опасен случай: ребёнок обслуживает и вызовы стороны, и гостя, и клиента по адресу, а набор брался у ребра `Holder::Me`.
     /// Шире прежнего от этого не становилось (до 4б-3 набор шёл из профиля карточки, тоже не из прав стороны), но в новой модели
@@ -2021,9 +2188,16 @@ mod tests {
         assert_ne!(mine, theirs, "расхождение в стенде настоящее, иначе проба молчала бы");
 
         // **И сборка команды спрашивает именно этого ответчика** — иначе выше проверялось бы устройство, которым никто не
-        // пользуется. Сторож здесь ТЕКСТОВЫЙ, и вот что он держит: сборка команды книгу не читает вовсе (принципала она не знает и
-        // знать не должна — набор приезжает доводом), а страж зовёт `granted_for`. Чего не держит: что `granted_for` отвечает верно
-        // — это меряют обе половины выше, функционально.
+        // пользуется.
+        //
+        // **Сторож ТЕКСТОВЫЙ, и о своей силе он говорит правду** (L ревью 4б: прежде он обещал «книгу не читает ВОВСЕ», а держал
+        // три написания). Держит он **замок от возврата трёх имён** в два названных тела — и только его. Обходится он легко, и
+        // обходы названы прямо: посредник (своя функция рядом, которая читает книгу, а здесь только зовётся), иное написание
+        // (`AccessBook :: granted` с пробелами, псевдоним через `use`), чтение через третий модуль. Доказательством тут было бы дело
+        // ТИПА — сборка, которой неоткуда взять ни каталог состояния, ни тождество, — а не текста; сегодня каталог у неё на руках
+        // (`kit` нужен ей для пути к бинарю), и запретить чтение формой нечем.
+        //
+        // Чего не держит вовсе: что `granted_for` отвечает верно — это меряют обе половины выше, функционально.
         let src = include_str!("bridge.rs");
         let body_of = |head: &str| {
             let from = src.find(head).unwrap_or_else(|| panic!("у «{head}» прежняя подпись"));
@@ -2945,7 +3119,7 @@ mod tests {
     /// остаются: у них своё право, «Обмен файлами проекта» (находка владельца 2.11 жива, только названа новым правом: граница
     /// проходит по предмету, и git в предмет этого канала не входит).
     ///
-    /// Прежде это держалось потолком записи и белым списком `[host] tools`; с задачи 4б-3 ни того гейта, ни списка нет, и стенд
+    /// Прежде это держалось потолком записи и белым списком имён в настройках; с задачи 4б-3 ни того гейта, ни списка нет, и стенд
     /// говорит ровно то, чем это стало: прав агентам не выдано (`rules(false, …)`).
     #[tokio::test]
     async fn tools_list_drops_only_the_host_tools_list_under_the_read_only_ceiling() {
@@ -2977,7 +3151,7 @@ mod tests {
         .await;
         assert_eq!(replies.len(), 1, "{raw}");
         assert_eq!(replies[0]["result"]["isError"], true, "{raw}");
-        assert_eq!(replies[0]["result"]["content"][0]["text"].as_str().unwrap(), VRUNNER_CEILING_TEXT, "{raw}");
+        assert_eq!(replies[0]["result"]["content"][0]["text"].as_str().unwrap(), vrunner_ceiling_text(), "{raw}");
         assert!(!raw.contains("child ran"), "до ребёнка вызов доходить не должен: {raw}");
     }
 
@@ -3013,7 +3187,7 @@ mod tests {
         assert_eq!(replies[0]["result"]["isError"], true, "{raw}");
         assert_eq!(
             replies[0]["result"]["content"][0]["text"].as_str().unwrap(),
-            VRUNNER_CEILING_TEXT,
+            vrunner_ceiling_text(),
             "право на ребре есть, а карточка запись запрещает — отказ обязан быть: {raw}"
         );
         assert!(!raw.contains("child ran"), "до ребёнка вызов доходить не должен: {raw}");
@@ -3039,7 +3213,7 @@ mod tests {
         .await;
         assert_eq!(replies.len(), 1, "{raw}");
         let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
-        for refusal in [NO_ACCESS_TEXT, PAUSED_TEXT, PROJECT_FILES_TEXT, VRUNNER_CEILING_TEXT] {
+        for refusal in [NO_ACCESS_TEXT.to_string(), PAUSED_TEXT.to_string(), PROJECT_FILES_TEXT.to_string(), vrunner_ceiling_text()] {
             assert_ne!(text, refusal, "запрет записи в базу каталога проекта не касается: {raw}");
         }
     }
@@ -3061,16 +3235,16 @@ mod tests {
         let refused = replies.iter().find(|r| r["id"] == 1).unwrap();
         assert_eq!(refused["result"]["isError"], true, "{raw}");
         let text = refused["result"]["content"][0]["text"].as_str().unwrap();
-        assert_eq!(text, VRUNNER_CEILING_TEXT, "{raw}");
+        assert_eq!(text, vrunner_ceiling_text(), "{raw}");
         assert!(!text.contains("1c-connect.toml"), "{raw}");
         assert_ne!(text, DISABLED_TEXT, "{raw}");
         assert!(!raw.contains("child ran"), "cf_load не должен был дойти до ребёнка: {raw}");
         // project_status исполнился (своей ошибкой на каталоге без git — см.
         // our_tool_runs_in_its_own_task_and_the_child_keeps_answering), а не
-        // отказан потолком: текст отказа потолка — ровно VRUNNER_CEILING_TEXT.
+        // отказан правом: текст отказа — ровно `vrunner_ceiling_text()`.
         let status = replies.iter().find(|r| r["id"] == 2).unwrap();
         assert_eq!(status["result"]["content"][0]["type"], "text", "{raw}");
-        assert_ne!(status["result"]["content"][0]["text"], VRUNNER_CEILING_TEXT, "{raw}");
+        assert_ne!(status["result"]["content"][0]["text"], vrunner_ceiling_text().as_str(), "{raw}");
     }
 
     #[tokio::test]

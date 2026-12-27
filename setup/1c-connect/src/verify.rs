@@ -1325,7 +1325,7 @@ pub fn cheap(ctx: &Ctx, ports: PortUse, sessions: usize) -> Vec<Check> {
         }
     }
     // Профиль — вторая ось того же отсева, и стоит она тем же одним местом (довод — в `for_the_developer`).
-    if !crate::folder::developer(h.toolset().unwrap_or("business")) {
+    if !works_as_developer_now(ctx) {
         v.retain(|c| !for_the_developer(&c.what));
     }
     v
@@ -1480,7 +1480,18 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
     if h.base_is_here() {
         facts.extend([publication, extension, descriptor, web_check]);
     }
-    arrange(facts, h.base_is_here(), crate::folder::developer(h.toolset().unwrap_or("business")))
+    arrange(facts, h.base_is_here(), works_as_developer_now(ctx))
+}
+
+/// Работают ли агенты этой машины по текущей карточке как разработчик — для отсева разработческих фактов.
+///
+/// Порог один на программу (`access::works_as_developer`), а права берутся с ребра: поля карточки у них больше нет (задача 4б-3).
+/// **Беда чтения книги — «не разработчик», и это фейл-клоузд по-здешнему:** набор фактов тогда УЖЕ, то есть человеку покажут
+/// меньше, а не наговорят лишнего про инструменты, которых у него может не быть.
+fn works_as_developer_now(ctx: &Ctx) -> bool {
+    crate::access::granted_here(ctx.kit.state(), &ctx.cfg.current().id())
+        .map(|allowed| crate::access::works_as_developer(&allowed))
+        .unwrap_or(false)
 }
 
 /// Раскладка набора по фиксированным местам (`order`) — отдельной функцией,
@@ -1697,23 +1708,32 @@ mod tests {
         assert!(!report.contains("секрет_базы_2"), "{report}");
     }
 
+    /// Каталог состояния, в книге рёбер которого права агентам ВЫДАНЫ профилем «Разработчик» — один на процесс.
+    ///
+    /// Профиль назван вслух и прежде: образец описывает машину РАЗРАБОТЧИКА (своя папка исходников, своя база), и набор у неё
+    /// полный; без этого из набора законно ушли бы факты разработчика (`for_the_developer`), а тесты ниже проверяют не это, а
+    /// состав и порядок полного набора. С задачи 4б-3 профиль живёт не в карточке, а на ребре — значит и назвать его надо там,
+    /// настоящим писателем (`access::grant_to_my_agents`), а не присвоением поля.
+    fn granted_state_dir() -> std::path::PathBuf {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("verify-test-granted-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("каталог состояния стенда");
+            let base = crate::access::base_of_card(&crate::cfg::filled_for_test().current().id());
+            let allowed = crate::access::Profile::Developer.abilities().expect("состав профиля");
+            crate::access::grant_to_my_agents(&dir, base, allowed).expect("выдача прав агентам стенда");
+            dir
+        })
+        .clone()
+    }
+
     fn test_ctx(mode: &str) -> Ctx {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().mode = mode.to_string();
-        // Профиль назван вслух: образец описывает машину РАЗРАБОТЧИКА (своя папка исходников, своя база), и набор у неё полный.
-        // Без этой строки профиль пуст, то есть бизнес-пользователь, и из набора законно ушли бы факты разработчика
-        // (`for_the_developer`) — тесты ниже проверяют не это, а состав и порядок полного набора.
-        cfg.current_mut().profile = "developer".to_string();
         // Адрес среды задан полем и ведёт на закрытый локально порт: провал
         // мгновенный, как в ops_host::gitea_probe_on_a_closed_port_is_down.
         let sink: common::Sink = std::sync::Arc::new(|_: common::Event| {});
-        Ctx {
-            kit: common::kit::Kit::at(std::env::temp_dir().join(format!("verify-test-missing-kit-{}", std::process::id()))),
-            cfg,
-            dry_run: true,
-            sink,
-            prompt: Box::new(common::AlwaysDefault),
-        }
+        Ctx { kit: common::kit::Kit::at(granted_state_dir()), cfg, dry_run: true, sink, prompt: Box::new(common::AlwaysDefault) }
     }
 
     #[test]
@@ -1879,8 +1899,10 @@ mod tests {
         let kept: Vec<&str> = order().into_iter().filter(|n| names.contains(n)).collect();
         assert_eq!(kept, names, "порядок оставшихся фактов не меняется");
 
+        // Бизнес-пользователь — это каталог состояния, в котором прав разработчика НЕ выдано: профиля как поля карточки больше
+        // нет, и подменить его присвоением нельзя (задача 4б-3). Каталога этого не существует вовсе — книга рёбер пуста.
         let mut ctx = test_ctx("tunnel");
-        ctx.cfg.current_mut().profile = String::new();
+        ctx.kit = common::kit::Kit::at(std::env::temp_dir().join("verify-test-no-rights-dir"));
         let got: Vec<String> = cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect();
         for gone in [PROJECT, ANALYZER, EDITOR_MCP] {
             assert!(!got.iter().any(|w| w == gone), "«{gone}» в наборе бизнес-пользователя: {got:?}");

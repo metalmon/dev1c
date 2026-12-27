@@ -6,7 +6,7 @@
 //!
 //! **Книгу спрашивают о двух разных вещах, и спрашивают порознь.**
 //!
-//! «Можно ли» собирается переходником от живых настроек (`from_live`) и отвечает по старым носителям — `cfg::Connection` (поля `mode`, `role`, `base_here`, `profile`, `tools`, `write`) и `enrolled::Book`. Порядок сноса назван в замысле, раздел 11; стороны переезжают сюда задачей 6, вместе со смертью переходника.
+//! «Можно ли» собирается переходником от живых настроек (`from_live`) поверх книги рёбер с диска. **Права агентов этого компьютера переехали сюда уже** (задача 4б-3): их дом — `access.toml`, ребро `Holder::Me`, и переходник их не производит вовсе. По старым носителям отвечают ещё СТОРОНЫ — `cfg::Connection` (поля `mode`, `role`, `base_here`, `write`) и `enrolled::Book`; они переезжают задачей 6, вместе со смертью переходника. Порядок сноса назван в замысле, раздел 11.
 //!
 //! **Выданный код доступа переехал уже — и он здесь ЕДИНСТВЕННЫЙ** (задача 3, замысел, раздел 3, «Код — не вещь»). Код — это недородившееся ребро (`Holder::Awaited`): выдача пишет его (`issue_code`), ввод вписывает держателя и снимает ребро (`redeem`), истечение выбрасывает его при чтении. Отдельного хранилища кодов больше нет ни одного: `codes::Codes` остался буфером ПОКАЗА на один запуск и ни на один вопрос не отвечает, а тикеты книги зачислений сняты целиком.
 //!
@@ -131,6 +131,28 @@ impl Profile {
         }
     }
 
+    /// Машинное слово профиля — то, которым его называет щелчок в окне (`gui::save::set_profile`). `None` у `Custom`: остаток не
+    /// выбирают, и слова у него нет.
+    ///
+    /// **Слова здесь те же два, которыми прежде звалось поле карточки** (`developer`, `business`), и это не совпадение: щелчок в
+    /// списке — тот же самый, человек тех же слов в файле больше не видит, а в коде они остались одной парой на обе дороги.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Profile::Developer => Some("developer"),
+            Profile::BusinessUser => Some("business"),
+            Profile::Custom => None,
+        }
+    }
+
+    /// Обратная дорога к `word`. Неизвестное слово — `None`, и зовущий отказывает им словами, а не подставляет умолчание: молчаливый
+    /// откат на бизнес-набор скрыл бы опечатку ровно там, где человек раздаёт права.
+    ///
+    /// Стоит рядом с прямой по тому же доводу, что у ссылки «подключена»: разъедься они, щелчок писал бы не тот набор, имя которого
+    /// показал.
+    pub fn of_word(word: &str) -> Option<Profile> {
+        [Profile::Developer, Profile::BusinessUser].into_iter().find(|p| p.word() == Some(word))
+    }
+
     /// Имя профиля словами человека — ЕДИНСТВЕННЫЙ сказатель этих трёх слов на программу.
     ///
     /// Слова из словаря замысла (раздел 9) и взяты целиком: «Бизнес-пользователь», а не «Пользователь», потому что в той же панели есть поле «Пользователь» — учётная запись информационной базы.
@@ -148,6 +170,52 @@ impl Profile {
 /// **Сравнение РАВЕНСТВОМ, а не вложением.** Набор, который шире «Бизнес-пользователя» на одно право, — это уже не он: иначе «Разработчик» назывался бы бизнес-пользователем (он включает чтение данных целиком), и человек читал бы на экране имя уже того набора, который у него на руках.
 ///
 /// Перебор по двум именам — сознательная мелочь, тем же доводом, что перебор по базам в `can`: имён два, и своего указателя им не надо.
+/// Права, выданные агентам этого компьютера к базе ЭТОЙ карточки, — короткая дорога для тех, у кого на руках карточка, а не номер.
+///
+/// Отдельной функцией, потому что зовущих шесть и все шесть делают одни и те же два шага (`base_of_card`, затем `my_agents`):
+/// шесть одинаковых пар разошлись бы на первой же правке, а разойтись им тут нельзя — это был бы доступ, прочитанный не о той базе.
+///
+/// **Приговора «можно ли» здесь нет.** Отвечает его дверь, и она одна; это — выданное, прочитанное для показа и для сборки команды
+/// (довод целиком у `AccessBook::my_agents`). Беда чтения доезжает отказом: подставить пустой набор за зовущего эта функция не
+/// вправе, он сам решает, фейл-клоузд ему или сказать словами.
+pub fn granted_here(state_dir: &Path, card: &crate::cfg::CardId) -> Result<Abilities, String> {
+    Ok(AccessBook::granted(state_dir)?.my_agents(base_of_card(card)))
+}
+
+/// Какой набор инструментов поднимать дочернему `mcp-1c` для этих прав доступа — значение ключа `--toolset`.
+///
+/// **Набор разработчика ровно тогда, когда в правах есть «Чтение конфигурации»** (решение координатора 27.12.2026 по рекомендации исполнителя). Это вывод, а не вкус:
+///
+/// - предмет права называет СЕРВЕР СО СВОИМ НАБОРОМ, а не аннотация инструмента (довод целиком у `Ability`): бизнес-набор — данные, набор разработчика — конфигурация и метаданные;
+/// - все восемь инструментов набора разработчика ЧИТАЮЩИЕ (замер 27.12.2026). Значит ключом к ним служит именно право чтения конфигурации, а не изменения;
+/// - «Изменение информационной базы» без чтения конфигурации поэтому даёт бизнес-набор, и ничего не теряет: инструменты, грузящие конфигурацию, живут у vrunner (`cf_load`), а его вызовы судит дверь поштучно.
+///
+/// **Выводить из имени профиля нельзя, и это отвергнутая развилка.** Имя само вычисляется из набора (`profile_of`), то есть вывод из имени был бы выводом из вывода, и на «настраиваемом» он просто рвётся: бизнес-пользователь, которому включили изменение базы, стал настраиваемым и навсегда остался бы с бизнес-набором.
+///
+/// **Дыра, которую это оставляет, ИЗМЕРЕНА, а не предположена** (замер 2.11): наборы `mcp-1c` НЕ ПЕРЕСЕКАЮТСЯ. Держатель, которому выдали и «Чтение данных», и «Чтение конфигурации», получит набор разработчика и **молча потеряет бизнес-чтения** — остатки по складу он не спросит. Для названных профилей это и есть замысел (у «Разработчика» бизнес-чтений нет вовсе, у «Бизнес-пользователя» нет конфигурации), и терять там нечего; настоящая потеря — только у «настраиваемого», собранного из обеих осей сразу. Чинится она не здесь: честный выход — поднимать на такой поток ДВУХ детей, по одному на набор, и это за пределами задачи 4б. Выбор между потерей и двумя детьми — владельца.
+///
+/// **Ключ при этом пер-держательский по устройству, а не по случайности:** дочерний мост поднимается НА ПОТОК, а не на базу — `session::Session::serve` зовут четыре входа, и каждый собирает свою команду со своими ключами. Набор одного держателя поэтому ничьего чужого не отнимает.
+pub fn toolset_of(allowed: &Abilities) -> &'static str {
+    if works_as_developer(allowed) {
+        "developer"
+    } else {
+        "business"
+    }
+}
+
+/// Работает ли держатель с этими правами как РАЗРАБОТЧИК — один порог на всю программу.
+///
+/// Спрашивают его трое, и об одном: сборка команды ребёнка (`toolset_of` выше), слова о каталоге проекта — «папка исходников»
+/// против «папки документов» (`folder::label`, `gui::panel::folder_label`) — и состав кнопок вкладки с отсевом фактов
+/// (`gui::panel::tools_actions`, `verify::for_the_developer`). Вопрос у них один («разработчик ли это»), и ответ обязан быть один:
+/// разойдись они, человек читал бы «папка документов» у того, кому подняли набор разработчика.
+///
+/// **Порог — «Чтение конфигурации», и довод целиком у `toolset_of`.** Имя профиля сюда не годится по той же причине: оно само
+/// вычисляется из набора, и на «настраиваемом» рвётся.
+pub fn works_as_developer(allowed: &Abilities) -> bool {
+    allowed.contains(&Ability::ReadConfiguration)
+}
+
 pub fn profile_of(allowed: &Abilities) -> Profile {
     [Profile::Developer, Profile::BusinessUser]
         .into_iter()
@@ -459,6 +527,30 @@ impl AccessBook {
     ///
     /// **Миграций нет.** Старые ключи отвергаются с называнием новых: `deny_unknown_fields` на обеих записях рисует в отказе и неизвестное имя, и список тех, что здесь ждут. В проде никого, живой файл один — владельца.
     pub fn open(state_dir: &Path, store: &crate::secrets::Store) -> Result<AccessBook, String> {
+        Self::read(state_dir, Some(store))
+    }
+
+    /// **Та же книга, но без баз: одни рёбра.** Читает её тот, кому нужны ПРАВА, а не поля запуска, — дверь (через переходник) и
+    /// те, кто показывает выданное агентам этого компьютера.
+    ///
+    /// **Зачем отдельный вход, а не `open` с хранилищем на руках.** Распечатывать пароли всех баз ради вопроса о наборе умений
+    /// значит трогать то, о чём не просили, и делать это на КАЖДЫЙ вызов инструмента: хранилище у двери пришлось бы ещё и собирать
+    /// (`secrets::Store::system` ходит к системному хранилищу ключей). Тот же разбор и тот же довод уже стоят у `read_book_file` —
+    /// три потребителя кода доступа не ходят через `AccessBook` ровно поэтому.
+    ///
+    /// **Строки `[[base]]` при этом ОТБРАСЫВАЮТСЯ, и это сказано прямо.** Сегодня их в файле не бывает вовсе — базы называют
+    /// настройки, и в книгу их кладёт переходник (`from_live`). Придут они задачей 5 — и к тому же дню уйдёт переходник (задача 6),
+    /// то есть этот вход обязан будет либо принять хранилище, либо исчезнуть. Остались `[[base]]`, а здесь по-прежнему отброс —
+    /// значит про это забыли, и база с паролем молча не доедет до запуска 1С.
+    ///
+    /// Разбор рёбер, отказы, отсев истёкших кодов и гашение висячей ссылки — те же самые и тем же кодом, что у `open`: второго
+    /// чтения одного файла в модуле не заводится.
+    pub fn granted(state_dir: &Path) -> Result<AccessBook, String> {
+        Self::read(state_dir, None)
+    }
+
+    /// Общее тело обоих чтений. `store` — `None` у того, кому базы не нужны (довод целиком у `granted`).
+    fn read(state_dir: &Path, store: Option<&crate::secrets::Store>) -> Result<AccessBook, String> {
         let path = state_dir.join(FILE);
         // **Замок берётся и на чтение — тем же одним правилом, что у соседей** (`enrolled::Book::open`, `enrolled_to`) и у чтения
         // кода (`awaiting`). Без перезаписи: `write_atomic` заменяет файл переименованием, и читатель видит либо целый старый, либо
@@ -470,7 +562,11 @@ impl AccessBook {
         let file = read_book_file(&path)?;
 
         let mut undecryptable = Vec::new();
-        let bases: Vec<Base> = file.base.into_iter().map(|row| row.into_base(store, &mut undecryptable)).collect();
+        let bases: Vec<Base> = match store {
+            Some(store) => file.base.into_iter().map(|row| row.into_base(store, &mut undecryptable)).collect(),
+            // Базы спросившему не нужны — и распечатывать их пароли незачем (довод целиком у `granted`).
+            None => Vec::new(),
+        };
 
         // Номер записи у каждого ребра ОДИН и считается здесь — по порядку строк в файле, до всякого отсева. Человек, которого отказ посылает
         // к записи, смотрит в ФАЙЛ, и второй счёт (по месту в отфильтрованной памяти) послал бы его не туда: истёкший код выше по файлу
@@ -518,6 +614,27 @@ impl AccessBook {
     /// Все рёбра книги, включая недородившиеся (выданные коды) и чужие базы.
     pub fn edges(&self) -> &[Edge] {
         &self.edges
+    }
+
+    /// **Какие права выданы агентам ЭТОГО компьютера к этой базе.** Пусто — не выдано ничего, и это фейл-клоузд: нет ребра — нет и
+    /// доступа.
+    ///
+    /// Спрашивают это те, кто ПОКАЗЫВАЕТ и СОБИРАЕТ, а не те, кто судит: окно — имя профиля в карточке (`profile_of`), сборка
+    /// команды дочернего `mcp-1c` — ключ `--toolset` (`toolset_of`). Приговор «можно ли» спрашивают не здесь, а у двери, и она
+    /// одна: этот набор — не второй ответчик, а то же самое выданное, прочитанное для показа.
+    ///
+    /// Поиск ключом пары, а не перебором, — тем же одним указателем, которым ключуется вся книга.
+    pub fn my_agents(&self, base: BaseId) -> Abilities {
+        let Some(&at) = self.index.get(&EdgeKey::Mine(base, Identity::Me)) else {
+            return Abilities::new();
+        };
+        match &self.edges[at] {
+            Edge::Mine { holder: Holder::Me { allowed }, .. } => allowed.clone(),
+            // Недостижимо по устройству ключа: `EdgeKey::Mine(_, Identity::Me)` даёт только `Edge::Mine` с держателем `Me`
+            // (`Edge::key`). Ветви стоят не для порядка, а потому что `_` в этом модуле запрещён, и пустой набор здесь —
+            // фейл-клоузд, как и всюду в этой книге.
+            Edge::Mine { holder: Holder::Party { .. } | Holder::Awaited { .. }, .. } | Edge::Theirs { .. } => Abilities::new(),
+        }
     }
 
     /// К какой базе подключены агенты. Копией, а не ссылкой: дальний конец чужого ребра — строка (`Edge::Theirs::their_base`), и
@@ -1201,6 +1318,18 @@ pub fn reach_of(
 ///
 /// **3. Отказ чтения — это ОТКАЗ В ДОСТУПЕ, а не «да».** Книги из негодного файла не бывает вовсе: `AccessBook::open` отдаёт отказ, а не пустую книгу, и дороги от беды чтения к приговору `Yes` в этом модуле нет ни одной. Зовущий, у которого книга не прочиталась, обязан отвечать отказом — приговора у него на руках нет.
 ///
+/// **Ребро `Holder::Me` он больше НЕ производит, и это главная правка задачи 4б-3.** Права моих агентов живут в `access.toml`
+/// рёбрами, и дом у них один: производи их ещё и здесь — у моего набора стало бы два дома, расходящихся молча при первом же щелчке.
+/// Поэтому книга приезжает сюда уже прочитанной из файла (довод `granted` у самого довода), а переходник добавляет к ней только то,
+/// что умеют назвать старые носители: базы, рёбра СТОРОН и ссылку «в работе».
+///
+/// **Нет ребра `Me` — агентам этой базы не разрешено, фейл-клоузд** (решение координатора 27.12.2026). Это не калечение, а
+/// названный случай замысла (раздел 13, «Агентам доступ не предоставлен»): книга начинает пустой, и владелец выдаёт права щелчком
+/// по одному разу на базу. Доверие себе не выдаётся кодом, оно ставится щелчком.
+///
+/// **Два источника у двери — это не две меры, потому что факты РАЗНЫЕ:** мой набор живёт только в файле, набор стороны — только в
+/// старых носителях, и в каждый миг у факта один дом. Тот же разбор уже применён к кодам доступа задачей 3.
+///
 /// **Зачисления — довод НЕОБЯЗАТЕЛЬНЫЙ, и это не удобство.** Тождеству «агенты этого компьютера» зачисления не нужны вовсе: его ребро строится из настроек. Требуй переходник книгу допуска всегда, и негодный `enrolled.toml` снимал бы доступ и у местных агентов — связь молчаливая и ничем не оправданная (находка ревью). `None` значит «про стороны не спрашивают», а не «сторон нет».
 ///
 /// **`admitted` — ДОКАЗАТЕЛЬСТВО допуска, и запасной путь по нему узок тремя условиями здесь и четвёртым у двери** (Critical и HIGH ревью задачи 2, находка ревью задачи 2б).
@@ -1235,22 +1364,21 @@ pub fn reach_of(
 /// звонка git-инструменты на такой карточке отвечают отказом двери.
 ///
 /// **Чего он НЕ берёт и почему.**
-/// - Прав доступа сверх трёх, которые старые носители умеют назвать. Чтение данных есть у всякого ребра — так ведёт себя сегодняшний мост; запись берётся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения и выгрузки конфигурации здесь нет: сегодня их решает белый список `[host] tools`, а он становится набором умений в задаче 4 — выдумывать соответствие «инструмент → умение» раньше срока значило бы завести вторую меру того, что та задача и переносит.
+/// - Прав доступа сверх тех, что старые носители умеют назвать, и речь теперь ТОЛЬКО о СТОРОНАХ: чтение данных есть у всякого ребра — так вёл себя мост; запись данных и изменение базы берутся у действующего права карточки (`Cfg::may_write` — единственное место, где складываются потолок машины и слово карточки; почему изменение базы идёт тем же словом, сказано у `allowed_by`); обмен файлами проекта есть там, где у карточки есть каталог проекта. Чтения конфигурации здесь нет: старые носители о нём не говорят ничего, и выдумывать его за человека значило бы расширить замок. Придёт оно с настоящей книгой сторон, задачей 6.
 /// - Выданных кодов (`Holder::Awaited`). И не возьмёт никогда: код — не зовущий, у двери его не спрашивают, и ветвь `Holder::Awaited` в `can` недостижима по устройству ключа. Коды лежат в своём файле (`issue_code`, `redeem`) и в переходник не попадают вовсе — иначе у одного отношения завелось бы два носителя там, где второй никому не нужен.
+///
+/// **`granted` — книга, прочитанная из `access.toml`, и она же дом рёбер `Holder::Me`.** Приезжает доводом, а не читается здесь,
+/// по двум причинам сразу: хранилище секретов есть у зовущего, а не у переходника, и беда чтения обязана становиться ОТКАЗОМ у
+/// того, кто спрашивает, — приговора из непрочитанного файла не бывает (`AccessBook::open`). Пустая книга тут законна: это первый
+/// запуск, и прав не выдано ещё никому.
 pub fn from_live(
+    granted: AccessBook,
     cfg: &crate::cfg::Cfg,
     enrolled: Option<&crate::enrolled::Book>,
     admitted: Option<&crate::peer::Admitted>,
     partners: Option<&crate::enrolled::Partners>,
 ) -> AccessBook {
-    let mut book = AccessBook {
-        path: None,
-        bases: Vec::new(),
-        edges: Vec::new(),
-        index: HashMap::new(),
-        working: Working::None,
-        undecryptable: Vec::new(),
-    };
+    let mut book = granted;
     let current = cfg.current().id();
     let mut working = Working::None;
     for c in cfg.connections.iter() {
@@ -1295,7 +1423,10 @@ pub fn from_live(
             configuration: c.configuration.clone(),
             project: c.project.clone(),
         });
-        book.put_edge(Edge::Mine { base, holder: Holder::Me { allowed: allowed_by(mine, &c.project) } });
+        // Ребра `Holder::Me` здесь нет и больше не будет: его дом — `access.toml`, и оно уже приехало в `granted` (довод у
+        // заголовка). Выдай его переходник заодно — у моего набора стало бы два дома, и щелчок владельца молча перекрывался бы
+        // выведенным из карточки.
+        //
         // Условие ровно то, какое мерит живой приём: база здесь (правило 1 выше). Отдельного вопроса про сочетание карточки тут
         // нет нарочно — живой приём его не задаёт, и задай его книга, пара B осталась бы без инструментов целиком.
         if let Some(enrolled) = enrolled {
@@ -1364,6 +1495,15 @@ pub(crate) fn allowed_by(may_write: bool, project: &str) -> Abilities {
     let mut allowed = Abilities::from([Ability::ReadData]);
     if may_write {
         allowed.insert(Ability::WriteData);
+        // **Изменение информационной базы идёт ТЕМ ЖЕ одним словом старых носителей, и это равенство замка, а не щедрость**
+        // (задача 4б-3, находка прогона). Канал vrunner судился правом записи и закрывал ровно то, что меняет базу — загрузку
+        // конфигурации, тесты, обслуживание; с разделением осей он судится четвёртым правом. Не выдай его здесь — и зачисленная
+        // сторона, которой владелец запись РАЗРЕШИЛ, потеряла бы канал целиком: замок стал бы уже прежнего, а шаг плана обязан
+        // оставлять программу не шире и не уже.
+        //
+        // Чтения конфигурации тут по-прежнему нет: старые носители о нём не говорят ничего, а выдумывать его за человека значило
+        // бы расширить замок. Придёт оно вместе с настоящей книгой сторон (задача 6).
+        allowed.insert(Ability::AlterBase);
     }
     if !project.is_empty() {
         allowed.insert(Ability::ProjectFiles);
@@ -1503,6 +1643,33 @@ pub fn issue_code(state_dir: &Path, base: BaseId, allowed: Abilities, secret: &[
     mutate(&state_dir.join(FILE), |file| {
         douse(file, base);
         file.edge.push(EdgeRow::Awaited { base, code_hash, good_until, allowed });
+    })
+}
+
+/// **Выдать права доступа агентам ЭТОГО компьютера к этой информационной базе** — единственная дорога, которой ребро `Holder::Me`
+/// попадает в файл (задача 4б-3: набор умений переехал на ребро, и дом у него один).
+///
+/// **Правит СТРОКУ под замком, а не пишет книгу целиком.** `AccessBook::save` замещает файл перечитанным снимком, и её докстрока
+/// называет спусковой крючок прямо: первый же продуктовый зовущий обязан это пересмотреть. Вот он — и пересмотр здесь такой:
+/// писателем стала правка одной строки, тем же приёмом и по тому же доводу, что у выданного кода (`issue_code`). Иначе щелчок
+/// «выдать права» затирал бы код, выданный тем временем другим процессом, целиком и молча: у файла правда два писателя, окно и
+/// подкоманда, и живут они одновременно.
+///
+/// **Замена, а не вторая строка.** Выдать права тому же держателю второй раз — это правка выданного; накопись две строки, файл стал
+/// бы нечитаемым для собственного чтения (оно такой отвергает), то есть программа заперла бы себя сама. Тот же разбор у `put_edge`.
+///
+/// **Пустой набор снимает ребро, а не пишет «ничего нельзя».** Это не удобство: ребро есть — доступ предоставлен, ребра нет —
+/// не предоставлен, и строка «предоставлен, но ни на что» была бы третьим состоянием между ними. Экран за это отвечает словами
+/// («Агентам этого компьютера доступ к базам не предоставлен»), а не пустым списком прав.
+///
+/// **Кто зовёт.** Выбор профиля в карточке окна (`gui::save::set_profile`, там цена и срок жизни этого пути). Второго зовущего нет
+/// и до экрана не будет.
+pub fn grant_to_my_agents(state_dir: &Path, base: BaseId, allowed: Abilities) -> Result<(), String> {
+    mutate(&state_dir.join(FILE), move |file| {
+        file.edge.retain(|row| !matches!(row, EdgeRow::Me { base: had, .. } if *had == base));
+        if !allowed.is_empty() {
+            file.edge.push(EdgeRow::Me { base, allowed });
+        }
     })
 }
 
@@ -1657,6 +1824,18 @@ mod tests {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
+    /// Книга переходника, собранная ТОЙ ЖЕ дорогой, какой её собирает дверь: сперва рёбра с диска (`granted`), потом живые
+    /// настройки поверх. Пробе не приходится помнить порядок, а подменить чтение файла нечем — каталог у каждой свой.
+    fn live(
+        dir: &std::path::Path,
+        cfg: &crate::cfg::Cfg,
+        enrolled: Option<&crate::enrolled::Book>,
+        admitted: Option<&crate::peer::Admitted>,
+        partners: Option<&crate::enrolled::Partners>,
+    ) -> AccessBook {
+        from_live(AccessBook::granted(dir).expect("книга рёбер стенда"), cfg, enrolled, admitted, partners)
+    }
+
     /// Срок, который наверняка ещё не вышел, — чтобы проба про форму кода не падала от хода часов.
     fn long_from_now() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600
@@ -1700,10 +1879,9 @@ mod tests {
         assert_eq!(profile_of(&Abilities::new()), Profile::Custom);
         assert_eq!(profile_of(&Ability::every()), Profile::Custom, "полный набор шире разработчика на запись данных");
 
-        // Слова — из словаря замысла (раздел 9). **Второй сказатель двух из них в дереве сегодня ЕСТЬ** — `gui::panel::profile_label`
-        // по мёртвому полю `Connection::profile`; он уходит разрезом 4б-3 вместе с самим полем, и до тех пор это честно названная
-        // вторая мера, а не недосмотр. Сторожа на единственность сказателя здесь нет, и заводить его раньше, чем уйдёт второй,
-        // значило бы завести заведомо красную пробу.
+        // Слова — из словаря замысла (раздел 9), и сказатель у них с задачи 4б-3 ОДИН: второй (`gui::panel::profile_label`) ушёл
+        // вместе с полем карточки. Сторожа на единственность здесь нет нарочно — он был бы текстовым запретом на три строки по
+        // всему дереву, а они законно стоят в пробах и в прозе; держит единственность то, что брать их больше неоткуда.
         assert_eq!(Profile::Custom.said(), "настраиваемый");
         assert_eq!(Profile::Developer.said(), "Разработчик");
         assert_eq!(Profile::BusinessUser.said(), "Бизнес-пользователь");
@@ -2352,35 +2530,57 @@ allowed = ["read_data"]
         assert_eq!(book.working(), Working::None, "отказ ничего не меняет");
     }
 
-    /// Переходник берёт у живых настроек базу этого компьютера — и ребро для агентов этого компьютера вместе с ней.
+    /// **Права агентов этого компьютера живут в ФАЙЛЕ, и переходник их не производит** (задача 4б-3).
     ///
-    /// Чем опасен случай: это единственная дорога, которой книга сегодня наполняется, и пока её нет, «можно ли» спрашивать не у
-    /// чего. Набор у `Я` обязан нести запись ровно тогда, когда её несёт действующее право карточки (`Cfg::may_write`): разойдись
-    /// они — и агенты этого компьютера получили бы «да» на запись там, где человек её запретил.
+    /// Чем опасен случай: до этой задачи ребро `Я` выводилось из карточки (`Cfg::may_write` плюс каталог проекта), и выводилось на
+    /// каждое решение. Оставь переходник эту строку — у набора умений стало бы ДВА дома, и выведенное из карточки молча перекрывало
+    /// бы щелчок владельца: он выдаёт права в окне, а дверь отвечает по полям toml. Это ровно тот разряд дефектов, который весь
+    /// план и сносит.
+    ///
+    /// Проба меряет обе половины одним стендом и строит положение тем же путём, каким его строит продукт: сперва книга пуста — и
+    /// агентам отказ фейл-клоузд; потом права выдаются НАСТОЯЩИМ писателем (`grant_to_my_agents`, он же стоит за щелчком в окне) —
+    /// и те же вопросы получают «да». Своего состояния она не изобретает: ни одного `Edge` руками не кладётся.
+    ///
+    /// Базы при этом берутся у настроек по-прежнему: они переезжают задачей 5, а не этой.
     #[test]
-    fn the_adapter_gives_each_base_of_this_computer_an_edge_for_my_agents() {
+    fn my_agents_have_no_access_until_it_is_granted_in_the_book() {
         let dir = stand("from-live-mine", "");
         let cfg = a_cfg(true, "read_write");
         let enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
-        let book = from_live(&cfg, Some(&enrolled), None, None);
 
-        assert_eq!(book.bases().len(), 1, "база этого компьютера одна — её и взяли");
-        assert_eq!(book.bases()[0].name, "Бухгалтерия");
-        assert_eq!(book.can(&Identity::Me, book.bases()[0].id, Ability::ReadData, &Ability::every()), Verdict::Yes);
-        assert_eq!(
-            book.can(&Identity::Me, book.bases()[0].id, Ability::WriteData, &Ability::every()),
-            Verdict::Yes,
-            "карточка разрешает запись"
+        let empty = live(&dir, &cfg, Some(&enrolled), None, None);
+        assert_eq!(empty.bases().len(), 1, "база этого компьютера одна — её настройки и называют");
+        assert_eq!(empty.bases()[0].name, "Бухгалтерия");
+        let base = empty.bases()[0].id;
+        for what in Ability::EVERY {
+            assert_eq!(
+                empty.can(&Identity::Me, base, what, &Ability::every()),
+                Verdict::NoAccess,
+                "прав не выдали — ребра нет, и приговора нет ни на одно умение: {what:?}"
+            );
+        }
+        assert!(
+            !empty.edges().iter().any(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })),
+            "переходник ребро моих агентов не производит ни при каких настройках карточки"
         );
 
-        let no_write = from_live(&a_cfg(true, "read_only"), Some(&enrolled), None, None);
+        // Настоящий писатель, тот же, что стоит за щелчком по профилю в окне.
+        grant_to_my_agents(&dir, base, Profile::Developer.abilities().expect("состав")).expect("выдача прав");
+        let granted = live(&dir, &cfg, Some(&enrolled), None, None);
+        assert_eq!(granted.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::Yes);
         assert_eq!(
-            no_write.can(&Identity::Me, no_write.bases()[0].id, Ability::WriteData, &Ability::every()),
+            granted.can(&Identity::Me, base, Ability::WriteData, &Ability::every()),
             Verdict::NotAllowed(Ability::WriteData),
-            "запрет карточки обязан доехать до набора: иначе рядом с книгой осталась бы вторая мера права записи"
+            "у «Разработчика» записи ДАННЫХ нет — состав набора доезжает до приговора как есть, без добавок переходника"
         );
+        assert_eq!(granted.my_agents(base), Profile::Developer.abilities().expect("состав"), "прочитано ровно то, что выдали");
 
-        let elsewhere = from_live(&a_cfg(false, "read_write"), Some(&enrolled), None, None);
+        // Пустой набор снимает ребро целиком: «предоставлен, но ни на что» — третье состояние, которого не бывает.
+        grant_to_my_agents(&dir, base, Abilities::new()).expect("отзыв прав");
+        let revoked = live(&dir, &cfg, Some(&enrolled), None, None);
+        assert_eq!(revoked.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
+
+        let elsewhere = live(&dir, &a_cfg(false, "read_write"), Some(&enrolled), None, None);
         assert!(elsewhere.bases().is_empty(), "базы на другом компьютере записью не бывает вовсе — только дальним концом ребра");
     }
 
@@ -2397,7 +2597,7 @@ allowed = ["read_data"]
         let key = a_key(31);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None, None);
+        let book = live(&dir, &cfg, Some(&enrolled), None, None);
 
         let base = book.bases()[0].id;
         assert_eq!(book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::Yes);
@@ -2426,7 +2626,7 @@ allowed = ["read_data"]
         let key = a_key(41);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None, None);
+        let book = live(&dir, &cfg, Some(&enrolled), None, None);
         let base = book.bases()[0].id;
 
         let agreed = agreed_now(crate::wire::Ceiling::ReadOnly);
@@ -2454,7 +2654,7 @@ allowed = ["read_data"]
         let key = a_key(42);
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         enrolled.enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let book = from_live(&cfg, Some(&enrolled), None, None);
+        let book = live(&dir, &cfg, Some(&enrolled), None, None);
         let base = book.bases()[0].id;
 
         assert_eq!(
@@ -2554,7 +2754,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         assert!(empty.of(&dialling.current().id()).is_empty(), "пара B записи о стороне не производит — на ней проба и стоит");
 
         let dialled = proof_of(key, &dialling, true);
-        let book = from_live(&dialling, Some(&empty), Some(&dialled), None);
+        let book = live(&dir, &dialling, Some(&empty), Some(&dialled), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2573,7 +2773,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         );
 
         let elsewhere = a_cfg(false, "read_write");
-        let far = from_live(&elsewhere, Some(&empty), Some(&proof_of(key, &elsewhere, true)), None);
+        let far = live(&dir, &elsewhere, Some(&empty), Some(&proof_of(key, &elsewhere, true)), None);
         assert!(far.bases().is_empty(), "базы на другом компьютере как записи не бывает вовсе");
         assert_eq!(far.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
         assert_eq!(far.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
@@ -2601,9 +2801,9 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         let mut first = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
         first.enroll(&card, key, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
-        let base = from_live(&cfg, Some(&first), Some(&accepted), None).bases()[0].id;
+        let base = live(&dir, &cfg, Some(&first), Some(&accepted), None).bases()[0].id;
         assert_eq!(
-            from_live(&cfg, Some(&first), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            live(&dir, &cfg, Some(&first), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::Yes,
             "до отзыва сторона работает — иначе проба мерила бы не отзыв"
         );
@@ -2612,7 +2812,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         second.revoke(&card, key).expect("отзыв");
         let fresh = crate::enrolled::Book::open(&dir).expect("книга перечитана, как её перечитывает дверь");
         assert_eq!(
-            from_live(&cfg, Some(&fresh), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
+            live(&dir, &cfg, Some(&fresh), Some(&accepted), None).can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
             "отзыв обязан доехать и при живом доказательстве: записи нет, а принимали мы — значит это отзыв, а не пара B"
         );
@@ -2643,7 +2843,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
             )
             .expect("зачисление владельца базы");
 
-        let book = from_live(&elsewhere, Some(&enrolled), None, None);
+        let book = live(&dir, &elsewhere, Some(&enrolled), None, None);
         assert!(book.bases().is_empty(), "чужой базы как записи не бывает вовсе — только дальний конец ребра");
         let reach = reach_of(&elsewhere, Some(&enrolled), None, &elsewhere.current().id());
 
@@ -2690,8 +2890,12 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         // Текущей становится ВТОРАЯ карточка, а доказательство выдано для первой.
         two.current = "Торговля".into();
         let for_the_first = crate::peer::Admitted::for_test(key, crate::cfg::CardId::from_name("Бухгалтерия"), true);
+        // Ссылка «подключена» стоит только на ЖИВОЕ ребро (`stands`), а ребро моих агентов живёт теперь в книге (задача 4б-3) —
+        // значит правами текущей базы стенд обязан распорядиться сам, тем же настоящим писателем, что и продукт. Без этого проба
+        // падала бы не на том, что проверяет: подключать агентов было бы не к чему вовсе.
+        grant_to_my_agents(&dir, base_of_card(&two.current().id()), Profile::Developer.abilities().expect("состав")).expect("выдача");
 
-        let book = from_live(&two, Some(&empty), Some(&for_the_first), None);
+        let book = live(&dir, &two, Some(&empty), Some(&for_the_first), None);
         let Working::Mine(base) = book.working() else { panic!("подключены агенты обязаны быть к текущей карточке") };
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2716,7 +2920,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
             .enroll(&dialling.current().id(), key, "ноутбук", true, crate::wire::Side::WithBase, None)
             .expect("зачисление ДРУГОЙ стороны");
 
-        let book = from_live(&dialling, Some(&enrolled), Some(&proof_of(key, &dialling, true)), None);
+        let book = live(&dir, &dialling, Some(&enrolled), Some(&proof_of(key, &dialling, true)), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2737,7 +2941,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let cfg = a_cfg(true, "read_write");
         let key = a_key(50);
 
-        let book = from_live(&cfg, Some(&empty), Some(&proof_of(key, &cfg, false)), None);
+        let book = live(&dir, &cfg, Some(&empty), Some(&proof_of(key, &cfg, false)), None);
         let base = book.bases()[0].id;
         assert_eq!(
             book.can(&Identity::Key(key), base, Ability::ReadData, &Ability::every()),
@@ -2759,16 +2963,21 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
     /// половина этого правила, которая живёт в переходнике: ни книга, ни допуск сами по себе не значат «сторонам разрешено».
     #[test]
     fn without_a_book_and_without_an_admitted_stream_there_are_no_parties() {
+        let dir = stand("from-live-no-parties", "");
         let cfg = a_cfg(true, "read_write");
-        let book = from_live(&cfg, None, None, None);
-        let base = book.bases()[0].id;
+        let base = base_of_card(&cfg.current().id());
+        // Права агентам этой машины выданы настоящим писателем: без них «можно ли» отвечало бы «нет доступа» всем сразу, и проба
+        // не отличала бы «стороне не разрешено» от «не разрешено никому».
+        grant_to_my_agents(&dir, base, Profile::Developer.abilities().expect("состав")).expect("выдача прав");
+
+        let book = live(&dir, &cfg, None, None, None);
         assert_eq!(book.can(&Identity::Me, base, Ability::ReadData, &Ability::every()), Verdict::Yes);
         assert_eq!(book.can(&Identity::Key(a_key(46)), base, Ability::ReadData, &Ability::every()), Verdict::NoAccess);
         assert!(book.edges().iter().all(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })), "рёбер стороны при этом нет");
 
         // И с доказательством на руках, но без книги зачислений, запасной путь не срабатывает: проверить, что записи нет, нечем, а
         // «не спрашивали» не значит «нет».
-        let blind = from_live(&cfg, None, Some(&proof_of(a_key(46), &cfg, true)), None);
+        let blind = live(&dir, &cfg, None, Some(&proof_of(a_key(46), &cfg, true)), None);
         assert!(blind.edges().iter().all(|e| matches!(e, Edge::Mine { holder: Holder::Me { .. }, .. })));
     }
 

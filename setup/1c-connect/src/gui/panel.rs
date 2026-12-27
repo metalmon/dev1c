@@ -1202,7 +1202,7 @@ pub fn tools_subject(cfg: &cfg::Cfg) -> String {
 ///
 /// Расширение — ОДНО действие из двух по состоянию: нет в базе — «Установить», есть — «Снять». Предлагать оба разом значит спрашивать
 /// человека о том, что программа и так знает.
-pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str, base_here: bool) -> Vec<gui::Which> {
+pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, developer: bool, base_here: bool) -> Vec<gui::Which> {
     use gui::Which::{Export, Import, Install, Sync, Uninstall};
     let installed = facts.iter().find(|c| c.what == crate::verify::EXTENSION).map(|c| c.outcome() != common::check::Outcome::Bad);
     // **Состав кнопок — по профилю, и это починка того, из-за чего задача начата.**
@@ -1217,7 +1217,7 @@ pub fn tools_actions(facts: &[Check], primary: Option<gui::Which>, toolset: &str
     //
     // «Установить расширение» и «Снять расширение» отпадают сами: они выбираются по факту расширения, а факта чужой базы в наборе
     // больше нет (`verify::about_the_base`) — `installed` приходит `None`, и ни одна из двух не предлагается.
-    let mut out = if crate::folder::developer(toolset) && base_here { vec![Sync, Export, Import] } else { vec![Sync] };
+    let mut out = if developer && base_here { vec![Sync, Export, Import] } else { vec![Sync] };
     match installed {
         Some(true) => out.push(Uninstall),
         Some(false) => out.push(Install),
@@ -3484,20 +3484,19 @@ pub(crate) fn sync_card_topology(cx: &mut App, name: &str) {
 /// «Адрес публикации», а запись уже считала его показанным — и уносила в toml
 /// значение поля, которого карточка человеку не показывала.
 ///
-/// **`profile` — пятая ось** (живой прогон 9.11, находка владельца: «на
-/// разработчика нельзя переключить»). Человек щёлкал «Разработчик» в
-/// выпадающем списке — в файл ложился `profile = "developer"`
-/// (`save::set_profile`), а открытая карточка продолжала показывать
-/// «Бизнес-пользователь» и «Папка документов» вместо «Папка исходников»:
-/// обе подписи читают `self.original.toolset()` (`panel::link_card`), а
-/// `self.original` без этой строки профиля не видел вовсе — той же бедой,
-/// что уже была Critical прошлого круга починки у `role`/`mode`/`base_here`.
+/// **Пятой оси — профиля — здесь больше нет, и дыры от этого не осталось.**
+/// Живой прогон 9.11 нашёл её так: человек щёлкал «Разработчик», в файл
+/// ложился `profile = "developer"`, а открытая карточка показывала
+/// «Бизнес-пользователь», потому что `self.original` этой правки не видел.
+/// С задачи 4б-3 профиль не поле карточки вовсе — он выводится из прав на
+/// ребре (`Ui::allowed`, снимок книги рёбер), и обновляется этот снимок там
+/// же, где снимок настроек (`gui::adopt_cfg`), а не переносом по полю. То
+/// есть беда закрыта не строкой здесь, а тем, что переносить стало нечего.
 pub fn adopt_topology(original: &mut Connection, fresh: &Connection) {
     original.role = fresh.role.clone();
     original.mode = fresh.mode.clone();
     original.base_here = fresh.base_here;
     original.publication = fresh.publication.clone();
-    original.profile = fresh.profile.clone();
 }
 
 /// Запустить действие «Проекта», спросив, если оно отнимает уже сделанное
@@ -3553,22 +3552,13 @@ pub fn shown_base_url(host: &Connection) -> &str {
 /// проекта» верна только для первого, а бухгалтеру говорит о том, чего у неё
 /// нет.
 ///
-/// Порог: всё, что не `developer`, —
-/// бизнес-пользователь — так же решает `Cfg::toolset` (пусто ⇒ `business`), и
-/// третьей подписи для нераспознанного значения мы не выдумываем.
-/// Слова и порог живут в `folder`, не здесь: их спрашивает и обмен папкой, который работает в сборке без окна. Пока они стояли тут,
+/// Слова живут в `folder`, не здесь: их спрашивает и обмен папкой, который работает в сборке без окна. Пока они стояли тут,
 /// бек повторил бы их литералом — две меры на один вопрос.
-pub fn folder_label(toolset: &str) -> &'static str {
-    crate::folder::label_big(crate::folder::developer(toolset))
-}
-
-/// Профиль словами человека. Пара к `folder_label`, порог тот же.
-pub fn profile_label(toolset: &str) -> &'static str {
-    if toolset.trim() == "developer" {
-        "Разработчик"
-    } else {
-        "Бизнес-пользователь"
-    }
+///
+/// Порог «это разработчик» сюда приезжает доводом и считается одним сказателем на программу
+/// (`access::works_as_developer`): права живут на ребре, и спроси окно порог по-своему — завёлся бы второй ответ.
+pub fn folder_label(developer: bool) -> &'static str {
+    crate::folder::label_big(developer)
 }
 
 /// Слово переключателя «Это соединение» — первый вопрос карточки (спека,
@@ -3722,7 +3712,7 @@ fn masked_password(password: &str) -> &'static str {
 /// правки (`field("http://localhost/Buh", shown_base_url(&host), …)`), а не
 /// сырой `c.base_url`: иначе читатель значения разошёлся бы с читателем
 /// видимости на той же оси «выведенный адрес не выдумываем».
-fn card_pairs(c: &Connection) -> Vec<CardPair> {
+fn card_pairs(c: &Connection, allowed: &crate::access::Abilities) -> Vec<CardPair> {
     let shown = shown_fields(c);
     let mut out = vec![CardPair::new("Это соединение", role_switch_label(c)).prose()];
 
@@ -3744,15 +3734,12 @@ fn card_pairs(c: &Connection) -> Vec<CardPair> {
     if let Some(label) = publication_switch_label(c) {
         out.push(CardPair::new("Публикация базы", label).prose());
     }
-    // Опечатка в `profile` — умолчание «business», тем же приёмом, что у
-    // `role()`/`toolset()` выше: неизвестное значение читается как
-    // умолчание, а не роняет чтение карточки. Одно значение на обе пары
-    // (`Профиль` и подпись «Папки документов» ниже) — `toolset()` не читают
-    // здесь дважды.
-    let toolset = c.toolset().unwrap_or("business");
-    out.push(CardPair::new("Профиль", profile_label(toolset)).prose());
+    // Имя профиля и подпись каталога проекта выводятся из ПРАВ на ребре, а не из поля карточки (задача 4б-3): поля больше нет, а
+    // имя профиля не хранится вовсе — его считает `access::profile_of`. Пустой набор (прав не выдали, книга не прочиталась)
+    // читается как «настраиваемый», и это честно: именованным набором он не является.
+    out.push(CardPair::new("Профиль", crate::access::profile_of(allowed).said()).prose());
     if shown.contains(&"project") {
-        out.push(CardPair::new(folder_label(toolset), c.project.clone()).wrap());
+        out.push(CardPair::new(folder_label(crate::access::works_as_developer(allowed)), c.project.clone()).wrap());
     }
     out
 }
@@ -3762,8 +3749,10 @@ fn card_pairs(c: &Connection) -> Vec<CardPair> {
 /// числа, проза — обычным начертанием, `Row::prose`). Порядок и видимость
 /// пар решает только `card_pairs` — здесь нет второго условия ни для одной
 /// из них.
-pub fn card_rows(c: &Connection) -> Rows {
-    card_pairs(c).into_iter().fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
+pub fn card_rows(c: &Connection, allowed: &crate::access::Abilities) -> Rows {
+    card_pairs(c, allowed)
+        .into_iter()
+        .fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
 }
 
 /// Есть ли у карточки папка, которую вообще можно открыть. Закон окна
@@ -3866,8 +3855,12 @@ fn edit_menu(c: &Connection) -> Menu {
 ///
 /// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
 /// докстроку импорта вверху).
-pub fn read_card(c: &Connection, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> okta_ui::Panel {
-    okta_ui::Panel::new(c.name.clone()).crumb("Соединение").menu(card_menu(c, on_edit)).child(card_rows(c))
+pub fn read_card(
+    c: &Connection,
+    allowed: &crate::access::Abilities,
+    on_edit: impl Fn(&mut Window, &mut App) + 'static,
+) -> okta_ui::Panel {
+    okta_ui::Panel::new(c.name.clone()).crumb("Соединение").menu(card_menu(c, on_edit)).child(card_rows(c, allowed))
 }
 
 /// Какой вид показывает тело вкладки «Связь» — чистая функция от того же,
@@ -3974,8 +3967,8 @@ const PANEL_BODY_HEIGHT: f32 = 501.0;
 /// `window::height_on` считает высоту окна: число умножить на измеренную
 /// константу. `#[cfg(test)]` — тем же доводом, что у `ROW_HEIGHT` выше.
 #[cfg(test)]
-fn estimated_card_height(c: &Connection) -> f32 {
-    card_pairs(c).len() as f32 * ROW_HEIGHT
+fn estimated_card_height(c: &Connection, allowed: &crate::access::Abilities) -> f32 {
+    card_pairs(c, allowed).len() as f32 * ROW_HEIGHT
 }
 
 /// Имена полей формы правки, В ПОРЯДКЕ ПОКАЗА — задача 7, шаг 1 брифа
@@ -3998,7 +3991,7 @@ fn estimated_card_height(c: &Connection) -> f32 {
 /// блоком и у `link_card`/`edit_card` (строится до цикла по группам), и у
 /// `card_pairs` чтения (первая пара списка, без условия).
 #[cfg(test)]
-fn edit_field_names(c: &Connection) -> Vec<&'static str> {
+fn edit_field_names(c: &Connection, developer: bool) -> Vec<&'static str> {
     let mut out = vec!["Это соединение"];
     for g in card_view(c, shown_fields(c), None, None) {
         match g {
@@ -4015,7 +4008,7 @@ fn edit_field_names(c: &Connection) -> Vec<&'static str> {
             // `link_card`) — не второй словарь имён.
             Group::Project => {
                 out.push("Профиль");
-                out.push(folder_label(c.toolset().unwrap_or("business")));
+                out.push(folder_label(developer));
             }
             // `with_permissions: false` выше — `card_view` эти варианты
             // в список не кладёт, см. докстроку функции; ветка жива, чтобы
@@ -4115,9 +4108,8 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
         base_here: true,
         // Поля для правки роли в окне тоже нет (её заводят будущие задачи
         // плана «Модель соединений»): пусто, и `save_host` переносит её из
-        // текущих параметров той же строкой, что `profile`.
+        // текущих параметров той же строкой, что `mode`.
         role: String::new(),
-        profile: String::new(),
         base_path: v("base_path", &f.base_path),
         // Поля в окне нет: версию платформы правят в toml, и `save_host`
         // переносит её из текущих параметров, как `tools` и `mode`.
@@ -4129,10 +4121,11 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
         // определённое, правит toml, и `save_host` переносит его значение из
         // текущих параметров, не затирая.
         configuration: String::new(),
-        // Той же причиной, что у configuration выше: поля в окне нет, набор
-        // инструментов правят в toml, и `save_host` переносит его из
-        // текущих параметров.
-        toolset: String::new(),
+        // Уехавших ключей в собранной окном карточке не бывает вовсе: имя профиля и белый список стали правами доступа и живут в
+        // книге рёбер (задача 4б-3). `None` тут значит «такой строки нет», и запись её в файл не вернёт.
+        moved_toolset: None,
+        moved_profile: None,
+        moved_tools: None,
         // Поля в окне тоже нет: потолок записи правит пункт меню значка
         // «Запись в базу» (`gui::tray`), и `save_host` переносит его из
         // текущих параметров той же строкой, что `mode`/`publication`.
@@ -4145,7 +4138,6 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
         base_url: crate::cfg::full_base_url(&v("base_url", &f.base_url)),
         dump: String::new(),
         project: v("project", &f.project),
-        tools: Vec::new(),
         mode: String::new(),
         publication: String::new(),
         http_port: None,
@@ -4922,7 +4914,10 @@ impl Panel {
         // ЦВЕТ подписи — то есть окно решало за орган, как выглядит нехватка.
         // Теперь отдаёт признак, а красит сам `Field::needed`.
         let wants = |key: &str| wanted.iter().any(|f| f.key() == key);
-        let toolset = c.toolset().unwrap_or("business").to_string();
+        // Права агентов этой машины — снимок книги рёбер (`Ui::allowed`, там довод, почему снимок). Из них выводятся обе подписи,
+        // которые прежде читались у поля карточки: имя профиля и имя каталога проекта (задача 4б-3).
+        let allowed = cx.global::<Ui>().allowed.clone();
+        let developer = crate::access::works_as_developer(&allowed);
         let f = &self.fields;
         // Цвет текста поля — тот же токен, что красит `Input` (`input_style`
         // внутри `gpui-component`: не наш, не публичный, а потому видимый
@@ -5198,24 +5193,31 @@ impl Panel {
                     // человека (находка 28).
                     // Строится ЗДЕСЬ, а не заранее: обход групп не доказывает компилятору, что эта ветвь одна, и значение,
                     // собранное выше, считалось бы перемещаемым дважды. Содержание прежнее, слово в слово.
+                    // **Выбрать можно только ИМЕНОВАННЫЙ набор, а показано — настоящее имя набора.** «Настраиваемый» в списке не
+                    // стоит: это имя остатка, а не выбор (`access::Profile`), — но если набор правлен поштучно (руками в книге
+                    // рёбер, а до экрана прав иначе и некак), сверху честно написано «настраиваемый», и щелчок по любому из двух
+                    // имён заменит набор целиком. Поштучные переключатели приходят с экраном «Доступ», и тогда этот список
+                    // уступит им место.
                     let profile_field = sel_row(
                         "profile",
                         "Профиль",
-                        profile_label(&toolset).into(),
-                        ["business", "developer"]
+                        crate::access::profile_of(&allowed).said().into(),
+                        [crate::access::Profile::BusinessUser, crate::access::Profile::Developer]
                             .into_iter()
                             .map(|profile| {
                                 let name = name.clone();
+                                // Оба названных профиля слово имеют — `None` бывает только у остатка, а его в списке нет.
+                                let word = profile.word().unwrap_or_default();
                                 let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                                    answer_card(cx, &name, Question::Profile, profile)
+                                    answer_card(cx, &name, Question::Profile, word)
                                 });
-                                (SharedString::from(profile_label(profile)), act)
+                                (SharedString::from(profile.said()), act)
                             })
                             .collect(),
                     );
                     col = col.child(profile_field);
                     let button = pick("pick-project", f.project.clone(), cx);
-                    col = col.child(path_row(folder_label(&toolset).to_string(), wants("project"), &f.project, button));
+                    col = col.child(path_row(folder_label(developer).to_string(), wants("project"), &f.project, button));
                 }
                 // Код для той стороны и кто уже зачислен — последним блоком карточки:
                 // поля человек правит, а это он читает и передаёт. Что показывать,
@@ -6126,7 +6128,7 @@ impl Panel {
                         }),
                     )
                 });
-                read_card(&selected, |_window, cx| {
+                read_card(&selected, &cx.global::<Ui>().allowed.clone(), |_window, cx| {
                     if let Some(panel) = cx.global::<Ui>().panel.clone() {
                         panel.update(cx, |this, cx| {
                             this.expanded = true;
@@ -6381,15 +6383,16 @@ impl Panel {
                 // расширения ниже — решает чистая `tools_connection_banner`,
                 // отрисовка её слова не трогает.
                 let subject = tools_subject(&ui.cfg);
-                let toolset = ui.cfg.toolset().unwrap_or("business");
-                let developer = crate::folder::developer(toolset);
+                // Порог «это разработчик» — из прав на ребре (снимок `Ui::allowed`), одним сказателем на программу
+                // (`access::works_as_developer`). Поля карточки у профиля больше нет (задача 4б-3).
+                let developer = crate::access::works_as_developer(&ui.allowed);
                 // Оба набора — у сущности готовности, и читает их отрисовка
                 // напрямую: это и есть то чтение, ради которого переезд
                 // затевался (кадр от неё теперь зависит, и `notify` из
                 // `Ev::Kit`/`apply_facts` перерисует вкладку сам).
                 let f = gui::readiness(cx);
                 let primary = gui::project_primary(&f.facts, developer);
-                let actions = tools_actions(&f.facts, primary, toolset, ui.cfg.current().base_is_here());
+                let actions = tools_actions(&f.facts, primary, developer, ui.cfg.current().base_is_here());
                 let facts = fact_rows(&project_facts(tab_facts(&f.facts, &f.kit_facts)));
                 // Карточки git («репозиторий», «неотправленных коммитов», «последняя отправка») — рассказ о выгрузке исходников,
                 // которой у бизнес-пользователя нет: та же ось, что у фактов набора (`verify::for_the_developer`) и у состава
@@ -6554,8 +6557,7 @@ impl Panel {
             }
             gui::Tab::Tools => {
                 let ui = cx.global::<Ui>();
-                let which =
-                    gui::project_primary(&gui::readiness(cx).facts, crate::folder::developer(ui.cfg.toolset().unwrap_or("business")));
+                let which = gui::project_primary(&gui::readiness(cx).facts, crate::access::works_as_developer(&ui.allowed));
                 // Набора ещё нет — предложить нечего, и СЛОТ ПУСТ (`which`
                 // равно `None` ниже не рисует кнопку вовсе). Прежде здесь
                 // стояли «Выключено» и «Проверяю…» — надписи в виде запертой
@@ -6931,7 +6933,7 @@ mod tests {
         can_save, card, card_menu, card_pairs, copied, delete_on_confirm, delete_question_text, dial_card, dialling_block,
         edit_field_names, enroll_facts, estimated_card_height, estimated_edit_height, fact_rows, fields_differ, folder_label, found_text,
         has_project_folder, issue_code, leave_question, link_menu, link_view, live_code, local_access, main_button, mark_of, mark_of_kind,
-        masked_password, neighbours_to_turn_off, new_agent_key, nothing_to_show, op_question, pastes_a_code, pick_face, profile_label,
+        masked_password, neighbours_to_turn_off, new_agent_key, nothing_to_show, op_question, pastes_a_code, pick_face,
         project_facts, project_menu, project_rows, publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint,
         should_turn_off_current, shown_base_url, shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions,
         tools_subject, undecryptable_line, AgentRow, Agents, Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, LinkView, Mark,
@@ -6971,13 +6973,27 @@ mod tests {
         }
     }
 
+    /// Права агентов для проб ВИДА — именованные наборы целиком, у самого продукта.
+    ///
+    /// Состав не пишется литералом: сказатель состава один (`access::Profile`), и своя копия в пробе разошлась бы с ним при первой
+    /// же правке набора (задача 4б-3).
+    fn dev_rights() -> crate::access::Abilities {
+        crate::access::Profile::Developer.abilities().expect("у именованного профиля состав есть")
+    }
+
+    /// Он же для бизнес-пользователя — им пользуются пробы состава и порядка пар: прежде они шли на пустом профиле карточки, то
+    /// есть ровно на этом наборе, и подписи в них от этой правки не обязаны меняться.
+    fn business_rights() -> crate::access::Abilities {
+        crate::access::Profile::BusinessUser.abilities().expect("у именованного профиля состав есть")
+    }
+
     /// Порядок и состав пар самой плотной карточки — дословно по замыслу
     /// (раздел «Карточка связи»). Падает, подмени `card_pairs` порядок
     /// любых двух соседних пар местами — `assert_eq!` на `Vec` сравнивает
     /// позиционно, не по множеству.
     #[test]
     fn the_dense_card_has_nine_pairs_in_the_designs_order() {
-        let names: Vec<&str> = card_pairs(&dense_card()).iter().map(|p| p.what).collect();
+        let names: Vec<&str> = card_pairs(&dense_card(), &business_rights()).iter().map(|p| p.what).collect();
         assert_eq!(
             names,
             vec![
@@ -7003,11 +7019,11 @@ mod tests {
     #[test]
     fn the_address_row_only_shows_up_for_a_webserver_publication() {
         let auto = Connection { publication: "auto".into(), ..dense_card() };
-        let names: Vec<&str> = card_pairs(&auto).iter().map(|p| p.what).collect();
+        let names: Vec<&str> = card_pairs(&auto, &dev_rights()).iter().map(|p| p.what).collect();
         assert!(!names.contains(&"Адрес публикации"), "публикация «auto» — своего адреса не несёт: {names:?}");
 
         let webserver = dense_card();
-        let names: Vec<&str> = card_pairs(&webserver).iter().map(|p| p.what).collect();
+        let names: Vec<&str> = card_pairs(&webserver, &dev_rights()).iter().map(|p| p.what).collect();
         assert!(names.contains(&"Адрес публикации"), "публикация «webserver» обязана показать адрес: {names:?}");
     }
 
@@ -7015,7 +7031,7 @@ mod tests {
     /// моноширинное, а путь — моноширинный.
     #[test]
     fn prose_values_are_not_monospaced_and_a_path_is() {
-        let pairs = card_pairs(&dense_card());
+        let pairs = card_pairs(&dense_card(), &dev_rights());
         let topology = pairs.iter().find(|p| p.what == "Это соединение").expect("вопрос про топологию есть у любой карточки");
         assert!(topology.prose, "ответ про топологию — проза, а не моноширинный технический текст");
 
@@ -7029,7 +7045,7 @@ mod tests {
     #[test]
     fn a_lone_connection_has_no_second_side_row() {
         let alone = Connection { name: "Соло".into(), mode: "local".into(), ..Connection::default() };
-        let names: Vec<&str> = card_pairs(&alone).iter().map(|p| p.what).collect();
+        let names: Vec<&str> = card_pairs(&alone, &dev_rights()).iter().map(|p| p.what).collect();
         assert!(!names.contains(&"База и агенты"), "у «всё на одной машине» второй стороны нет, и вопрос про неё не задаётся");
         assert!(names.contains(&"Публикация базы"), "база здесь и у одиночной карточки — переключатель публикации остаётся");
     }
@@ -7048,7 +7064,7 @@ mod tests {
             publication: "webserver".into(),
             ..Connection::default()
         };
-        let names: Vec<&str> = card_pairs(&there).iter().map(|p| p.what).collect();
+        let names: Vec<&str> = card_pairs(&there, &dev_rights()).iter().map(|p| p.what).collect();
         for hidden in ["База", "Пользователь базы", "Пароль", "Адрес публикации", "Публикация базы"]
         {
             assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
@@ -7079,11 +7095,11 @@ mod tests {
     fn the_densest_card_reading_fits_the_panel_body() {
         let dense = dense_card();
         assert_eq!(
-            card_pairs(&dense).len(),
+            card_pairs(&dense, &dev_rights()).len(),
             9,
             "оценка высоты построена на девяти полях замысла (после Important 3) — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
         );
-        let height = estimated_card_height(&dense);
+        let height = estimated_card_height(&dense, &dev_rights());
         assert!(
             height <= PANEL_BODY_HEIGHT,
             "высота чтения {height} перевалила за тело панели {PANEL_BODY_HEIGHT} — прокрутки у панели нет, и новая пара обрежется молча"
@@ -7108,7 +7124,7 @@ mod tests {
     /// находку её стоило бы менее прямо).
     #[test]
     fn edit_form_has_the_designs_fields_in_order_and_no_name_field() {
-        let names = edit_field_names(&dense_card());
+        let names = edit_field_names(&dense_card(), false);
         assert_eq!(
             names,
             vec![
@@ -7187,7 +7203,7 @@ mod tests {
             "меню карточки не пустое — два пункта идут всегда (править, удалить), а папка у этой карточки пуста, третий (открыть папку) не в счёт"
         );
 
-        let panel = read_card(&no_folder, |_, _| {});
+        let panel = read_card(&no_folder, &dev_rights(), |_, _| {});
         assert!(
             !panel.shows_foot(),
             "подвала у чтения нет вовсе — ни хода назад, ни действия (`on_back`/`action` не заданы), иначе получили бы второй подвал поверх `foot_actions`"
@@ -8385,9 +8401,10 @@ mod tests {",
 
     #[test]
     fn dirty_ignores_dump_tools_and_base_url_but_sees_a_changed_field() {
-        let saved = Connection { dump: "C:\\proj\\src".into(), tools: vec!["x".into()], ..Connection::default() };
-        // Поля «Адрес публикации» в окне нет — `host_of` отдаёт его пустым.
-        let shown = Connection { dump: String::new(), tools: Vec::new(), base_url: String::new(), ..saved.clone() };
+        let saved = Connection { dump: "C:\\proj\\src".into(), ..Connection::default() };
+        // Поля «Адрес публикации» в окне нет — `host_of` отдаёт его пустым. Белого списка инструментов нет вовсе с задачи 4б-3:
+        // сравнивать по нему больше нечего, и «грязность» о нём не спрашивает.
+        let shown = Connection { dump: String::new(), base_url: String::new(), ..saved.clone() };
         assert!(!fields_differ(&shown, &saved, "tunnel", "auto"));
         let edited = Connection { db_user: "Админ".into(), ..shown.clone() };
         assert!(fields_differ(&edited, &saved, "tunnel", "auto"));
@@ -8602,12 +8619,9 @@ mod tests {",
     /// без неё карточка после смены публикации из значка не отращивала
     /// «Адрес публикации», а запись уже считала его показанным.
     ///
-    /// Четвёртое — `profile`, пятая ось (живой прогон 9.11, находка
-    /// владельца): человек щёлкает «Разработчик», в файл ложится
-    /// `profile = "developer"`, а без этой строки карточка продолжала
-    /// показывать «Бизнес-пользователь» и «Папка документов» — обе подписи
-    /// (`profile_label`/`folder_label`, `panel::link_card`) читают
-    /// `self.original.toolset()`, то есть ровно эту ось.
+    /// Пятой оси — профиля — здесь больше нет: с задачи 4б-3 он не поле карточки, а имя набора прав на ребре, и доезжает до
+    /// экрана снимком книги рёбер (`Ui::allowed`, обновляется в `gui::adopt_cfg`), а не переносом по полю. Живой прогон 9.11
+    /// нашёл тогда настоящую беду, и закрыта она теперь не строкой здесь, а тем, что переносить стало нечего.
     #[test]
     fn adopt_topology_touches_only_the_axes_not_the_typed_fields() {
         let mut original = Connection {
@@ -8615,7 +8629,6 @@ mod tests {",
             role: "accept".into(),
             base_here: true,
             publication: "auto".into(),
-            profile: "business".into(),
             db_user: "ещё не сохранено".into(),
             ..Default::default()
         };
@@ -8624,7 +8637,6 @@ mod tests {",
             role: "dial".into(),
             base_here: false,
             publication: "webserver".into(),
-            profile: "developer".into(),
             db_user: "с диска".into(),
             ..Default::default()
         };
@@ -8635,7 +8647,6 @@ mod tests {",
         assert_eq!(original.role, "dial");
         assert!(!original.base_here);
         assert_eq!(original.publication, "webserver", "публикация — такая же ось состава полей, как режим");
-        assert_eq!(original.profile, "developer", "профиль — пятая ось: от него подпись кнопки и подпись поля папки");
         assert_eq!(original.db_user, "ещё не сохранено", "текстовые поля — не ось этой функции, их не трогаем");
     }
 
@@ -8833,25 +8844,12 @@ mod tests {",
     /// только один — не мешаем второму, иначе подсказка встанет рядом с
     /// настоящими фактами и будет спорить с ними.
     ///
-    /// Строка-пояснение под профилем (`profile_note`, «задаётся в файле
-    /// параметров») снята задачей 9 плана «Модель соединений» вместе с этой
-    /// проверкой: с профилем как полем карточки фраза лжёт (менять его
-    /// будет окно в плане интерфейса, а не файл параметров), а сам
-    /// `profile_label` остаётся и проверяется ниже.
-    #[test]
-    fn the_profile_label_follows_the_profile() {
-        assert_eq!(profile_label("developer"), "Разработчик");
-        assert_eq!(profile_label("business"), "Бизнес-пользователь");
-        assert_eq!(profile_label(""), "Бизнес-пользователь", "пусто — умолчание Cfg::toolset");
-        assert_eq!(profile_label("мусор"), "Бизнес-пользователь", "нераспознанное показывает умолчание");
-    }
-
+    /// Своего словаря имён профиля у окна больше нет: `profile_label` снята задачей 4б-3, и три слова говорит один сказатель на
+    /// программу (`access::Profile::said`, свой сторож у него же). Осталась подпись каталога проекта — её порог приезжает доводом.
     #[test]
     fn the_folder_label_follows_the_profile() {
-        assert_eq!(folder_label("developer"), "Папка исходников");
-        assert_eq!(folder_label("business"), "Папка документов");
-        assert_eq!(folder_label(""), "Папка документов", "пусто — это бизнес-пользователь, как и в Cfg::toolset");
-        assert_eq!(folder_label("мусор"), "Папка документов", "нераспознанное не выдумывает третьей подписи");
+        assert_eq!(folder_label(true), "Папка исходников");
+        assert_eq!(folder_label(false), "Папка документов");
     }
 
     #[test]
@@ -8888,7 +8886,7 @@ mod tests {",
     fn the_tools_tab_carries_its_actions() {
         use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
         let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
-        let dev = |facts: &[Check], primary| tools_actions(facts, primary, "developer", true);
+        let dev = |facts: &[Check], primary| tools_actions(facts, primary, true, true);
         assert_eq!(dev(&bad, None), vec![Sync, Export, Import, Install], "расширения в базе нет — предлагаем поставить");
         assert_eq!(dev(&bad, Some(Install)), vec![Sync, Export, Import], "то, что на главной кнопке, в списке не повторяется");
         let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
@@ -8905,13 +8903,13 @@ mod tests {",
         use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
         let bad = vec![Check::fail(crate::verify::EXTENSION, "нет", "поставьте")];
         let good = vec![Check::pass(crate::verify::EXTENSION, "есть")];
-        for toolset in ["business", "", "что-то непонятное"] {
-            let out = tools_actions(&bad, None, toolset, true);
-            assert_eq!(out, vec![Sync, Install], "«{toolset}»: обмен папкой и расширение, и ничего про конфигурацию: {out:?}");
-            assert_eq!(tools_actions(&good, None, toolset, true), vec![Sync, Uninstall]);
-            assert!(!out.contains(&Export) && !out.contains(&Import), "выгрузки и загрузки у бизнес-пользователя нет вовсе");
-        }
-        assert!(tools_actions(&bad, None, "developer", true).contains(&Export), "а у разработчика они на месте");
+        // Порог «это разработчик» приезжает доводом (`access::works_as_developer`), и третьего значения у него нет: прежние
+        // «пусто» и «что-то непонятное» читались как бизнес-пользователь, а теперь невыразимы вовсе — это и есть починка типом.
+        let out = tools_actions(&bad, None, false, true);
+        assert_eq!(out, vec![Sync, Install], "бизнес-пользователю: обмен папкой и расширение, и ничего про конфигурацию: {out:?}");
+        assert_eq!(tools_actions(&good, None, false, true), vec![Sync, Uninstall]);
+        assert!(!out.contains(&Export) && !out.contains(&Import), "выгрузки и загрузки у бизнес-пользователя нет вовсе");
+        assert!(tools_actions(&bad, None, true, true).contains(&Export), "а у разработчика они на месте");
     }
 
     /// **Базы здесь нет — и делать с ней отсюда нечего.** Замечание владельца 7.12 на живом окне: «Если база там, то что за
@@ -8923,11 +8921,11 @@ mod tests {",
     #[test]
     fn a_card_without_a_base_offers_only_the_folder() {
         use crate::gui::Which::{Export, Import, Install, Sync, Uninstall};
-        for toolset in ["developer", "business"] {
-            let out = tools_actions(&[], None, toolset, false);
-            assert_eq!(out, vec![Sync], "«{toolset}»: базы здесь нет — остаётся обмен папкой: {out:?}");
+        for developer in [true, false] {
+            let out = tools_actions(&[], None, developer, false);
+            assert_eq!(out, vec![Sync], "разработчик={developer}: базы здесь нет — остаётся обмен папкой: {out:?}");
             for gone in [Export, Import, Install, Uninstall] {
-                assert!(!out.contains(&gone), "«{toolset}»: {gone:?} работает с базой, которой здесь нет");
+                assert!(!out.contains(&gone), "разработчик={developer}: {gone:?} работает с базой, которой здесь нет");
             }
         }
     }

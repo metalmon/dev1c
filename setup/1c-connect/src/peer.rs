@@ -1637,7 +1637,10 @@ async fn sync_folder(
 ) -> Result<crate::folder::exchange::Done, String> {
     let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
     let conn = cfg.connections.iter().find(|c| c.id() == *card).ok_or(crate::folder::exchange::NO_CARD)?;
-    let root = crate::folder::exchange::folder_of(conn)?;
+    // Права агентов ЭТОЙ машины — с ребра, а не из карточки (задача 4б-3). Нужны они обмену за одним: назвать папку тем словом,
+    // каким её зовёт профиль, и решить, исходники это или документы. Приговор «можно ли» спрашивают ниже и у двери.
+    let developer = crate::access::works_as_developer(&crate::access::granted_here(kit.state(), card)?);
+    let root = crate::folder::exchange::folder_of(conn, developer)?;
     let partners = Partners::open(kit.state()).map_err(|e| e.to_string())?;
     let book = Book::open(kit.state()).map_err(|e| e.to_string())?;
     let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| w.to_string())?;
@@ -1661,7 +1664,7 @@ async fn sync_folder(
         card: card.clone(),
         on_wire: route.base,
         peer: route.key.to_string(),
-        developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
+        developer,
         take: cfg.may_write(conn),
     };
     let mut control = channel.call().await?;
@@ -1723,14 +1726,16 @@ async fn serve_folder(
         // тоже: два обмена по одной папке читали бы и писали бы одни файлы.
         let _taken = crate::folder::exchange::shared().busy.take(&card).ok_or_else(|| crate::folder::exchange::ALREADY.to_string())?;
         let channel = channels.of(peer).ok_or_else(|| crate::folder::exchange::NOT_HELD.to_string())?;
-        let root = crate::folder::exchange::folder_of(conn)?;
+        // Порог «это разработчик» — тот же один сказатель и по тому же доводу, что у нажавшего кнопку (`sync_folder`).
+        let developer = crate::access::works_as_developer(&crate::access::granted_here(kit.state(), &card)?);
+        let root = crate::folder::exchange::folder_of(conn, developer)?;
         let store = crate::folder::exchange::shared().stores.of(kit, &card).await.map_err(|e| format!("{e:#}"))?;
         let side = crate::folder::exchange::Side {
             root,
             card: card.clone(),
             on_wire: theirs,
             peer: peer.to_string(),
-            developer: crate::folder::developer(conn.toolset().unwrap_or("business")),
+            developer,
             take: cfg.may_write(conn),
         };
         crate::folder::exchange::talk(&side, kit, &store, &channel, &mut control, opened, |line| say(tx, common::Event::Say(line))).await

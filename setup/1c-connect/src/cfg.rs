@@ -789,17 +789,29 @@ impl TryFrom<CfgFile> for Cfg {
         let mut connections = f.connection;
         let mut current = f.current;
         let mut read_notes = Vec::new();
-        // Перенос старого поля `toolset` в контрактное `profile` — круг
-        // починки 1/5 задачи 9, решение 3 плана («один ключ на одно
-        // понятие»). Срабатывает ОДИН раз, при разборе, для каждого блока
-        // `[[connection]]`: непустой `profile` уже победил бы сам, трогать
-        // его незачем, а `std::mem::take` одновременно забирает значение и
-        // гасит поле — второй живой копии после этой строки не остаётся.
-        // Дальше в программе `toolset` не читает никто (см. его докстроку).
-        for c in &mut connections {
-            if c.profile.trim().is_empty() && !c.toolset.trim().is_empty() {
-                c.profile = std::mem::take(&mut c.toolset);
-            }
+        // **Ключи, уехавшие в права доступа, — ОТКАЗ словами, а не перенос** (задача 4б-3; замысел, «Файлы у людей»: миграций не
+        // пишем, старые ключи отвергаются с называнием новых). Прежде здесь стоял перенос `toolset` в `profile`; теперь уехали оба
+        // и вместе с ними белый список.
+        //
+        // Отказ один на все три и до всякой другой проверки — по тому же доводу, что отказ на секцию `[host]` выше: это настройки,
+        // которые человек ВИДИТ в файле и которые перестали работать, и молча отбросить их нельзя. Имя карточки в отказе названо:
+        // блоков бывает много, и человек должен знать, какой править.
+        if let Some((name, key)) = connections.iter().find_map(|c| {
+            let key = if c.moved_profile.is_some() {
+                "profile"
+            } else if c.moved_toolset.is_some() {
+                "toolset"
+            } else if c.moved_tools.is_some() {
+                "tools"
+            } else {
+                return None;
+            };
+            Some((c.name.clone(), key))
+        }) {
+            return Err(format!(
+                "{FILE}: в соединении «{name}» остался ключ `{key}` — набор инструментов агента стал правами доступа и переехал в {}. Удалите эту строку, а права выдайте агентам в карточке: выберите профиль «Разработчик» или «Бизнес-пользователь».",
+                crate::access::FILE
+            ));
         }
         // Ключи-близнецы разводятся здесь, при разборе, — тем же приёмом и в том же месте, что вывод потолка записи ниже.
         //
@@ -998,31 +1010,32 @@ pub struct Connection {
     /// почему это не `profile`, — в `Cfg::configuration()`.
     #[serde(default)]
     pub configuration: String,
-    /// Старое имя поля `profile` ниже — машинное, не контрактное. Круг
-    /// починки 1/5 задачи 9: держать оба поля читаемыми было временным
-    /// мостом, а решение 3 плана хочет один ключ на одно понятие. Поле
-    /// ОСТАЁТСЯ в структуре только затем, чтобы `deny_unknown_fields` не
-    /// отвергал уехавшие комплекты, где `toolset` ещё записан на диске:
-    /// `From<CfgFile>` при разборе переносит непустое значение в `profile`
-    /// (если тот пуст) и гасит это поле до пустой строки — дальше в
-    /// программе его не читает никто. `#[serde(skip_serializing)]`: печать
-    /// файла (`render`, образец `1c-connect.example.toml`) эту строку
-    /// больше не рисует — живого ключа на одно понятие один, как и велит
-    /// план. Цена: файл, где значение уже переехало в `profile` и ключа
-    /// `toolset` на диске больше нет, прочитает без отказа и БИНАРЬ ДО этой
-    /// правки — но его `toolset()` читал ровно поле `toolset`, увидит
-    /// пустоту и молча вернёт умолчание `business`, не ту настройку,
-    /// которая реально стоит в `profile`. Разойтись так может только
-    /// бинарь из другого образа, чем файл, — комплект и так едет целиком,
-    /// и сказать об этом здесь нужно было, а не промолчать.
-    #[serde(default, skip_serializing)]
-    pub toolset: String,
-    /// Профиль соединения в контракте подключения — «Разработчик» или
-    /// «Бизнес-пользователь» (таблица полей спеки) — и единственное поле,
-    /// которое читает `Cfg::toolset()`/`Connection::toolset()`. Старое имя
-    /// `toolset` — только путь обновления, см. его докстроку.
-    #[serde(default)]
-    pub profile: String,
+    /// **Ключи, УЕХАВШИЕ в права доступа** (задача 4б-3 плана «Доступ вместо
+    /// соединений»): имя профиля (`profile`, прежде `toolset`) и белый
+    /// список инструментов (`tools`).
+    ///
+    /// Набор умений переехал на ребро — в `access.toml`, — и имя профиля
+    /// теперь не хранится вовсе, а вычисляется из набора
+    /// (`access::profile_of`). Белого списка не стало: имена, которые
+    /// предлагает канал vrunner, — это `DEFAULT_TOOLS`, а «что кому можно»
+    /// стало правами доступа.
+    ///
+    /// **Поля держатся здесь ровно затем, чтобы отказ был НАШ, а не
+    /// серверный** — тем же приёмом и по тому же доводу, что секция `[host]`
+    /// у `CfgFile`: без них человек прочёл бы `unknown field \`profile\``, а
+    /// ему надо узнать, что настройка жива и переехала, и куда именно.
+    /// Миграции при этом не пишем (замысел, «Файлы у людей»): ключ —
+    /// ОТКАЗ с называнием нового места, а не тихий перенос. Отказ даёт
+    /// `TryFrom<CfgFile>`, он там один на все три.
+    ///
+    /// `skip_serializing`: печать файла этих строк не рисует — иначе
+    /// сохранение возвращало бы в файл ключ, который сам же и отвергает.
+    #[serde(default, rename = "toolset", skip_serializing)]
+    pub(crate) moved_toolset: Option<toml::Value>,
+    #[serde(default, rename = "profile", skip_serializing)]
+    pub(crate) moved_profile: Option<toml::Value>,
+    #[serde(default, rename = "tools", skip_serializing)]
+    pub(crate) moved_tools: Option<toml::Value>,
     /// Потолок записи у дочернего `mcp-1c` — `read_write` или `read_only`.
     /// Разбор, допустимые значения и довод умолчания — в `Cfg::access()`.
     /// Поля в окне нет: потолок правит пункт меню значка «Запись в базу»
@@ -1034,7 +1047,6 @@ pub struct Connection {
     pub base_url: String,
     pub dump: String,
     pub project: String,
-    pub tools: Vec<String>,
     /// Режим работы: `tunnel` — база на этой машине, агент на удалённой
     /// стороне в контейнере среды, туда идёт туннель; `local` — всё на одной
     /// машине: база, агенты, мост и проект, никакой среды нет вовсе. Чем
@@ -1068,15 +1080,12 @@ impl std::fmt::Debug for Connection {
             .field("role", &self.role)
             .field("platform", &self.platform)
             .field("configuration", &self.configuration)
-            .field("toolset", &self.toolset)
-            .field("profile", &self.profile)
             .field("write", &self.write)
             .field("db_user", &self.db_user)
             .field("db_password", &"<скрыт>")
             .field("base_url", &self.base_url)
             .field("dump", &self.dump)
             .field("project", &self.project)
-            .field("tools", &self.tools)
             .field("mode", &self.mode)
             .field("publication", &self.publication)
             .field("http_port", &self.http_port)
@@ -1120,15 +1129,17 @@ impl Default for Connection {
             role: "accept".into(),
             platform: String::new(),
             configuration: String::new(),
-            toolset: String::new(),
-            profile: String::new(),
+            // Уехавшие ключи: в памяти их не бывает, и `None` тут значит «в файле такой строки не нашлось». Найдётся — разбор
+            // отказывает словами (`TryFrom<CfgFile>`), и до умолчаний дело не доходит.
+            moved_toolset: None,
+            moved_profile: None,
+            moved_tools: None,
             write: String::new(),
             db_user: String::new(),
             db_password: String::new(),
             base_url: String::new(),
             dump: String::new(),
             project: String::new(),
-            tools: DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
             // Умолчание — локальный режим (решение владельца 30.10): коннектор
             // стал самостоятельным приложением, и человек, поставивший его
             // рядом со своей 1С, не должен ничего знать про среду, которой у
@@ -1928,11 +1939,6 @@ impl Cfg {
         self.current().configuration()
     }
 
-    /// Набор инструментов ТЕКУЩЕГО соединения — тем же приёмом, что
-    /// `configuration()` выше.
-    pub fn toolset(&self) -> Result<&str, String> {
-        self.current().toolset()
-    }
 }
 
 impl Connection {
@@ -2024,12 +2030,9 @@ impl Connection {
         if let Err(e) = self.configuration() {
             anyhow::bail!("{at}: {e}");
         }
-        // Тот же приём и тот же довод: `mcp_command` не возвращает `Result`,
-        // и без проверки здесь опечатка в наборе инструментов тихо стала бы
-        // `business` только внутри сборщика команды (`Cfg::toolset`).
-        if let Err(e) = self.toolset() {
-            anyhow::bail!("{at}: {e}");
-        }
+        // Проверки набора инструментов здесь больше нет: он выводится из прав на ребре (`access::toolset_of`), а негодного
+        // значения у набора умений не бывает — неизвестное имя права отвергает чтение книги (задача 4б-3).
+        //
         // `access()` сам не отказывает (возвращает `&str`, не `Result`) —
         // ровно потому, что к его вызову это уже проверено здесь: названный,
         // но неизвестный потолок записи — отказ со списком допустимых, а не
@@ -2159,42 +2162,6 @@ impl Connection {
         } else {
             Err(format!(
                 "вид конфигурации базы не распознан — «{c}»; выберите его в карточке заново [configuration; допустимые значения: {}]",
-                ALLOWED.join(", ")
-            ))
-        }
-    }
-
-    /// Какой набор инструментов поднимает дочерний `mcp-1c` — `developer`
-    /// или `business`. У ребёнка это ключ `--toolset` (замер владельца,
-    /// `docs/research/2026-11-02-measured-tool-lists.md`: `developer` даёт
-    /// 8 инструментов, `business` — свои, с потолком записи поверх, см.
-    /// `access()`).
-    ///
-    /// Читает `profile` — так контракт подключения называет это поле
-    /// карточки (решение владельца 7, задача 9 плана «Модель соединений»):
-    /// профиль действует на ТЕКУЩЕЕ соединение, не на машину целиком.
-    /// Старое имя `toolset` сюда уже не заглядывает: `From<CfgFile>`
-    /// переносит его значение в `profile` при разборе файла (круг починки
-    /// 1/5 задачи 9) — одно понятие, один живой ключ, как и у
-    /// `configuration()`.
-    ///
-    /// Пусто — `business`, а не отказ: бухгалтеров, которые будут
-    /// открывать коннектор, больше, чем 1С-разработчиков, и им опаснее
-    /// получить разработческий набор по умолчанию. Названное, но
-    /// неизвестное значение — отказ словами со списком допустимых: тот же
-    /// приём, что у `configuration()`, и по той же причине — молчаливый
-    /// откат скрыл бы опечатку человека.
-    pub fn toolset(&self) -> Result<&str, String> {
-        const ALLOWED: [&str; 2] = ["developer", "business"];
-        let t = self.profile.trim();
-        if t.is_empty() {
-            return Ok("business");
-        }
-        if ALLOWED.contains(&t) {
-            Ok(t)
-        } else {
-            Err(format!(
-                "набор инструментов агента не распознан — «{t}»; выберите его в карточке заново [profile, прежний toolset; допустимые значения: {}]",
                 ALLOWED.join(", ")
             ))
         }
@@ -2632,14 +2599,12 @@ pub(crate) fn connection_block(h: &Connection, store: &secrets::Store) -> std::r
             "role" => format!("{:?}", h.role),
             "platform" => format!("{:?}", h.platform),
             "configuration" => format!("{:?}", h.configuration),
-            "profile" => format!("{:?}", h.profile),
             "write" => format!("{:?}", h.write),
             "db_user" => format!("{:?}", h.db_user),
             "db_password" => format!("{:?}", db_password),
             "base_url" => format!("{:?}", h.base_url),
             "dump" => format!("{:?}", h.dump),
             "project" => format!("{:?}", h.project),
-            "tools" => format!("[{}]", h.tools.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(", ")),
             "mode" => format!("{:?}", h.mode),
             "publication" => format!("{:?}", h.publication),
             "http_port" => h.http_port.unwrap_or(0).to_string(),
@@ -3981,79 +3946,36 @@ EOF
         assert!(c.validate().is_ok());
     }
 
-    /// Буквально из брифа задачи 3: умолчания названы с доводом — бизнес-
-    /// пользователь (бухгалтеров больше, и им опаснее ошибиться) и потолок
-    /// «только чтение» (решение владельца 1.11).
-    #[test]
-    fn the_toolset_defaults_to_business_and_the_ceiling_to_read_only() {
-        let c = sample();
-        assert_eq!(c.toolset(), Ok("business"), "умолчание — бизнес-пользователь: бухгалтеров больше, и им опаснее");
-        assert_eq!(c.access(), "read_only", "умолчание потолка — только чтение (решение владельца 1.11)");
-    }
-
-    /// Задача 9 плана «Модель соединений»: решение владельца 7 — профиль
-    /// («Разработчик»/«Бизнес-пользователь») это поле КАРТОЧКИ, не машины.
-    /// Переключили текущее соединение — переключился и набор инструментов
-    /// ребёнка; негодное значение отказывает словами, как и прежде.
-    #[test]
-    fn the_toolset_follows_the_current_connection_not_the_machine() {
-        let mut c = cfg_with(&["Buh", "Ромашка"]);
-        c.connections[0].profile = "business".into();
-        c.connections[1].profile = "developer".into();
-        c.current = "Buh".into();
-        assert_eq!(c.toolset().unwrap(), "business");
-        c.current = "Ромашка".into();
-        assert_eq!(c.toolset().unwrap(), "developer", "переключили соединение — переключился и набор");
-        c.current_mut().profile = "мусор".into();
-        assert!(c.toolset().is_err(), "негодное значение отказывает словами, как и прежде");
-    }
-
-    /// Круг починки 1/5 задачи 9: доказательство переноса идёт через
-    /// настоящий `Cfg::load_unchecked`, а не через присвоение `profile` в
-    /// памяти (так делают соседний тест и красный тест брифа — оба ничего
-    /// не говорят про файл, где `profile` вообще не записан). Блок с
-    /// прежним ключом `toolset`, без единого `profile`, — обязан
-    /// прочитаться так, что `toolset()` отвечает прежним значением, оно же
-    /// лежит в `profile`, а старое поле погашено: второй живой копии после
-    /// разбора не остаётся.
+    /// Умолчание потолка записи — «только чтение» (решение владельца 1.11).
     ///
-    /// Задача 15 плана «Интерфейс» убрала секцию `[host]` как форму файла,
-    /// но перенос `toolset` → `profile` — общее правило разбора КАЖДОГО
-    /// блока `[[connection]]`, а не особенность старой формы, и переживает
-    /// её удаление без изменений: фикстура здесь и прежде была бы блоком
-    /// соединения, если бы не образец эталонного комплекта под рукой.
+    /// Умолчания набора инструментов здесь больше нет: он стал правами доступа и живёт на ребре (задача 4б-3). Умолчания у прав
+    /// тоже нет вовсе, и это не пробел, а другое устройство: прав не выдано — доступа нет, а не «есть, но бизнес-набор».
     #[test]
-    fn a_connection_with_the_old_toolset_key_migrates_it_into_profile_on_load() {
-        let kit =
-            kit_with("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\ntoolset = \"developer\"\n");
-        let c = Cfg::load_unchecked(&kit).unwrap();
-        assert_eq!(c.toolset().unwrap(), "developer", "старое значение toolset продолжает действовать");
-        assert_eq!(c.current().profile, "developer", "значение переехало в profile");
-        assert_eq!(c.current().toolset, "", "старое поле погашено — второй копии не остаётся");
+    fn the_write_ceiling_defaults_to_read_only() {
+        assert_eq!(sample().access(), "read_only", "умолчание потолка — только чтение (решение владельца 1.11)");
     }
 
-    /// Тот же приём, что у `configuration()`: именованный, но неизвестный
-    /// набор инструментов — отказ со списком допустимых, а не молчаливый
-    /// откат на `business`.
+    /// **Ключи, уехавшие в права доступа, — ОТКАЗ словами, называющий новое место** (задача 4б-3; замысел, «Файлы у людей»:
+    /// миграций не пишем).
+    ///
+    /// Чем опасен случай: прежде `toolset` ТИХО переносился в `profile` при разборе, а `profile` был живым полем карточки. Оставь
+    /// мы ключ молча отбрасываться — человек, у которого в файле стоит `profile = "developer"`, получил бы бизнес-набор и ни одного
+    /// слова о том, почему; оставь мы `deny_unknown_fields` отвечать за нас — прочёл бы `unknown field` и не узнал бы, что
+    /// настройка жива и переехала.
+    ///
+    /// Проверяются все три ключа и оба читателя файла: командная строка (`Cfg::load`) и окно (`load_unchecked`) — отказ случается
+    /// при РАЗБОРЕ, и потому он одинаков у обоих.
     #[test]
-    fn an_unknown_toolset_is_refused_with_the_allowed_list_in_words() {
-        let mut c = sample();
-        c.current_mut().profile = "бухгалтер".into();
-        let err = c.toolset().unwrap_err();
-        assert!(err.contains("developer") && err.contains("business"), "{err}");
-    }
-
-    /// Тот же отказ доезжает через `validate()` — та же причина, что у
-    /// `configuration`: без этого опечатка тихо стала бы `business` только
-    /// внутри `mcp_command`.
-    #[test]
-    fn validate_rejects_an_unknown_toolset() {
-        let mut c = filled();
-        c.current_mut().profile = "бухгалтер".into();
-        let err = c.validate().unwrap_err().to_string();
-        assert!(err.contains("toolset") && err.contains("developer"), "{err}");
-        c.current_mut().profile = "developer".into();
-        assert!(c.validate().is_ok());
+    fn the_keys_that_moved_into_access_rights_are_refused_by_name() {
+        for key in ["profile = \"developer\"", "toolset = \"developer\"", "tools = [\"cf_load\"]"] {
+            let kit = kit_with(&format!("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n{key}\n"));
+            // `{:#}` — вся цепочка: отказ рождается при РАЗБОРЕ toml, а чтение оборачивает его своим «ошибка в файле параметров».
+            // Смотреть только внешний слой значило бы проверять обёртку, а не то, что человек прочитает.
+            let err = format!("{:#}", Cfg::load_unchecked(&kit).expect_err("уехавший ключ обязан отказать, а не отброситься молча"));
+            assert!(err.contains("Buh"), "отказ называет карточку — блоков бывает много: {err}");
+            assert!(err.contains("access.toml"), "и новое место настройки: {err}");
+            assert!(err.contains("Разработчик"), "и чем её теперь задают: {err}");
+        }
     }
 
     /// Неизвестное слово в поле КАРТОЧКИ — отказ со списком допустимых
@@ -4812,15 +4734,15 @@ EOF
     }
 
     /// Красный тест круга исправления финального ревью, Б1: бухгалтер
-    /// (набор `business`) каталога исходников не вписывает — `БУХГАЛТЕРУ.md`
-    /// шаг 2 прямо об этом просит, — и пустое поле не обязано быть отказом.
-    /// `filled()` набор не называет (`current().toolset` пусто), а
-    /// `Cfg::toolset()` пустоту отдаёт как `business` — тот же набор,
-    /// что получает бухгалтер по умолчанию.
+    /// каталога исходников не вписывает — `БУХГАЛТЕРУ.md` шаг 2 прямо об
+    /// этом просит, — и пустое поле не обязано быть отказом.
+    ///
+    /// Профиля запись не спрашивает вовсе — ни теперь, ни прежде: полноту
+    /// полей судит ДЕЛО (`need::missing`), а не она (соседний тест про
+    /// разработчика — вторая половина той же пары).
     #[test]
     fn an_empty_project_is_fine_for_the_business_toolset() {
         let mut c = filled();
-        assert_eq!(c.toolset().unwrap(), "business");
         c.current_mut().project = String::new();
         c.validate().expect("бизнес-набору каталог исходников не нужен");
     }
@@ -4851,7 +4773,7 @@ EOF
     #[test]
     fn an_empty_project_is_not_a_refusal_for_the_developer_either_the_deed_asks_for_it() {
         let mut c = filled();
-        c.current_mut().profile = "developer".into();
+        // Профиля у карточки больше нет (задача 4б-3), и записи он не касался и прежде: она не судит полноту ни для кого.
         c.current_mut().project = String::new();
         c.validate().expect("запись не судит полноту: папку спрашивает дело, а не запись");
         assert_eq!(
@@ -4900,11 +4822,12 @@ EOF
         );
     }
 
+    /// Имена, которые мост вообще предлагает у канала vrunner, — это `DEFAULT_TOOLS`, и белого списка в карточке больше нет
+    /// (задача 4б-3: поштучное выключение сменилось выключением целого права).
     #[test]
-    fn tools_default_to_the_working_set() {
-        let c = sample();
-        assert_eq!(c.current().tools, DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert!(c.current().tools.contains(&"cf_load".to_string()) && !c.current().tools.contains(&"xunit".to_string()));
+    fn the_offered_names_are_the_products_own_working_set() {
+        assert!(DEFAULT_TOOLS.contains(&"cf_load"), "рабочий набор несёт загрузку конфигурации");
+        assert!(!DEFAULT_TOOLS.contains(&"xunit"), "и не несёт имён, которых у моста нет");
     }
 
     /// Серверы MCP у pi и у Zed — одно и то же, иначе агенты разойдутся в

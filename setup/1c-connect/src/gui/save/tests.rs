@@ -67,18 +67,24 @@ fn save_host_with_an_empty_project_does_not_conflict_with_anyone() {
     });
 }
 
-/// Круг починки 1/5 задачи 9, находка автоматического ревью безопасности:
-/// поля для правки профиля в окне нет, и собранный из формы `Connection`
-/// несёт пустой `profile` (как и у всех полей, которых форма не знает) —
-/// «Сохранить» не должно обнулять то, что человек вписал руками в toml.
+/// **«Сохранить» прав доступа не трогает вовсе** — и обнулить их больше нечем (задача 4б-3).
+///
+/// Прежде профиль был полем карточки, форма собирала его пустым, и без переноса «Сохранить» молча сужало или расширяло набор
+/// инструментов (находка автоматического ревью безопасности круга 1/5 задачи 9). Теперь набор живёт в книге рёбер, и запись
+/// карточки её не касается ни одним байтом: проба меряет именно это — выданные права переживают «Сохранить» нетронутыми.
 #[test]
-fn save_host_keeps_the_hand_written_profile() {
+fn save_host_does_not_touch_the_granted_rights() {
     in_app(|cx| {
-        ui_of(cx).cfg.current_mut().profile = "developer".into();
-        let mut host = ui_of(cx).cfg.current().clone();
-        host.profile = String::new(); // форма такого поля не знает
+        set_profile(cx, "Buh", "developer").expect("права выданы щелчком по профилю");
+        let granted = ui_of(cx).allowed.clone();
+        assert_eq!(granted, crate::access::Profile::Developer.abilities().expect("состав"), "выдано ровно то, что выбрали");
+
+        let host = ui_of(cx).cfg.current().clone();
         save_host(cx, host).unwrap();
-        assert_eq!(ui_of(cx).cfg.current().profile, "developer", "профиль не обязан переживать «Сохранить» обнулённым");
+
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.current().id();
+        assert_eq!(crate::access::granted_here(&state, &card).unwrap(), granted, "запись карточки прав не обнуляет и не сужает");
     });
 }
 
@@ -1152,14 +1158,23 @@ fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
 // секцией: файл такой формы теперь отказ словами ещё при разборе, и `rename`
 // на нём просто не вызвать — `ui.cfg` неоткуда взять.
 
-/// Задача 5 плана «Интерфейс»: умолчание новой карточки — профиль, выбранный
-/// для предыдущей (текущей на момент добавления).
+/// **Новой карточке права НЕ наследуются** (задача 4б-3): профиль перестал быть полем карточки, и права — это выдача, которую
+/// человек делает сам, по одному разу на базу.
+///
+/// Прежде новая карточка брала профиль предыдущей (задача 5 плана «Интерфейс»), и это было верно для ПОЛЯ. Для выданного права так
+/// нельзя: наследовать доступ к новой базе от соседней значило бы выдать его за человека. Названный случай замысла — «Агентам
+/// доступ не предоставлен».
 #[test]
-fn a_new_card_takes_the_profile_of_the_previous_one() {
+fn a_new_card_inherits_no_rights() {
     in_app(|cx| {
-        ui_of(cx).cfg.current_mut().profile = "developer".into();
+        set_profile(cx, "Buh", "developer").expect("у прежней карточки права есть");
         let name = add_connection(ui_of(cx), "accept").unwrap();
-        assert_eq!(ui_of(cx).cfg.by_name(&name).expect("карточка добавлена").profile, "developer");
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let fresh = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена").id();
+        assert!(
+            crate::access::granted_here(&state, &fresh).unwrap().is_empty(),
+            "новой базе прав не выдано — выдачу человек делает сам, щелчком по профилю"
+        );
     });
 }
 
@@ -1629,19 +1644,27 @@ fn changing_one_cards_profile_leaves_the_others_and_the_folders_alone() {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
-            profile: "business".into(),
             ..current
         });
         with_params_file(ui_of(cx));
         let folder = ui_of(cx).cfg.by_name("Buh").unwrap().project.clone();
+        set_profile(cx, "Ромашка", "business").expect("у соседней карточки свои права");
 
         set_profile(cx, "Buh", "developer").unwrap();
 
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let (buh, romashka) = (ui_of(cx).cfg.by_name("Buh").unwrap().id(), ui_of(cx).cfg.by_name("Ромашка").unwrap().id());
         assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().project, folder, "меняется подпись папки, не папка");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
-        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().profile, "business", "соседняя карточка не тронута");
+        assert_eq!(crate::access::granted_here(&state, &buh).unwrap(), crate::access::Profile::Developer.abilities().unwrap());
+        assert_eq!(
+            crate::access::granted_here(&state, &romashka).unwrap(),
+            crate::access::Profile::BusinessUser.abilities().unwrap(),
+            "соседняя карточка не тронута: рёбра ключуются парой «база — держатель», и выдача одной базе другую не задевает"
+        );
+        // И файл параметров этой правкой не трогается вовсе: права живут в своём файле. Ищется именно КЛЮЧ, а не слово: про
+        // уехавший `profile` в образце есть строка-объяснение, и запрет на слово краснел бы на ней, а не на настоящей беде.
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert!(text.contains("profile = \"developer\""), "{text}");
+        assert!(!text.lines().any(|l| l.trim_start().starts_with("profile")), "ключа профиля в настройках больше нет: {text}");
     });
 }
 
@@ -1658,7 +1681,6 @@ fn a_folder_conflict_with_a_neighbour_does_not_block_changing_the_profile() {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: current.project.clone(), // та же папка, что у «Buh» — конфликт
-            profile: "business".into(),
             ..current.clone()
         });
         with_params_file(ui_of(cx));
@@ -1666,41 +1688,29 @@ fn a_folder_conflict_with_a_neighbour_does_not_block_changing_the_profile() {
 
         set_profile(cx, "Buh", "developer").unwrap();
 
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        assert_eq!(crate::access::granted_here(&state, &card).unwrap(), crate::access::Profile::Developer.abilities().unwrap());
     });
 }
 
-/// Отложенная мелочь задачи 7 прошлой ветки (`2026-11-03-interface`):
-/// опечатка в наборе инструментов — отказ словами РАНЬШЕ записи. `set_profile`
-/// проверяет значение пробной карточкой (`Connection::toolset`) до похода к
-/// `set_keys`, то есть до чтения файла — отказ обязан случиться, не дойдя до
-/// диска вовсе.
+/// Неизвестное имя профиля — отказ словами РАНЬШЕ любой записи, и прав он не выдаёт ни одного.
 ///
-/// Круг починки 1 задачи 7, Minor 4: первая версия этого теста сравнивала
-/// файл до и после побайтно — но запись ТОГО ЖЕ значения дала бы тот же
-/// байт-в-байт файл, и такое сравнение не отличило бы «диска не касались» от
-/// «прочитали и переписали, не изменив ни байта» (та же ловушка, что чинит
-/// соседний тест переименования на своё имя). Файла на диске здесь просто
-/// НЕТ: если бы отказ случился позже, внутри `set_keys`, первым делом он
-/// наткнулся бы на непрочитанный файл, и текст отказа был бы про файл, а не
-/// про профиль — сам текст теперь и доказывает очерёдность.
+/// Разбирает имя тот же один сказатель, который его и печатает (`access::Profile::of_word`), а молчаливый откат на бизнес-набор
+/// скрыл бы опечатку ровно там, где человек раздаёт права.
 #[test]
-fn an_unknown_profile_refuses_and_leaves_the_file_alone() {
+fn an_unknown_profile_refuses_and_grants_nothing() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
-        let path = ui_of(cx).kit.state_path(cfg::FILE);
-        std::fs::remove_file(&path).unwrap();
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name("Buh").unwrap().id();
 
         let e = set_profile(cx, "Buh", "бухгалтер").unwrap_err();
 
-        // Словами человека, и БЕЗ хвоста для файла: читатель здесь — журнал окна
-        // (`cfg::said_in_window`, Important повторного ревью всей ветки). Прежде
-        // здесь ждали `developer` и `business` — годные значения ключа toml, то
-        // есть ровно то, чего человек в окне не видит.
-        assert!(e.contains("набор инструментов агента не распознан"), "{e}");
-        assert!(!e.contains("profile") && !e.contains("developer"), "ни ключа toml, ни его значений: {e}");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "", "профиль в памяти не тронут");
-        assert!(!path.exists(), "отказ случился раньше любого обращения к диску — файла как не было, так и нет");
+        // Словами человека, и БЕЗ хвоста для файла: читатель здесь — журнал окна (`cfg::said_in_window`).
+        assert!(e.contains("профиль «бухгалтер» не распознан"), "{e}");
+        assert!(crate::access::granted_here(&state, &card).unwrap().is_empty(), "отказ не выдаёт ни одного права");
+        assert!(ui_of(cx).allowed.is_empty(), "и снимка в окне не трогает");
     });
 }
 
@@ -1924,12 +1934,16 @@ fn the_developer_profile_is_written_even_while_the_sources_folder_is_empty() {
     in_app(|cx| {
         ui_of(cx).cfg.current_mut().project = String::new();
         with_params_file(ui_of(cx));
-        let path = ui_of(cx).kit.state_path(cfg::FILE);
 
         set_profile(cx, "Buh", "developer").expect("выбор профиля — не повод отказывать за пустую клетку рядом");
 
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("profile = \"developer\""), "и на диске");
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        assert_eq!(
+            crate::access::granted_here(&state, &card).unwrap(),
+            crate::access::Profile::Developer.abilities().unwrap(),
+            "права выданы, хотя каталог проекта ещё пуст"
+        );
         // Папка от этого не перестала быть нужной — её спрашивает дело, и
         // спрашивает той единственной мерой, которой окно подсвечивает поле.
         assert_eq!(crate::need::missing(crate::need::Deed::Dump, ui_of(cx).cfg.by_name("Buh").unwrap()), vec![crate::need::Field::Project]);
@@ -2006,7 +2020,9 @@ fn a_fresh_card_with_empty_fields_still_switches() {
         set_base_here(cx, &fresh, false).unwrap();
         set_role(cx, &fresh, "dial").unwrap();
 
-        assert_eq!(ui_of(cx).cfg.by_name(&fresh).unwrap().profile, "developer");
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name(&fresh).unwrap().id();
+        assert_eq!(crate::access::granted_here(&state, &card).unwrap(), crate::access::Profile::Developer.abilities().unwrap());
         assert!(!ui_of(cx).cfg.by_name(&fresh).unwrap().base_here);
         assert_eq!(ui_of(cx).cfg.by_name(&fresh).unwrap().role, "dial");
     });
@@ -2029,7 +2045,9 @@ fn a_card_with_a_value_from_a_hand_edited_file_still_switches() {
 
         set_profile(cx, "Buh", "developer").expect("за чужую опечатку щелчок не наказывают");
 
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer");
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        assert_eq!(crate::access::granted_here(&state, &card).unwrap(), crate::access::Profile::Developer.abilities().unwrap());
     });
 }
 
@@ -2040,46 +2058,59 @@ fn a_card_with_a_value_from_a_hand_edited_file_still_switches() {
 /// пряталось за перечитыванием файла на следующем показе; задача 12
 /// автоскрытие убрала.
 #[test]
-fn a_card_switch_reaches_the_live_session_of_the_current_card() {
+fn changing_the_profile_tells_the_live_session_to_rebuild() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
-        assert_eq!(conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(), "business", "сеанс стартовал на прежнем профиле");
+        let before = conn(cx).session.as_ref().unwrap().generation_for_test();
 
         set_profile(cx, "Buh", "developer").unwrap();
 
-        assert_eq!(
-            conn(cx).session.as_ref().unwrap().cfg_now().toolset().unwrap(),
-            "developer",
-            "живой сеанс увидел новый набор инструментов"
+        assert_ne!(
+            conn(cx).session.as_ref().unwrap().generation_for_test(),
+            before,
+            "права сменились — сеансу велено пересобрать ребёнка, иначе он доживёт со старым набором инструментов"
         );
+        // Параметры при этом не тронуты ни одним полем: набор живёт в книге рёбер, и толкать в ячейку нечего.
+        assert_eq!(conn(cx).session.as_ref().unwrap().cfg_now(), ui_of(cx).cfg, "ячейка параметров этой правкой не переписывается");
         let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
 
-/// И зеркало: правка НЕтекущей карточки сеансу не про что — он работает с
-/// текущей одной (`Cfg::current`), толкать ему нечего.
+/// И зеркало: выдача прав НЕтекущей карточке сеансу не про что — ребёнок поднят по текущей одной, и пересобирать его незачем.
+///
+/// Чем опасен случай: сказать «пересобрать» дёшево, и соблазн дёрнуть это на любой выдаче велик. Но пересборка роняет живого
+/// ребёнка и обрывает работу агента — делать это из-за правки соседней базы значит наказывать за чужую настройку.
 #[test]
-fn a_switch_on_another_card_does_not_touch_the_live_session() {
+fn granting_rights_on_another_card_does_not_disturb_the_live_session() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
         ui_of(cx).cfg.connections.push(Connection {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
-            profile: "business".into(),
             ..current
         });
         with_params_file(ui_of(cx));
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
+        let before = conn(cx).session.as_ref().unwrap().generation_for_test();
 
         set_profile(cx, "Ромашка", "developer").unwrap();
 
-        let live = conn(cx).session.as_ref().unwrap().cfg_now();
-        assert_eq!(live.by_name("Ромашка").unwrap().profile, "business", "ячейка сеанса не переписана чужой правкой");
-        assert_eq!(ui_of(cx).cfg.by_name("Ромашка").unwrap().profile, "developer", "а в файле и в памяти правка есть");
+        assert_eq!(
+            conn(cx).session.as_ref().unwrap().generation_for_test(),
+            before,
+            "ребёнок поднят по текущей карточке — правка соседней его не касается"
+        );
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let romashka = ui_of(cx).cfg.by_name("Ромашка").unwrap().id();
+        assert_eq!(
+            crate::access::granted_here(&state, &romashka).unwrap(),
+            crate::access::Profile::Developer.abilities().unwrap(),
+            "а права соседней карточке выданы"
+        );
         let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
@@ -2809,20 +2840,21 @@ fn the_owners_card_records_the_developer_profile_while_the_folder_is_empty() {
             c.role = "accept".into();
             c.base_here = false;
             c.mode = "tunnel".into();
-            c.profile = "business".into();
             c.project = String::new();
         }
         with_params_file(ui_of(cx));
         assert_eq!(cfg::shown_fields(ui_of(cx).cfg.current()), &["project"], "базы у этой карточки нет — показанное поле одно");
-        let path = ui_of(cx).kit.state_path(cfg::FILE);
-        let before = std::fs::read_to_string(&path).unwrap();
 
-        set_keys(cx, "Buh", &[("profile", "developer")]).expect("человек ещё настраивает подключение — отказывать нечему");
+        set_profile(cx, "Buh", "developer").expect("человек ещё настраивает подключение — отказывать нечему");
 
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().profile, "developer", "профиль сменился в памяти");
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains("profile = \"developer\""), "и на диске:\n{after}");
-        assert_ne!(after, before, "файл правда изменился");
+        // Пишется это в книгу рёбер, а не в настройки: профиль перестал быть ключом карточки (задача 4б-3).
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let card = ui_of(cx).cfg.by_name("Buh").unwrap().id();
+        assert_eq!(
+            crate::access::granted_here(&state, &card).unwrap(),
+            crate::access::Profile::Developer.abilities().unwrap(),
+            "права выданы и прочитаны обратно с диска"
+        );
         assert!(
             !journal_lines(cx).iter().any(|l| l.kind == Kind::Fail),
             "и ни слова отказа — ни человеку, ни в журнал: {:?}",

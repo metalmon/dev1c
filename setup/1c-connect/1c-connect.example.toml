@@ -89,8 +89,13 @@ write = "read_only"
 #     каталог смену project переживает.
 # project — каталог проекта на этой машине: сюда ложатся исходники (src),
 #     здесь живёт git. Создаётся при install. Не каталог базы.
-# tools — инструменты vrunner, которые видит агент. Полный список —
-#     vrunner-mcp, 61 инструмент; здесь рабочий набор.
+# Ключей profile и tools здесь больше нет: набор инструментов агента стал
+#     ПРАВАМИ ДОСТУПА и живёт в access.toml рядом с этим файлом. Выдают их в
+#     карточке соединения — выбором профиля «Разработчик» или
+#     «Бизнес-пользователь», по одному разу на базу. Пока права не выданы,
+#     агенты этого компьютера базу не видят: это названное состояние, а не
+#     поломка. Оставленный в файле ключ profile или tools — отказ со
+#     словами, а не тихий перенос.
 
 [[connection]]
 name = "Соединение 1"
@@ -100,7 +105,6 @@ base_here = true
 role = "accept"
 platform = ""
 configuration = ""
-profile = ""
 write = ""
 db_user = ""
 db_password = ""
@@ -109,4 +113,3 @@ http_port = 0
 base_url = ""
 dump = ""
 project = ""
-tools = ["cf_decompile", "cf_load", "infobase_update", "validate_syntax_check", "test_xunit", "test_vanessa", "test_yaxunit", "task_status", "task_result", "task_cancel", "cache_show", "cache_clear"]

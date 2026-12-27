@@ -137,8 +137,11 @@ pub const NOT_GIVEN: &str = "Файл не отдан: его просили п�
 ///
 /// **Запертой кнопки не бывает** (закон окна 7): кнопка «Синхронизировать папку» нажимается всегда, а вот ответить она обязана тем,
 /// что человеку делать. Поле зовётся по профилю (`folder::label`), и отказ зовёт его так же — третьего имени у папки нет.
-pub fn folder_of(conn: &crate::cfg::Connection) -> Result<PathBuf, String> {
-    let label = super::label(super::developer(conn.toolset().unwrap_or("business")));
+///
+/// `developer` — порог «это разработчик», и спрашивает его один сказатель на программу (`access::works_as_developer`). Доводом, а не
+/// вопросом по месту: права живут на ребре, а эта функция знает только карточку — спроси она порог сама, завёлся бы второй ответ.
+pub fn folder_of(conn: &crate::cfg::Connection, developer: bool) -> Result<PathBuf, String> {
+    let label = super::label(developer);
     let path = conn.project.trim();
     if path.is_empty() {
         return Err(format!("В карточке не заполнена {label} — обмениваться нечем.\nУкажите папку в карточке соединения."));
@@ -400,7 +403,8 @@ pub struct Side {
     pub on_wire: crate::wire::CardRef,
     /// Ключ узла той стороны — вторая половина пары, которой помечены снимок и согласие.
     pub peer: String,
-    /// Профиль этой папки: `folder::developer(toolset)`.
+    /// Профиль этой папки — порог «это разработчик» у прав агентов этой машины (`access::works_as_developer`, один сказатель на
+    /// программу). Доводом, а не выводом по месту: права живут на ребре, а обмен знает только карточку.
     pub developer: bool,
     /// **Готовы ли МЫ принимать файлы** — наше `Cfg::may_write(карточка)`, то есть потолок этой машины, сложенный со словом этой
     /// карточки. Это ровно наша половина разрешения; чужую половину («можно ли нам класть туда») говорит сама та сторона в своей
@@ -1338,24 +1342,24 @@ mod tests {
         // следом — это два шага там, где довольно одного.
         let mut conn = crate::cfg::Connection { project: String::new(), ..Default::default() };
 
-        let no = folder_of(&conn).expect_err("пустое поле — отказ");
+        let no = folder_of(&conn, false).expect_err("пустое поле — отказ");
         assert!(no.contains("папка документов"), "поле названо тем же словом, что в карточке: {no}");
         assert!(no.contains("карточке"), "и сказано, где его заполнить: {no}");
 
         conn.project = "E:\\такого-каталога-нет-и-не-будет".to_string();
-        let no = folder_of(&conn).expect_err("каталога нет — отказ");
+        let no = folder_of(&conn, false).expect_err("каталога нет — отказ");
         assert!(no.contains("не найдена") && no.contains("такого-каталога-нет"), "названы и беда, и путь: {no}");
 
-        // У разработчика то же поле зовётся иначе, и отказ зовёт его так же.
-        conn.profile = "developer".to_string();
+        // У разработчика то же поле зовётся иначе, и отказ зовёт его так же. Порог приезжает доводом: права живут на ребре, и
+        // поля профиля у карточки больше нет (задача 4б-3).
         conn.project = String::new();
-        let no = folder_of(&conn).expect_err("пустое поле — отказ");
+        let no = folder_of(&conn, true).expect_err("пустое поле — отказ");
         assert!(no.contains("папка исходников"), "разработчику — его слово: {no}");
 
         // А настоящий каталог принимается без разговоров.
         let real = tmp();
         conn.project = real.display().to_string();
-        assert_eq!(folder_of(&conn).unwrap(), real);
+        assert_eq!(folder_of(&conn, true).unwrap(), real);
         std::fs::remove_dir_all(&real).ok();
     }
 

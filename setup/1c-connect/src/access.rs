@@ -1910,7 +1910,7 @@ mod tests {
     /// **Имена пишутся по частям** (`concat!`): иначе список нашёл бы сам себя — проба читает и свой файл тоже, как и всякий другой.
     #[test]
     fn no_name_this_plan_buried_survives_anywhere_in_the_tree() {
-        const BURIED: [&str; 9] = [
+        const BURIED: [&str; 11] = [
             concat!("folder::", "developer"),
             concat!("profile_", "label"),
             concat!(".toolset", "()"),
@@ -1924,6 +1924,11 @@ mod tests {
             // докстроках `peer.rs`, посылая читателя искать то, чего нет. Имя пробы попадает в список по тому же праву, что и имя
             // поля: ссылаются на него так же, а умирает оно так же тихо.
             concat!("the_write_ceiling_is_read_by_the_same", "_measure_as_the_cards"),
+            // Поле и его читатель прожили один коммит: мера «по текущей базе» и мера «по карточке» стояли рядом, пока вторая
+            // доедала первую. Обе сняты вместе с переездом самоограничения в `enroll::Limits`, и прозаическая ссылка на первую
+            // пережила её ровно так же, как имя пробы выше.
+            concat!("Machine::", "ceiling"),
+            concat!("ceiling_by", "_card"),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();

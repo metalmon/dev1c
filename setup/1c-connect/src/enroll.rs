@@ -138,6 +138,57 @@ impl Card {
     }
 }
 
+/// Самоограничение этой машины — ПО КАЖДОЙ карточке, и других ответов тут нет.
+///
+/// **Зачем тип, а не `Ceiling` одним значением.** Объявляемое выводится из выданных прав, а права живут на ребре, по базам (задача
+/// 4б-3). Одно значение на весь разговор заставляло бы отвечать про базу, о которой не спрашивали: карточек у машины сколько угодно,
+/// и «текущая» среди них ничем не лучше прочих для той стороны, которая звонит в соседнюю.
+///
+/// **Два ответа, потому что дорог две, и они РАЗНЫЕ.** Возврат (`Why::Return`) называет карточку — у него база известна, и
+/// неточности тут нет оправдания (`of_card`). Заявка (`Why::Enroll`) карточку ещё не назвала: `hello_ok` уезжает РАНЬШЕ кадра
+/// `enroll`, в котором приедет тикет, — значит объявляется узкое из всех, к кому эта заявка может зачислить (`narrowest`). Порядок
+/// кадров здесь не угадан, а прочитан у самого разговора: обмен строго последователен, и переставить его местами значило бы менять
+/// протокол.
+///
+/// Неизвестная карточка — «только чтение», фейл-клоузд: объявить право базе, которой мы не нашли, хуже, чем промолчать о нём.
+#[derive(Debug, Clone, Default)]
+pub struct Limits(Vec<(crate::wire::CardRef, Ceiling)>);
+
+impl Limits {
+    /// Единственный способ собрать это в продукте — из посчитанного по карточкам (`peer::Machine::of`). Второго конструктора,
+    /// который ставил бы одно слово на все карточки, здесь нет нарочно: всякое право, которое программа объявляет, обязано быть
+    /// выведено из того, что выдал человек, а не названо константой рядом.
+    pub fn of(by_card: Vec<(crate::wire::CardRef, Ceiling)>) -> Self {
+        Self(by_card)
+    }
+
+    /// По НАЗВАННОЙ карточке.
+    pub fn of_card(&self, id: &crate::wire::CardRef) -> Ceiling {
+        self.0.iter().find(|(k, _)| k == id).map_or(Ceiling::ReadOnly, |(_, said)| *said)
+    }
+
+    /// Карточка ещё не названа — узкое из кандидатов: обещать можно лишь то, что верно про ЛЮБОГО из них.
+    ///
+    /// Пустой список кандидатов — «только чтение», и это не частный случай, а то же правило: обещать нечего, потому что зачислять
+    /// не к кому. Без этой оговорки `all` по пустому списку сказал бы «запись разрешена» — самая тихая из возможных неправд.
+    pub fn narrowest(&self, among: &[Card]) -> Ceiling {
+        if !among.is_empty() && among.iter().all(|c| self.of_card(&c.id().on_wire()) == Ceiling::Full) {
+            Ceiling::Full
+        } else {
+            Ceiling::ReadOnly
+        }
+    }
+
+    /// Стенд: запись разрешена по КАЖДОЙ карточке. Только для проб — в продукте такого конструктора нет (довод у `of`), и слово тут
+    /// одно нарочно: проба, которой безразличны права, не должна выбирать между ними, а проба, которой они важны, собирает список
+    /// сама (`Limits::of`) и этим говорит, что мерит именно их.
+    #[cfg(test)]
+    pub(crate) fn wide_for(cards: &Cards) -> Self {
+        let Cards::Read { accepting, base_elsewhere, not_accepting } = cards else { return Self::default() };
+        Self(accepting.iter().chain(base_elsewhere).chain(not_accepting).map(|c| (c.id().on_wire(), Ceiling::Full)).collect())
+    }
+}
+
 /// Принимающие карточки этой машины — ИЛИ признание, что настроек мы не прочитали. ТИП, а не список с оговоркой.
 ///
 /// **Чем куплено.** Прежде в `accept_side` ехал `&[Card]`, и нечитаемые настройки приезжали сюда ПУСТЫМ СПИСКОМ — тем же значением, каким
@@ -1522,7 +1573,7 @@ pub async fn accept_side<W, R, F, Fut>(
     peer: EndpointId,
     book: &mut Book,
     cards: &Cards,
-    ours: Ceiling,
+    ours: &Limits,
     decide: F,
 ) -> Result<Ended, String>
 where
@@ -1554,7 +1605,7 @@ pub async fn accept_side_with<W, R, F, Fut>(
     peer: EndpointId,
     book: &mut Book,
     cards: &Cards,
-    ours: Ceiling,
+    ours: &Limits,
     decide: F,
 ) -> Result<Ended, String>
 where
@@ -1591,7 +1642,7 @@ async fn accepting<W, R, F, Fut>(
     peer: EndpointId,
     book: &mut Book,
     cards: &Cards,
-    ours: Ceiling,
+    ours: &Limits,
     decide: F,
 ) -> Result<Outcome, String>
 where
@@ -1768,12 +1819,19 @@ where
             // сказала бы человеку о своей беде вместо нашей причины.
             return said_and_not_enrolled(w, Refuse::new(code::NOT_ALLOWED, NOT_ENROLLED_TEXT)).await;
         };
-        write_msg(w, &Msg::HelloOk { proto, bases: vec![mine.clone()], ceiling: ours }).await?;
+        // **Возврат назвал карточку — объявляется потолок ИМЕННО ЕЁ.** Тут неточности нет оправдания: база известна, и ответить про
+        // текущую значило бы соврать о своей же машине той стороне, которая звонит в соседнюю. Прежде сюда уезжало одно значение на
+        // все карточки, и расхождение было невидимо: обе дороги выглядели одинаково.
+        write_msg(w, &Msg::HelloOk { proto, bases: vec![mine.clone()], ceiling: ours.of_card(&mine.id) }).await?;
         // Второе и дальнейшие подключения человека не спрашивают: личность
         // доказана самим iroh. Разговор зачисления кончен.
         return Ok(Outcome::Already(mine));
     }
-    write_msg(w, &Msg::HelloOk { proto, bases, ceiling: ours }).await?;
+    // **Заявка карточки ещё не назвала — объявляется узкое из кандидатов, а не потолок текущей.** Тикет приедет СЛЕДУЮЩИМ кадром
+    // (`heard` ниже), то есть на этом месте базы нет по устройству обмена, а не по нашему недосмотру. Из двух выходов отсюда взят
+    // фейл-клоузд: сказать узкое и выдать по праву больше — безобидно, сказать широкое и отказать — обещание, которого не держим.
+    // Второй выход — назвать базу в самом кадре; это правка протокола, и делать её мимоходом нельзя.
+    write_msg(w, &Msg::HelloOk { proto, bases, ceiling: ours.narrowest(pile) }).await?;
 
     // Шаг второй, конец: заявка с секретом тикета. Ждём её безусловно — та
     // сторона сказала, что идёт с заявкой, и молчание на этом месте уже не
@@ -3041,7 +3099,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let conn = listening.accept().await.unwrap().unwrap();
             let (mut w, mut r) = conn.accept_bi().await.unwrap();
-            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards_there, Ceiling::Full, |_req| async move {
+            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards_there, &Limits::wide_for(&cards_there), |_req| async move {
                 counter.0.fetch_add(1, Ordering::SeqCst);
                 answer
             })
@@ -3347,7 +3405,7 @@ mod tests {
             let (mut w, mut r) = conn.accept_bi().await.unwrap();
             // Человек не отвечает никогда: диалог открыт, а тот конец
             // исчезает. Ответить вместо него должен сам разговор.
-            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards, Ceiling::Full, |_req| std::future::pending())
+            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards, &Limits::wide_for(&cards), |_req| std::future::pending())
                 .await
                 .map(|e| e.outcome);
             (out, book)
@@ -3456,7 +3514,7 @@ mod tests {
         let shown = Arc::new(std::sync::Mutex::new(None));
         let slot = shown.clone();
         let server = tokio::spawn(async move {
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, Ceiling::Full, |req| async move {
+            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &Limits::wide_for(&cards), |req| async move {
                 let About::Card { says_name, .. } = &req.about else { panic!("заявка партнёра — к карточке") };
                 *slot.lock().unwrap() = Some(says_name.clone());
                 Decision::Allow
@@ -3555,11 +3613,24 @@ mod tests {
         /// То же, но карточки даёт вызывающий целиком — вместе с тем, прочитались ли настройки вовсе. Нужно одному читателю: проверке,
         /// что нечитаемые настройки говорят о себе, а не о чужой карточке.
         async fn with(name: &str, answer: Decision, prepare: impl FnOnce(&mut Book, EndpointId, &std::path::Path) -> Cards) -> Alone {
+            Alone::saying(name, answer, prepare, Limits::wide_for).await
+        }
+
+        /// То же, но самоограничение по карточкам даёт вызывающий — РАЗНОЕ. Нужно одному читателю: проверке, что возврат объявляет
+        /// потолок НАЗВАННОЙ карточки, а не чьей-то ещё. Совпади наборы у всех карточек, эта проверка не отличала бы одну дорогу от
+        /// другой.
+        async fn saying(
+            name: &str,
+            answer: Decision,
+            prepare: impl FnOnce(&mut Book, EndpointId, &std::path::Path) -> Cards,
+            say: impl FnOnce(&Cards) -> Limits,
+        ) -> Alone {
             let d = dir(name);
             let node = Node::start(&d).await.unwrap();
             let peer = node.id();
             let mut book = Book::open(&d).unwrap();
             let cards = prepare(&mut book, peer, &d);
+            let limits = say(&cards);
 
             let (ours, theirs) = tokio::io::duplex(1 << 16);
             let (mut our_r, mut our_w) = tokio::io::split(ours);
@@ -3568,7 +3639,7 @@ mod tests {
             let asked = Asked::default();
             let counter = asked.clone();
             let server = tokio::spawn(async move {
-                let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, Ceiling::Full, |_req| async move {
+                let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &limits, |_req| async move {
                     counter.0.fetch_add(1, Ordering::SeqCst);
                     answer
                 })
@@ -3671,6 +3742,82 @@ mod tests {
         }
     }
 
+    /// **Отсутствие объявляет САМОЕ УЗКОЕ, и обеими своими дорогами.**
+    ///
+    /// Чем опасен случай. У фейл-клоузд тут два входа, и оба выглядят пустяком. Карточки нет в списке — «такой базы не нашлось», и
+    /// соблазн ответить тем, что есть под рукой. Кандидатов нет вовсе — и `all` по ПУСТОМУ списку говорит «да»: самая тихая из
+    /// возможных неправд, потому что читается она как «все кандидаты разрешают запись», а кандидатов ноль. Так объявляется запись
+    /// машине, которой зачислять не к кому.
+    ///
+    /// Обе половины — одно правило, поэтому и одна проба: чего не названо, о том не обещают.
+    #[test]
+    fn what_is_not_named_is_declared_at_its_narrowest() {
+        let limits = Limits::of(vec![(crate::wire::CardRef::from("b1"), Ceiling::Full)]);
+        assert_eq!(limits.of_card(&"b1".into()), Ceiling::Full, "названная карточка отвечает своим — иначе проба стерегла бы пустоту");
+        assert_eq!(limits.of_card(&"b9".into()), Ceiling::ReadOnly, "такой карточки нет — выдумывать ей разрешение незачем");
+        assert_eq!(limits.narrowest(&[]), Ceiling::ReadOnly, "кандидатов нет — обещать нечего, и «все до одного» тут не указ");
+        assert_eq!(limits.narrowest(&[a_card("Ромашка", "b1", true)]), Ceiling::Full, "а один разрешающий кандидат — это разрешение");
+    }
+
+    /// **Возврат объявляет потолок НАЗВАННОЙ карточки, а не чьей-то ещё.**
+    ///
+    /// Чем опасен случай. Дорог у `hello_ok` две, и база известна только на одной: возврат карточку называет, заявка — ещё нет. Пока
+    /// на провод уезжало одно значение на всю машину, обе дороги выглядели одинаково, и разойтись им было негде. С переездом прав на
+    /// ребро (задача 4б-3) у каждой базы свой набор — и ответ про соседнюю базу стал ложью о своей же машине: той стороне обещают
+    /// запись, которой по ЕЁ базе не выдавали.
+    ///
+    /// Стенд ставит расхождение нарочно: «Ромашке» запись выдана, «Васильку» нет, возвращаются по «Васильку». Совпади наборы — проба
+    /// не отличала бы «по названной» от «по какой придётся».
+    ///
+    /// Поля `write` обеих карточек стоят `true` нарочно: будь они равны потолку, проба не показала бы, какое из двух значений уехало
+    /// в `ceiling`. Это разные вещи в одном кадре — `write` про то, что получит та сторона, `ceiling` про то, чем ограничили себя мы.
+    #[tokio::test]
+    async fn a_return_declares_the_ceiling_of_the_card_it_named() {
+        let mut talk = Alone::saying(
+            "return-names-its-own-ceiling",
+            Decision::Allow,
+            |book, peer, _state| {
+                // Зачислены ОБЕ: иначе названная карточка отсеялась бы допуском, и мерить было бы нечего.
+                for id in ["b1", "b2"] {
+                    book.enroll(&id.into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                }
+                Cards::here(vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)])
+            },
+            |cards| {
+                // Самоограничение РАЗНОЕ: «Ромашке» запись выдана, «Васильку» — нет.
+                let said = |name: &str, c: Ceiling| (cards.accepting().iter().find(|k| k.name == name).unwrap().id().on_wire(), c);
+                Limits::of(vec![said("Ромашка", Ceiling::Full), said("Василёк", Ceiling::ReadOnly)])
+            },
+        )
+        .await;
+
+        let hello = Msg::Hello {
+            proto_min: PROTO,
+            proto_max: PROTO,
+            side: Side::WithAgents,
+            says_name: "Разработчик".into(),
+            ceiling: Ceiling::Full,
+            why: Why::Return(Some("b2".into())),
+        };
+        Frame::write(&mut talk.w, &hello).await.unwrap();
+        let heard = tokio::time::timeout(WAIT, Frame::read(&mut talk.r)).await.expect("ответ не пришёл в срок");
+        let Ok(Msg::HelloOk { bases, ceiling, .. }) = &heard else {
+            panic!("возврат по зачисленной карточке — это согласие, а не отказ: {heard:?}")
+        };
+        assert_eq!(bases.len(), 1, "у возврата по названной карточке в списке остаётся она одна");
+        assert_eq!(bases[0].id, "b2".into(), "и это именно та, которую назвали");
+        assert_eq!(
+            *ceiling,
+            Ceiling::ReadOnly,
+            "объявлен потолок НАЗВАННОЙ базы: «Васильку» записи не выдавали, и обещать её по соседней «Ромашке» нельзя"
+        );
+        assert!(bases[0].write, "а поле `write` — другая вещь: оно про то, что получит та сторона, и его потолок не трогает");
+
+        let (out, _book, asked) = talk.done().await;
+        assert_eq!(asked, 0, "возврат человека не спрашивает");
+        assert!(matches!(out, Ok(Outcome::Already(_))), "{out:?}");
+    }
+
     /// **Пара B: зачисление к карточке, у которой базы нет.** Разрешение здесь значит не «пустите к моим данным» (их тут нет), а
     /// «присылайте сюда свою базу — мои агенты будут звать её инструменты».
     ///
@@ -3695,7 +3842,7 @@ mod tests {
         let (mut our_r, mut our_w) = tokio::io::split(ours);
         let (mut their_r, mut their_w) = tokio::io::split(theirs);
         let server = tokio::spawn(async move {
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, Ceiling::Full, |req| {
+            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &Limits::wide_for(&cards), |req| {
                 let seen = seen.clone();
                 async move {
                     *seen.lock().unwrap() = Some(req);
@@ -4517,7 +4664,8 @@ mod tests {
         let counter = asked.clone();
         let cards_there = cards.clone();
         let first = tokio::spawn(async move {
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut first_book, &cards_there, Ceiling::Full, |_req| async move {
+            let said = Limits::wide_for(&cards_there);
+            let out = accept_side(&mut our_w, &mut our_r, peer, &mut first_book, &cards_there, &said, |_req| async move {
                 counter.0.fetch_add(1, Ordering::SeqCst);
                 let _ = held.await;
                 Decision::Allow
@@ -4540,7 +4688,7 @@ mod tests {
         let (mut their_r2, mut their_w2) = tokio::io::split(theirs2);
         let counter2 = asked.clone();
         let second = tokio::spawn(async move {
-            accept_side(&mut our_w2, &mut our_r2, peer, &mut second_book, &cards, Ceiling::Full, |_req| async move {
+            accept_side(&mut our_w2, &mut our_r2, peer, &mut second_book, &cards, &Limits::wide_for(&cards), |_req| async move {
                 counter2.0.fetch_add(1, Ordering::SeqCst);
                 Decision::Allow
             })

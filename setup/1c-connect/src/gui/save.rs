@@ -671,7 +671,15 @@ pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
     cfg.undecryptable.retain(|u| u.connection != name || keep.contains(&u.field.as_str()));
     cfg.validate().map_err(|e| cfg::said_in_window(&format!("{e:#}")))?;
     let store = store_for(&ui.kit)?;
-    cfg::write_checked(&ui.kit, &cfg, &store)?;
+    // Запись может сделать с файлом человека одно сверх печати его же настроек — перенести корневой запрет записи в карточки
+    // (`cfg::write_checked`, там весь довод). **Молчаливым это не бывает:** правку чужого файла, даже по его же приказу, человек
+    // обязан прочитать словами, иначе мы чиним фейл-опен скрытой правкой. Строка уходит сразу, до улаживания портов ниже: она про
+    // то, что УЖЕ записано на диск.
+    let carried = cfg::write_checked(&ui.kit, &mut cfg, &store)?;
+    if let Some(said) = carried {
+        note_line(cx, Line { kind: Kind::Warn, text: said });
+    }
+    let ui = cx.global_mut::<Ui>();
     // Улаживание порта — ПОСЛЕ записи (находка 5 ревью круга 3). Стояло до
     // неё, и неудавшееся «Сохранить» успевало переписать `ports.state`:
     // человек менял рабочее место и заодно портил путь базы, `validate()`

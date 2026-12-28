@@ -1185,8 +1185,8 @@ mod tests {
         let kit = common::kit::Kit::at(std::path::Path::new("."));
         let cfg = crate::cfg::filled_for_test();
         // Своего объявления у этой дороги нет вовсе (`session::agent_client_ceiling`): человек и клиент на одной машине. Значит
-        // ключ ребёнка выводится из ВЫДАННОГО — и проба берёт два набора, которые об этом расходятся. Прежде здесь щёлкался потолок
-        // машины; его не стало (задача 4б-4b), и ужесточать настройки на месте больше нечем.
+        // ключ ребёнка выводится из ВЫДАННОГО — и проба берёт два набора, которые об этом расходятся. Прежде здесь щёлкалась
+        // настройка рядом с базой; её не стало (задача 4б-4b), и ужесточать настройки на месте больше нечем.
         assert_eq!(crate::session::agent_client_ceiling(), crate::wire::Ceiling::Full, "вводная: эта дорога о себе ничего не запрещает");
         for (profile, want) in [(crate::access::Profile::Developer, "read_only"), (crate::access::Profile::BusinessUser, "read_write")] {
             let allowed = profile.abilities().expect("состав");

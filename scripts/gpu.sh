@@ -43,9 +43,18 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # `powershell -NoProfile -Command`, а код возврата возвращается явно:
 # PowerShell своим кодом выхода про чужую программу не отчитывается, и без
 # `exit $LASTEXITCODE` красный прогон приезжал бы зелёным.
+# Кодировка вывода назначается здесь, а не у зовущего: без неё русские слова,
+# которые печатает САМ PowerShell (отказы `Write-Output` ниже), приезжают сюда в
+# однобайтовой кодировке консоли и читаются как «᭮� �০���». Вывод чужих
+# программ (cargo) этим не задет — он и так UTF-8, — а отказ, ради которого он и
+# печатается, был нечитаем. Замерено 28.12.2026 на отказе сноса.
 psh() {
-  ssh "$HOST" "powershell -NoProfile -Command \"$1\""
+  ssh "$HOST" "powershell -NoProfile -Command \"[Console]::OutputEncoding = [Text.Encoding]::UTF8; $1\""
 }
+
+# Что уезжает на сборочную — ОДНИМ списком на обоих читателей: снос прежней
+# копии и складывание архива. Два списка здесь уже расходились (см. ниже).
+SHIPPED='setup config rust-toolchain.toml pack.sh Dockerfile.1c'
 
 sync() {
   cd "$ROOT"
@@ -79,9 +88,29 @@ sync() {
   # Сносится не `$DIR`, а поимённо то, что мы сами и привозим, и `setup/target`
   # из сноса исключён — иначе каждый прогон сносил бы 33 ГБ кэша сборки, то есть
   # превращал бы «собрать там» в «собрать там с нуля».
-  psh "Get-ChildItem '$DIR/setup' -Force -ErrorAction Ignore | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force -ErrorAction Ignore; Remove-Item -Recurse -Force -ErrorAction Ignore '$DIR/config'" >/dev/null 2>&1
-  tar czf - --format=pax --exclude='setup/target' --exclude='.git' \
-      setup config rust-toolchain.toml pack.sh Dockerfile.1c \
+  #
+  # **Список привозимого ОДИН** (`SHIPPED`), и сносящий со складывающим читают
+  # его оттуда. Первая попытка держала два списка — в сносе `setup` с `config`,
+  # в `tar` все пять, — и трое верхних (`rust-toolchain.toml`, `pack.sh`,
+  # `Dockerfile.1c`) снятыми пережили бы синхронизацию. Это наша же порода: два
+  # представления одного факта, починено одно (находка ревью круга 2).
+  #
+  # **Неудавшийся снос говорит словами и роняет синхронизацию.** `-ErrorAction
+  # Ignore` прятал отказ (занятый антивирусом файл, нет прав) — то есть
+  # возвращал ровно тот дефект, ради которого снос и заведён, только молча.
+  # Терпится единственное: отсутствие самого каталога (первая синхронизация
+  # свежей машины), и терпится оно проверкой существования, а не глушением.
+  #
+  # **Снос ОТКАЗЫВАЕТСЯ, пока на машине живёт сборка, и это не удобство, а
+  # защита от того, что завёл сам снос.** Пока синхронизация только клала
+  # поверх, два хозяина машины мешали друг другу, но не ломали; снос из-под
+  # чужого `cargo` удаляет его исходники на ходу — прогон падает «не удаётся
+  # найти файл», и ищут причину в своих правках. Замерено 28.12.2026 ровно так:
+  # сломанный прогон исполнителя задачи 5. Правило «одна cargo за раз» было про
+  # `cargo`, а нужно оно про `sync`.
+  shipped_but_setup=$(printf '%s\n' $SHIPPED | grep -v '^setup$' | sed "s/.*/'&'/" | paste -sd, -)
+  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output ('на сборочной идёт сборка (' + (\$busy.Name -join ', ') + ') — синхронизация отменена: снос исходников из-под неё уронил бы её прогон. Дождитесь конца или снимите процесс.'); exit 1 }; try { Get-ChildItem '$DIR/setup' -Force -ErrorAction SilentlyContinue | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force; foreach (\$p in $shipped_but_setup) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
+  tar czf - --format=pax --exclude='setup/target' --exclude='.git' $SHIPPED \
     | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"
 }
 

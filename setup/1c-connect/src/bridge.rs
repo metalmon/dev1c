@@ -2188,13 +2188,11 @@ mod tests {
         let cfg = test_cfg();
         let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         crate::access::grant_to_my_agents(dir.path(), base, rights_of(crate::access::Profile::Developer)).expect("выдача прав");
-        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
-        enrolled
-            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
-            .expect("зачисление стороны к карточке стенда");
         // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
-        // (задача 6.1).
+        // (задача 6.1). Само право стороне выдаётся тоже настоящим писателем (`access::grant_to_party`): с шага 6 задачи 6.2
+        // запись книги допуска права не даёт вовсе, и стенд на ней зеленел бы на пустоте.
         crate::access::base_for_test(kit.state(), &cfg.current().id());
+        crate::access::granted_to_party(kit.state(), &cfg, key);
 
         let mine = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect("права хозяина выданы");
         assert_eq!(crate::access::toolset_of(&mine), "developer", "у хозяина «Разработчик» — набор разработчика");
@@ -2906,13 +2904,11 @@ mod tests {
         let kit = Kit::at(dir.path());
         let key = iroh::SecretKey::from_bytes(&[23; 32]).public();
         let cfg = test_cfg();
-        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
-        enrolled
-            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
-            .expect("зачисление стороны к карточке стенда");
         // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
-        // (задача 6.1).
+        // (задача 6.1). Само право стороне выдаётся тоже настоящим писателем (`access::grant_to_party`): с шага 6 задачи 6.2
+        // запись книги допуска права не даёт вовсе, и стенд на ней зеленел бы на пустоте.
         crate::access::base_for_test(kit.state(), &cfg.current().id());
+        crate::access::granted_to_party(kit.state(), &cfg, key);
 
         let party_rules = |declared: crate::wire::Ceiling| {
             Rules::for_vrunner(
@@ -2995,13 +2991,11 @@ mod tests {
         assert_eq!(replies[0]["result"]["content"][0]["text"].as_str().unwrap(), NO_ACCESS_TEXT, "{raw}");
 
         // А с записью тот же вызов исполняется — своей ошибкой git на каталоге без репозитория, не отказом двери.
-        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
-        enrolled
-            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
-            .expect("зачисление стороны к карточке стенда");
         // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
-        // (задача 6.1).
+        // (задача 6.1). Само право стороне выдаётся тоже настоящим писателем (`access::grant_to_party`): с шага 6 задачи 6.2
+        // запись книги допуска права не даёт вовсе, и стенд на ней зеленел бы на пустоте.
         crate::access::base_for_test(kit.state(), &cfg.current().id());
+        crate::access::granted_to_party(kit.state(), &cfg, key);
         let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[call]).await;
         assert_eq!(replies.len(), 1, "{raw}");
         let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
@@ -3076,13 +3070,11 @@ mod tests {
         }
 
         // А с записью оба ответа согласны с другой стороны: список предлагает, вызов исполняется.
-        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
-        enrolled
-            .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
-            .expect("зачисление стороны к карточке стенда");
         // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
-        // (задача 6.1).
+        // (задача 6.1). Само право стороне выдаётся тоже настоящим писателем (`access::grant_to_party`): с шага 6 задачи 6.2
+        // запись книги допуска права не даёт вовсе, и стенд на ней зеленел бы на пустоте.
         crate::access::base_for_test(kit.state(), &cfg.current().id());
+        crate::access::granted_to_party(kit.state(), &cfg, key);
         let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[list, call]).await;
         for ours in crate::jsonrpc::OUR_TOOLS {
             assert!(offered(&replies).contains(&ours.to_string()), "право есть, а {ours} в списке нет: {raw}");

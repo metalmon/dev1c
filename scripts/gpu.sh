@@ -99,7 +99,12 @@ sync() {
   # Ignore` прятал отказ (занятый антивирусом файл, нет прав) — то есть
   # возвращал ровно тот дефект, ради которого снос и заведён, только молча.
   # Терпится единственное: отсутствие самого каталога (первая синхронизация
-  # свежей машины), и терпится оно проверкой существования, а не глушением.
+  # свежей машины), и терпится оно проверкой существования, а не глушением —
+  # **у ОБЕИХ половин сноса**. Первая правка глушила перечисление `$WITH_CACHE`
+  # (`-ErrorAction SilentlyContinue`) и этим перебивала `Stop`: отказ
+  # перечисления дал бы пустой список, снос молча не случился бы, и вернулся бы
+  # исходный дефект. Проза при этом уже обещала проверку существования — третий
+  # раз подряд в этом файле мои слова опережали мой код (находка ревью круга 2).
   #
   # **Снос ОТКАЗЫВАЕТСЯ, пока на машине живёт сборка, и это не удобство, а
   # защита от того, что завёл сам снос.** Пока синхронизация только клала
@@ -108,8 +113,18 @@ sync() {
   # найти файл», и ищут причину в своих правках. Замерено 28.12.2026 ровно так:
   # сломанный прогон исполнителя задачи 5. Правило «одна cargo за раз» было про
   # `cargo`, а нужно оно про `sync`.
-  shipped_but_setup=$(printf '%s\n' $SHIPPED | grep -v '^setup$' | sed "s/.*/'&'/" | paste -sd, -)
-  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output ('на сборочной идёт сборка (' + (\$busy.Name -join ', ') + ') — синхронизация отменена: снос исходников из-под неё уронил бы её прогон. Дождитесь конца или снимите процесс.'); exit 1 }; try { Get-ChildItem '$DIR/setup' -Force -ErrorAction SilentlyContinue | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force; foreach (\$p in $shipped_but_setup) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
+  # Имя члена с кэшем — ОДНО (`WITH_CACHE`), и ветвь сноса берёт его оттуда же,
+  # откуда берёт `grep`. Литералом `setup` стоял в обоих местах, и переименуй
+  # член списка — ветвь продолжила бы сносить путь, которого не привозят, молча
+  # (та же находка). Сторож ниже на то и стоит: член, которого нет в `SHIPPED`,
+  # роняет синхронизацию словами, а не превращает её в снос чужого.
+  WITH_CACHE='setup'
+  printf '%s\n' $SHIPPED | grep -qx "$WITH_CACHE" || {
+    echo "в $SHIPPED нет члена «$WITH_CACHE», а ветвь сноса кэша рассчитана на него: поправьте оба" >&2
+    exit 1
+  }
+  others=$(printf '%s\n' $SHIPPED | grep -vx "$WITH_CACHE" | sed "s/.*/'&'/" | paste -sd, -)
+  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output ('на сборочной идёт сборка (' + (\$busy.Name -join ', ') + ') — синхронизация отменена: снос исходников из-под неё уронил бы её прогон. Дождитесь конца или снимите процесс.'); exit 1 }; try { if (Test-Path '$DIR/$WITH_CACHE') { Get-ChildItem '$DIR/$WITH_CACHE' -Force | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force }; foreach (\$p in $others) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
   tar czf - --format=pax --exclude='setup/target' --exclude='.git' $SHIPPED \
     | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"
 }

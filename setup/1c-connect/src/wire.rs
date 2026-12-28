@@ -812,6 +812,19 @@ pub enum Msg {
     EnrollOk {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<BaseFields>,
+        /// **Секрет кода, который ЭТОЙ стороне выдал владелец базы, — для пары B, и только для неё** (задача 6.2б).
+        ///
+        /// Направление обратно полю `Enroll::ticket_secret`, и обратно оно по делу: там код выдал тот, кому звонят, здесь — тот,
+        /// КТО звонит. В паре B базу держит звонящий, права по ней выдаёт он же, а ввести его код может только эта сторона —
+        /// дозваниваться ей нечем. Гасит код владелец базы, получив этот кадр, тем же одним `access::redeem`, что и в паре A.
+        ///
+        /// `None` — пара A (код этой стороне никто не давал и не должен был) либо грамоты у неё на руках нет: тогда владелец
+        /// ребра не запишет, и доступа у неё не будет, пока код не введут.
+        ///
+        /// **В журнал этот кадр не пишется НИКОГДА** — тем же правилом и по той же причине, что `Enroll`: `Debug` напечатал бы
+        /// секрет целиком, и потому имя пришедшего кадра берут у `named`, а не у `{:?}` (`enroll::out_of_turn`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket_secret: Option<String>,
     },
     /// Человек отказал. Это исход, а не ошибка; зовущая сама не повторяет.
     EnrollNo(Refuse),
@@ -1150,8 +1163,13 @@ mod tests {
                 base: Some(BaseFields { base_id: "b1".into(), base_name: "Бухгалтерия".into(), write: false }),
             },
             Msg::EnrollWait,
-            Msg::EnrollOk { base: None },
-            Msg::EnrollOk { base: Some(BaseFields { base_id: "b1".into(), base_name: "Бухгалтерия".into(), write: true }) },
+            Msg::EnrollOk { base: None, ticket_secret: None },
+            // Грамота пары B ездит тем же кадром, и круговой перевод ей так же обязателен, как полям базы (задача 6.2б).
+            Msg::EnrollOk { base: None, ticket_secret: Some("a1b2".into()) },
+            Msg::EnrollOk {
+                base: Some(BaseFields { base_id: "b1".into(), base_name: "Бухгалтерия".into(), write: true }),
+                ticket_secret: None,
+            },
             Msg::EnrollNo(Refuse::new(code::DECLINED, "Подключение отклонено на стороне базы.")),
             Msg::Revoked { base_id: "b1".into(), text: "Доступ отозван на стороне базы.".into() },
             Msg::Refuse(Refuse::new(code::VERSION, "Версии не сошлись: здесь 3, там 1.")),
@@ -1507,7 +1525,9 @@ mod tests {
             "base": { "base_id": "b1", "base_name": nasty, "publication": "коннектор", "write": true }
         })
         .to_string();
-        let Msg::EnrollOk { base: Some(base) } = serde_json::from_str::<Msg>(&json).unwrap() else { panic!("собирали enroll_ok") };
+        let Msg::EnrollOk { base: Some(base), .. } = serde_json::from_str::<Msg>(&json).unwrap() else {
+            panic!("собирали enroll_ok")
+        };
         let shown = base.base_name.as_str();
         assert!(!shown.chars().any(char::is_control), "управляющих знаков в имени базы быть не может: {shown:?}");
         assert_eq!(shown.chars().count(), SAYS_NAME_LIMIT, "предел в знаках, и он применяется после чистки");
@@ -1515,8 +1535,10 @@ mod tests {
 
         // Снятое поле — именно снятое: незнакомое поле кадр проглатывает молча
         // (правило спеки), а на провод обратно не уезжает.
-        let back = serde_json::to_value(Msg::EnrollOk { base: Some(base) }).unwrap();
+        let back = serde_json::to_value(Msg::EnrollOk { base: Some(base), ticket_secret: None }).unwrap();
         assert!(back["base"].get("publication").is_none(), "адреса публикации на проводе больше нет: {back}");
+        // Пустая грамота на провод не уезжает вовсе (`skip_serializing_if`): пара A о ней не знает и знать не должна.
+        assert!(back.get("ticket_secret").is_none(), "грамоты в паре A в кадре нет: {back}");
     }
 
     #[tokio::test]

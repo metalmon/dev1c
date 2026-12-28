@@ -1048,7 +1048,8 @@ mod tests {
                 // Объявление той стороны этой пробе безразлично: она мерит круги канала, а не права. Снимается оно сразу, чтобы
                 // ниже разбирался один исход (`enroll::Ended`, там довод, зачем они ездят вместе).
                 let said = crate::enroll::Limits::wide_for(&cards);
-                let out = accept_side(w, r, peer, &mut book, &cards, &said, |_| async { Decision::Allow }).await;
+                // Грамоты владельца базы на этом стенде нет: круг здесь — пара A, и код в ней выдала принимающая сторона (задача 6.2б).
+                let out = accept_side(w, r, peer, &mut book, &cards, &said, |_| async { Decision::Allow }, |_| None).await;
                 seen.push(out.map(|e| e.outcome));
                 if round == 1 {
                     control.bye(Refuse::new(code::MCP_OFF, SERVING_OFF)).await;
@@ -1154,9 +1155,18 @@ mod tests {
             let mut control = channel.answer().await.unwrap();
             let (w, r) = control.halves();
             // Объявление той стороны снимается сразу — довод тот же, что у близнеца этой пробы выше.
-            let out = accept_side(w, r, peer, &mut book, &cards, &crate::enroll::Limits::wide_for(&cards), |_| async { Decision::Deny })
-                .await
-                .map(|e| e.outcome);
+            let out = accept_side(
+                w,
+                r,
+                peer,
+                &mut book,
+                &cards,
+                &crate::enroll::Limits::wide_for(&cards),
+                |_| async { Decision::Deny },
+                |_| None,
+            )
+            .await
+            .map(|e| e.outcome);
             // Тем же выходом, каким уходят откуда угодно. Прощаться тут
             // нечем: отказ уже сказан словами в `enroll_no`.
             control.end(None).await;

@@ -2467,6 +2467,33 @@ mod tests {
         outcome
     }
 
+    /// **Круг пары B целиком — так, как его теперь проходит человек** (задача 6.2б): владелец базы ВЫДАЁТ код, та сторона его
+    /// ВСТАВЛЯЕТ, и только после этого идёт звонок.
+    ///
+    /// Двух кодов в паре B не избежать, и это названная цена: приглашение той стороны — её АДРЕС, без него владельцу некуда
+    /// звонить; грамота владельца — его ПРАВО, без неё ребру неоткуда взяться. Разные вещи, разные направления, и сводить их в одну
+    /// строку нечем.
+    ///
+    /// Возвращает исход звонка — тот же, что и `the_circle`: вставка грамоты разговора не меняет, она меняет то, что после него
+    /// остаётся в книге рёбер.
+    fn the_pair_b_circle(agents: &Stand, base: &Stand, said: Said) -> crate::enroll::Outcome {
+        let issued = ask_at(&base.name, Ask::Code { card: None });
+        let Ok(Answer::Code(Ok(grant))) = issued else {
+            panic!("владелец базы обязан уметь выдать код — на нём теперь держится право стороны: {issued:?}")
+        };
+        let card = crate::cfg::Cfg::load_unchecked(&agents.kit).expect("настройки стороны с агентами").current().id();
+        agents.peer.code_given(&card, &grant.code).expect("та сторона вставила выданный ей код");
+        the_circle(agents, base, said)
+    }
+
+    /// Стороны, которым что-то выдано по базе этого стенда, — отпечатками. Опрос, а не один взгляд: ребро ложится в файл ПОСЛЕ
+    /// того, как дверь ответила звонящему (`peer::one_round` — `told.tell` стоит раньше гашения), и одна проверка застала бы миг до
+    /// записи. Вызовам это не щель: учёт живого разговора, без которого допуска нет, заводится ещё позже.
+    fn parties_of(stand: &Stand, card: &crate::cfg::CardId) -> Vec<iroh::EndpointId> {
+        let granted = crate::access::AccessBook::granted(stand.kit.state()).expect("книга рёбер стенда");
+        granted.base_of(card).map(|base| granted.parties(base)).unwrap_or_default()
+    }
+
     /// **Пара A целиком, без второй машины и без окна.** База у ПРИНИМАЮЩЕЙ стороны (`Combo::AcceptBaseHere`), звонит сторона с
     /// агентами (`Combo::DialBaseThere`) — она и вставляет код.
     #[test]
@@ -3209,7 +3236,7 @@ mod tests {
     fn pair_b_gives_the_party_access_without_any_enrolment_record() {
         let agents = a_stand("pair-b-may-agents", "accept", false);
         let base = a_stand("pair-b-may-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Allow);
+        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
         assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
 
         let cfg = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы");
@@ -3218,6 +3245,13 @@ mod tests {
         assert!(book.of(&card).is_empty(), "в паре B владелец базы никого не зачисляет — зачисляют его; запись взяться неоткуда");
 
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        // Ребро ложится в файл после ответа двери звонящему — ждём его, иначе проба мерила бы миг до записи.
+        for _ in 0..200 {
+            if parties_of(&base, &card).contains(&them) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let asking = crate::access::Asking {
             // Доказательство такое, каким его собрал бы допуск пары B: наш круг ЗВОНИЛ, и карточка та же.
             who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), true)),
@@ -3258,38 +3292,58 @@ mod tests {
         );
     }
 
-    /// **Пара B: дозвон ЗАПИСЫВАЕТ ребро стороны у владельца базы** (задача 6.2, шаг 5; решение владельца 29.12.2026).
+    /// **Пара B: ребро стороны рождается ГАШЕНИЕМ кода, который выдал владелец базы** (задача 6.2б; решение владельца: «владелец
+    /// базы выдаёт код → та сторона вводит → ребро записано у владельца»).
     ///
-    /// Чем куплено: до неё право стороне пары B ВЫВОДИЛОСЬ — из живого доказательства допуска плюс слова карточки, — то есть
-    /// источников права было два, и снять вывод из книги допуска было нельзя, не отняв у пары B инструменты целиком. Теперь дозвон
-    /// — акт, равносильный вводу кода: та сторона признала нас своими, и о ней появилась ЗАПИСЬ, а не вывод.
+    /// Чем куплено: до задачи 6.2 право стороне пары B ВЫВОДИЛОСЬ из живого разговора плюс слова карточки — два источника права.
+    /// Первая починка (шаг 5 задачи 6.2) заменила вывод записью на дозвоне, и это дало обход отзыва: дозвон не акт человека.
+    /// Теперь акт человека есть, и он тот же, что у всех, — ввод кода; доезжает он до машины с базой кадром `enroll_ok`, а гасит
+    /// его тот же один `access::redeem`, что и в паре A.
     ///
-    /// Круг настоящий (`the_circle`, тот же, что у соседей): ребро обязано появиться от продуктовой дороги, а не от руки пробы.
+    /// Круг настоящий и полный (`the_pair_b_circle`): ребро обязано появиться от продуктовой дороги целиком, включая выдачу кода
+    /// владельцем и вставку его той стороной.
     #[test]
-    fn a_pair_b_dial_writes_the_party_edge_at_the_base_owner() {
+    fn a_dialled_party_gets_its_edge_from_a_redeemed_code() {
         let agents = a_stand("pair-b-edge-agents", "accept", false);
         let base = a_stand("pair-b-edge-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Allow);
+        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
         assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
 
         let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
-        // Исход человек слышит раньше, чем ребро ложится в файл: дверь отвечает в середине круга (`peer::one_round` — `told.tell`),
-        // а запись идёт дальше по кругу. Опрос, а не сон на глазок, — тем же приёмом, что у заявки выше. Вызовам это не щель: учёт
-        // живого разговора (`Live::remember`), без которого допуска нет, заводится ПОСЛЕ записи.
-        let mut whose = None;
+        let mut whose = Vec::new();
         for _ in 0..200 {
-            let granted = crate::access::AccessBook::granted(base.kit.state()).expect("книга рёбер владельца базы");
-            if let Some(base) = granted.base_of(&card) {
-                whose = Some(granted.parties(base));
-                if granted.parties(base).contains(&them) {
-                    break;
-                }
+            whose = parties_of(&base, &card);
+            if whose.contains(&them) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let whose = whose.expect("запись базы владельца");
-        assert!(whose.contains(&them), "сторона пары B записана ребром, а не выведена из живого разговора: {whose:?}");
+        assert!(whose.contains(&them), "сторона пары B записана ребром, рождённым гашением кода владельца: {whose:?}");
+    }
+
+    /// **Звонок БЕЗ грамоты прав не выдаёт — ни одного** (задача 6.2б, обратная половина соседней пробы).
+    ///
+    /// Чем опасен случай: это та самая дыра, которую ревью нашло в первой починке шага 5. Разговор в паре B состоится и так —
+    /// зачисление идёт на той стороне, и исход `EnrolledHere` приедет; ребро при этом обязано НЕ появиться, потому что человек с
+    /// базой никакого кода никому не выдавал.
+    ///
+    /// Проба нарочно идёт тем же кругом, что соседняя, минус два шага человека: разница между ними — ровно акт выдачи и вставки.
+    #[test]
+    fn a_dial_without_a_code_grants_nothing() {
+        let agents = a_stand("pair-b-nogrant-agents", "accept", false);
+        let base = a_stand("pair-b-nogrant-base", "dial", true);
+        let outcome = the_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг пары B состоялся и без грамоты: {outcome:?}");
+
+        let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
+        let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        // Окном в несколько секунд, а не одним взглядом: с дырой ребро появлялось через миллисекунды после круга.
+        for _ in 0..30 {
+            let whose = parties_of(&base, &card);
+            assert!(!whose.contains(&them), "грамоты не было, а ребро появилось — значит права выдал сам дозвон: {whose:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// **Перезвон не возвращает отозванную сторону: прав дозвон не выдаёт НИКОГДА** (задача 6.2, шаг 5, исправленная редакция).
@@ -3307,15 +3361,20 @@ mod tests {
     fn a_return_dial_does_not_bring_back_a_revoked_party() {
         let agents = a_stand("pair-b-return-agents", "accept", false);
         let base = a_stand("pair-b-return-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Allow);
+        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
         assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
 
         let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
-        let parties = || {
-            let granted = crate::access::AccessBook::granted(base.kit.state()).expect("книга рёбер владельца базы");
-            granted.base_of(&card).map(|base| granted.parties(base)).unwrap_or_default()
-        };
+        let parties = || parties_of(&base, &card);
+        // Стенд обязан дойти до ребра: без него проба мерила бы не отзыв, а пустоту.
+        for _ in 0..200 {
+            if parties().contains(&them) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(parties().contains(&them), "стенд: сторона вошла по коду владельца и получила ребро");
 
         let said = ask_at(&base.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: them.to_string() });
         let Ok(Answer::Done(Ok(_))) = said else { panic!("отзыв обязан состояться: {said:?}") };

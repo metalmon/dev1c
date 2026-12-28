@@ -40,7 +40,7 @@ use iroh::{EndpointAddr, EndpointId};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Сколько ждём выхода в сеть, прежде чем выдавать код.
 ///
@@ -91,6 +91,12 @@ pub struct Peer {
     /// после отзыва), по-прежнему идёт командой: рантайма на главном потоке
     /// окна нет.
     door: Arc<Mutex<Option<crate::guest::Door>>>,
+    /// **Коды, которые НАМ дали, — по карточке, на этот запуск** (`codes::Given`, там весь довод; задача 6.2б).
+    ///
+    /// Общим держателем, а не командой, и по тому же доводу, что у `reach` и `door` рядом: окно кладёт сюда вставленную человеком
+    /// строку синхронно, прямо на нажатии, а читает её разговор зачисления в своём потоке. Гонять строку командой значило бы ждать
+    /// подтверждения на главном потоке GPUI — и, хуже того, завести второй дом у одного факта: держатель один, а рук у него две.
+    given: crate::codes::Given,
 }
 
 /// Что окно умеет попросить у потока узла.
@@ -236,6 +242,21 @@ impl Peer {
             .map_err(|_| "Программа не вышла в сеть — подключиться нечем. Перезапустите её.".to_string())
     }
 
+    /// **Запомнить код, который НАМ выдал владелец базы по этой карточке** (задача 6.2б). Предъявит его разговор, когда владелец
+    /// позвонит: дозваниваться этой стороне нечем, и акт человека здесь кончается вставкой.
+    ///
+    /// Отказ — это разбор самой строки: что вставили не код, человек узнаёт в тот же миг, а не через час на звонке.
+    ///
+    /// Синхронно, а не командой: держатель общий, и довод тот же, что у `reach` и `door` (см. поле `given`).
+    pub fn code_given(&self, card: &CardId, code: &str) -> Result<(), String> {
+        self.given.put(card, code)
+    }
+
+    /// Ждёт ли эта карточка звонка с живой вставленной грамотой — вопрос ЭКРАНА, и ответчик у него один (`codes::Given::waits`).
+    pub fn code_waits(&self, card: &CardId) -> bool {
+        self.given.waits(card, SystemTime::now())
+    }
+
     /// Обменять папку соединения с той стороной. Отказ здесь один: потока узла нет — значит и обмениваться нечем.
     pub fn sync(&self, card: &CardId) -> Result<(), String> {
         self.cmd.send(Cmd::Sync { card: card.clone(), told: None }).map_err(|_| NO_NODE.to_string())
@@ -366,7 +387,8 @@ pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Servin
     let (cmd, rx) = tokio::sync::mpsc::unbounded_channel();
     let reach = Arc::new(Mutex::new(None));
     let door = Arc::new(Mutex::new(None));
-    let (kit_in, reach_in, door_in, tx_in) = (kit.clone(), reach.clone(), door.clone(), tx.clone());
+    let given = crate::codes::Given::default();
+    let (kit_in, reach_in, door_in, tx_in, given_in) = (kit.clone(), reach.clone(), door.clone(), tx.clone(), given.clone());
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
@@ -375,13 +397,16 @@ pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Servin
                 return;
             }
         };
-        rt.block_on(serve(secret, kit_in, tx_in, reach_in, door_in, serves, rx));
+        rt.block_on(serve(secret, kit_in, tx_in, reach_in, door_in, serves, given_in, rx));
     });
-    Peer { cmd, reach, door }
+    Peer { cmd, reach, door, given }
 }
 
 /// Вся жизнь потока узла: поднять, объявить себя, принимать входящие,
 /// звонить зовущими карточками.
+///
+/// Доводов восемь, и собирать их в один тип незачем: это не состояние, а семь общих держателей и ключ, каждый со своим читателем.
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     secret: iroh::SecretKey,
     kit: Kit,
@@ -389,6 +414,7 @@ async fn serve(
     reach: Arc<Mutex<Option<Reach>>>,
     door_out: Arc<Mutex<Option<crate::guest::Door>>>,
     serves: crate::session::Serving,
+    given: crate::codes::Given,
     mut cmds: tokio::sync::mpsc::UnboundedReceiver<Cmd>,
 ) {
     // Остался один повод отказать — сокет, и он переживаемый: слова в журнал
@@ -412,7 +438,7 @@ async fn serve(
     // (`folder::store::Stores`, там и довод: redb берёт на файл исключительный
     // замок, и второе открытие той же базы — отказ). Живут они здесь, в потоке
     // узла, потому что здесь живёт и всё, что их спрашивает.
-    tokio::spawn(accepting(node.clone(), channels.clone(), kit.clone(), tx.clone(), live.clone(), serves.clone()));
+    tokio::spawn(accepting(node.clone(), channels.clone(), kit.clone(), tx.clone(), live.clone(), serves.clone(), given.clone()));
     // **Гостевая дверь — ВТОРОЙ узел, и живёт она здесь же** (замысел 7.12). Здесь, а не в окне, по тому же доводу, по которому
     // здесь живёт главный узел: подъём открывает сокет, приём висит часами, и с главного потока окна этого звать нельзя.
     //
@@ -1281,17 +1307,20 @@ async fn one_round(
     //
     // Сказатель один на обе половины — `declared`, там и фейл-клоузд, и довод.
     let theirs = declared(&said);
+    // **Грамота, которую мы выдали ТОЙ стороне и получили обратно её кадром, — вот чем рождается ребро в паре B** (задача 6.2б).
+    // Снимается она с исхода тем же одним движением и в том же месте, что объявление потолка (`declared` выше): оба приезжают из
+    // одного разговора и кончаются вместе с ним.
+    let grant = said.as_ref().ok().and_then(|e| e.given.clone());
     let out: Dialled = said.map(|e| e.outcome);
-    // **Рождение ребра стороны — это ВВОД КОДА, а не состоявшийся разговор** (задача 6.2, шаг 5, исправленная редакция; правило
-    // целиком у `access::grant_to_party`). Условия два, и оба обязательны: на этом круге человек ПРЕДЪЯВИЛ код (`Call::Enroll` —
-    // возврат по запомненному партнёру кодом не считается) и круг кончился исходом пары B (`EnrolledHere`, им пара и названа —
-    // второй меры «где база» тут не заводится).
+    // **Ребро рождается ГАШЕНИЕМ КОДА, и ничем иным** (задача 6.2б; шаг 5 задачи 6.2 — его первая половина). Условий два, и оба
+    // обязательны: круг кончился исходом пары B (`EnrolledHere`, им пара и названа — второй меры «где база» тут не заводится) и та
+    // сторона предъявила грамоту, которую выдал ей владелец этой базы.
     //
-    // **Чем куплено второе условие — обходом отзыва.** Стояла выдача на успешной ветви КРУГА, то есть срабатывала и на возвратном:
-    // владелец отзывал сторону, ребро снималось, задача дозвона оставалась жива — и следующий возвратный круг выписывал ребро
-    // заново. Отзыв обнулялся молча. Теперь перезвон прав не выдаёт вовсе, а вернуть их можно только НОВЫМ кодом: прежний израсходован
-    // (`access::redeem` у той стороны), и предъявить его второй раз нечем.
-    let by_code = matches!(call, enroll::Call::Enroll(_)) && matches!(out, Ok(enroll::Outcome::EnrolledHere(_)));
+    // **Чем куплено условие про исход — обходом отзыва.** Прежде выдача стояла на успешной ветви КРУГА, то есть срабатывала и на
+    // возвратном: владелец отзывал сторону, ребро снималось, задача дозвона оставалась жива — и следующий круг выписывал ребро
+    // заново. Отзыв обнулялся молча. Возврат грамоты не носит вовсе (`enroll::dial_side`), так что перезвон прав не выдаёт; вернуть
+    // их можно только НОВЫМ кодом, а это акт человека на обоих концах.
+    let by_code = matches!(out, Ok(enroll::Outcome::EnrolledHere(_)));
     // База в ответе одна и у зачисления, и у возврата (`Outcome::Already`), то
     // есть угадывать здесь больше нечего: прежде на возврат приезжал список, и
     // при нескольких базах приходилось отвечать «не знаю» — поток числился за
@@ -1324,19 +1353,43 @@ async fn one_round(
             // берётся у канала (`Channel::peer`), а не у кода: это то, что
             // доказал сам iroh, а не то, что было написано в строке.
             remember(kit, tx, &card.id, channel.peer(), &addr, agreed.as_ref());
-            // **Пара B: сторона записывается РЕБРОМ на том круге, где предъявлен КОД** (задача 6.2, шаг 5; оба условия и чем они
-            // куплены — у `by_code` выше, правило целиком — у `access::grant_to_party`). База у нас, зачислили нас, и без этой
-            // записи право той стороне пришлось бы ВЫВОДИТЬ из живого разговора, то есть держать второй источник права рядом с
-            // ребром.
+            // **Пара B: ребро стороны рождается ГАШЕНИЕМ нашего кода, предъявленного ею** (задача 6.2б; оба условия — у `by_code`
+            // выше). База у нас, зачислили нас, и без этой записи право той стороне пришлось бы ВЫВОДИТЬ из живого разговора, то
+            // есть держать второй источник права рядом с ребром.
             //
-            // Набор считает то же одно выражение, которым его считает выдача кода (`access::allowed_by`), и слагаемые у него оба с
-            // этой карточки. `mine` здесь всегда есть: без полей нашей базы исхода `EnrolledHere` не бывает.
-            if let (true, Some(mine)) = (by_code, &mine) {
-                let allowed = crate::access::allowed_by(mine.write, &mine.project);
-                // Беда записи — слова в журнал, а не обрыв круга: разговор уже состоялся, и рвать его нечем и незачем. Прав у той
-                // стороны при этом не появится — дверь спрашивает файл, а не этот зов, и фейл-клоузд здесь сам собой.
-                if let Err(why) = crate::access::grant_to_party(kit.state(), &card.id, channel.peer(), allowed) {
-                    say(tx, common::Event::Warn(format!("«{}»: разрешение той стороне не записалось: {why}", card.name)));
+            // **Зов — тот же самый, что в паре A** (`access::redeem`): недородившееся ребро кода становится ребром этой стороны,
+            // уносит набор, с которым код был выдан, и кода после этого не существует. Второй дороги рождения ребра не заводится —
+            // это прямое требование задачи, и соблюдается оно буквально: других зовущих у рождения нет.
+            //
+            // `side` здесь — сторона ТОЙ машины, а не наша: у неё агенты (иначе ребра ей не положено, и `redeem` это знает сам).
+            // Самоназвания её у нас нет: назвать себя она успевает только заявкой, а заявку в паре B принимала она. Пустая строка
+            // честнее выдуманной — тот же довод, что у прежнего запасного пути переходника.
+            //
+            // Шестнадцатеричную запись разбирает тот же один разбор, которым её разбирает принимающая половина
+            // (`enroll::decode_secret`): двух прочтений одного секрета в программе не бывает. Не разобралось — сказать человеку,
+            // а не гадать: прислали не код.
+            let secret = grant.as_deref().and_then(enroll::decode_secret);
+            if by_code && grant.is_some() && secret.is_none() {
+                say(tx, common::Event::Warn(format!("«{}»: та сторона прислала вместо кода что-то другое", card.name)));
+            }
+            if let (true, Some(secret)) = (by_code, &secret) {
+                match crate::access::redeem(kit.state(), secret, "", channel.peer(), crate::wire::Side::WithAgents, SystemTime::now()) {
+                    // Гашение состоялось — строку больше не предъявляют, и у нас её держать незачем: код одноразовый.
+                    Ok(crate::access::Awaiting::Base(_)) => {}
+                    Ok(crate::access::Awaiting::Expired) => say(
+                        tx,
+                        common::Event::Warn(format!("«{}»: код, который вы выдали той стороне, просрочен — выдайте новый", card.name)),
+                    ),
+                    Ok(crate::access::Awaiting::Unknown) => say(
+                        tx,
+                        common::Event::Warn(format!(
+                            "«{}»: та сторона предъявила код, которого эта машина не выдавала (или он уже введён)",
+                            card.name
+                        )),
+                    ),
+                    // Беда записи — слова в журнал, а не обрыв круга: разговор уже состоялся, и рвать его нечем и незачем. Прав у
+                    // той стороны при этом не появится — дверь спрашивает файл, а не этот зов, и фейл-клоузд здесь сам собой.
+                    Err(why) => say(tx, common::Event::Warn(format!("«{}»: разрешение той стороне не записалось: {why}", card.name))),
                 }
             }
             flow(tx, &card.id, Some(Flow::Up));
@@ -1513,7 +1566,16 @@ async fn answer_calls(
 /// `accept_all` не отдавала разговору ключ той стороны, без которого
 /// `enroll::accept_side` не решает допуск; теперь отдаёт, и одно правило
 /// живёт в одном месте.
-async fn accepting(node: Node, channels: Channels, kit: Kit, tx: UnboundedSender<Out>, live: Live, serves: crate::session::Serving) {
+#[allow(clippy::too_many_arguments)]
+async fn accepting(
+    node: Node,
+    channels: Channels,
+    kit: Kit,
+    tx: UnboundedSender<Out>,
+    live: Live,
+    serves: crate::session::Serving,
+    given: crate::codes::Given,
+) {
     let noted = tx.clone();
     // Своя копия для разговоров: `accept_all` держит набор по ссылке, а
     // разговору он нужен ВНУТРЬ (обмен папкой открывает по нему потоки за
@@ -1523,7 +1585,7 @@ async fn accepting(node: Node, channels: Channels, kit: Kit, tx: UnboundedSender
         &node,
         &channels,
         move |why| say(&noted, common::Event::Warn(why)),
-        move |control, peer| answering(kit.clone(), tx.clone(), live.clone(), serves.clone(), theirs.clone(), control, peer),
+        move |control, peer| answering(kit.clone(), tx.clone(), live.clone(), serves.clone(), theirs.clone(), given.clone(), control, peer),
     )
     .await;
 }
@@ -2065,6 +2127,7 @@ async fn answering(
     live: Live,
     serves: crate::session::Serving,
     channels: Channels,
+    given: crate::codes::Given,
     mut control: crate::channel::Control,
     peer: EndpointId,
 ) {
@@ -2137,7 +2200,11 @@ async fn answering(
     }
     let out = {
         let (send, recv) = control.halves();
-        enroll::accept_side_with(first, send, recv, peer, &mut book, &cards, &ours, ask).await
+        // **Грамоту владельцу базы спрашивает карточка, и спрашивает её запас вставленных строк** (задача 6.2б): в паре B код
+        // выдаёт тот, у кого база, вводит его человек здесь, а предъявляет его разговор — своей рукой этой стороне дозваниваться
+        // нечем. Срок строки меряет сам запас (`Given::secret_of` → `Ticket::alive`), и второй меры срока здесь не заводится.
+        let grant = |card: &crate::cfg::CardId| given.secret_of(card, SystemTime::now());
+        enroll::accept_side_with(first, send, recv, peer, &mut book, &cards, &ours, ask, grant).await
     };
     // **Объявление той стороны снимается с исхода и дальше едет голым** — сказатель тот же один, что у зовущей половины
     // (`declared`), и форма снятия поэтому одна на обе.
@@ -2656,7 +2723,8 @@ mod tests {
     /// ослабь кто-нибудь `Err` до `Full` — не покраснело бы ничего.
     #[test]
     fn the_ceiling_sayer_takes_the_partys_own_word_and_refuses_without_one() {
-        let ended = |theirs| Ok(enroll::Ended { outcome: enroll::Outcome::NotEnrolled(crate::wire::Refuse::new("x", "y")), theirs });
+        let ended =
+            |theirs| Ok(enroll::Ended { outcome: enroll::Outcome::NotEnrolled(crate::wire::Refuse::new("x", "y")), theirs, given: None });
         assert_eq!(declared(&ended(Ceiling::Full)), Ceiling::Full, "что сторона объявила, то и отдаётся");
         assert_eq!(declared(&ended(Ceiling::ReadOnly)), Ceiling::ReadOnly, "и в другую сторону — без правок на месте");
         assert_eq!(declared(&Err("связь не сложилась".to_string())), Ceiling::ReadOnly, "разговора не было — объявления нет, и это отказ");
@@ -3294,6 +3362,7 @@ mod tests {
             cmd,
             reach: std::sync::Arc::new(std::sync::Mutex::new(None)),
             door: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            given: crate::codes::Given::default(),
         };
         let wait = std::time::Duration::from_secs(5);
         let started = std::time::Instant::now();

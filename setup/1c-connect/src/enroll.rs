@@ -1560,6 +1560,14 @@ pub struct Ended {
     /// Потолок, объявленный ТОЙ стороной о себе, — сырым, как он пришёл с провода. В умения его переводит одно место на программу
     /// (`access::agreed_now`), и оно же — единственная дорога от протокола к правам доступа.
     pub theirs: Ceiling,
+    /// **Секрет кода, который мы выдали ЭТОЙ стороне, вернувшийся к нам её кадром `enroll_ok`** (задача 6.2б, пара B). Гасит его
+    /// зовущая половина у себя (`peer::one_round` → `access::redeem`), и этим рождается ребро стороны.
+    ///
+    /// Здесь он потому же, почему здесь `theirs`: оба факта приходят из одного разговора, кончаются вместе с ним и читаются ровно
+    /// одним местом на дороге успеха. Отдельным возвратом рядом они однажды разъехались бы по разным разговорам.
+    ///
+    /// `None` у принимающей половины ВСЕГДА: грамоту предъявляет она сама, а не ей (`accept_side_with`).
+    pub given: Option<String>,
 }
 
 /// Первый кадр потока — ОТДЕЛЬНО от разговора о зачислении.
@@ -1577,7 +1585,7 @@ pub async fn first_frame<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(w: &mut W,
 /// Остаётся ради тестов и ради тех мест, где у потока одно законное начало: разбор первого кадра живёт в `first_frame`, а всё, что
 /// дальше, — в `accept_side_with`.
 #[allow(clippy::too_many_arguments)]
-pub async fn accept_side<W, R, F, Fut>(
+pub async fn accept_side<W, R, F, Fut, G>(
     w: &mut W,
     r: &mut R,
     peer: EndpointId,
@@ -1585,15 +1593,17 @@ pub async fn accept_side<W, R, F, Fut>(
     cards: &Cards,
     ours: &Limits,
     decide: F,
+    given: G,
 ) -> Result<Ended, String>
 where
     W: AsyncWrite + Unpin,
     R: AsyncRead + Unpin,
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Decision>,
+    G: FnOnce(&CardId) -> Option<String>,
 {
     let first = first_frame(w, r).await?;
-    accept_side_with(first, w, r, peer, book, cards, ours, decide).await
+    accept_side_with(first, w, r, peer, book, cards, ours, decide, given).await
 }
 
 /// То же, но первый кадр уже на руках — и ВМЕСТЕ с исходом отдаёт сырое объявление той стороны (`Ended`, там весь довод).
@@ -1608,7 +1618,7 @@ where
 /// карточек. (Прежде этот абзац утверждал обратное — «принимающая та, у которой база», — и стоял осиротевшим над `first_frame`,
 /// описывая не ту функцию; оба — находка ревью круга правок 2.)
 #[allow(clippy::too_many_arguments)]
-pub async fn accept_side_with<W, R, F, Fut>(
+pub async fn accept_side_with<W, R, F, Fut, G>(
     first: Msg,
     w: &mut W,
     r: &mut R,
@@ -1617,12 +1627,14 @@ pub async fn accept_side_with<W, R, F, Fut>(
     cards: &Cards,
     ours: &Limits,
     decide: F,
+    given: G,
 ) -> Result<Ended, String>
 where
     W: AsyncWrite + Unpin,
     R: AsyncRead + Unpin,
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Decision>,
+    G: FnOnce(&CardId) -> Option<String>,
 {
     // Объявление той стороны о СЕБЕ — то единственное, что эта функция добывает сверх разговора.
     //
@@ -1633,7 +1645,7 @@ where
         Msg::Hello { ceiling, .. } => *ceiling,
         _ => Ceiling::ReadOnly,
     };
-    accepting(first, w, r, peer, book, cards, ours, decide).await.map(|outcome| Ended { outcome, theirs })
+    accepting(first, w, r, peer, book, cards, ours, decide, given).await.map(|outcome| Ended { outcome, theirs, given: None })
 }
 
 /// Весь разговор принимающей стороны. Приватная нарочно: наружу ходит `accept_side_with`, и только он носит объявление той стороны.
@@ -1645,7 +1657,7 @@ where
 /// Поток не закрывается здесь нарочно: на зачислении он остаётся жить под присмотром (`channel::hold`), а на отказе его закрывает
 /// тот, кто его открывал и кто знает, что ещё по этому соединению висит.
 #[allow(clippy::too_many_arguments)]
-async fn accepting<W, R, F, Fut>(
+async fn accepting<W, R, F, Fut, G>(
     first: Msg,
     w: &mut W,
     r: &mut R,
@@ -1654,12 +1666,14 @@ async fn accepting<W, R, F, Fut>(
     cards: &Cards,
     ours: &Limits,
     decide: F,
+    given: G,
 ) -> Result<Outcome, String>
 where
     W: AsyncWrite + Unpin,
     R: AsyncRead + Unpin,
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Decision>,
+    G: FnOnce(&CardId) -> Option<String>,
 {
     // Шаг второй: та сторона открыла поток и представилась. Кадр уже прочитан тем, кто различает два законных начала потока.
     let (proto_min, proto_max, ceiling, why, side) = match first {
@@ -2025,7 +2039,19 @@ where
                 Side::WithAgents => Some(base.clone()),
                 Side::WithBase => None,
             };
-            write_msg(w, &Msg::EnrollOk { base: said }).await?;
+            // **Грамота владельцу базы уезжает ЗДЕСЬ, и только в паре B** (задача 6.2б). Там база у звонящего, права по ней выдаёт
+            // он, а ввести его код может только эта сторона — дозваниваться ей нечем. Гасит код он сам, получив этот кадр, тем же
+            // одним `access::redeem`, что и мы в паре A: второй дороги рождения ребра не заводится.
+            //
+            // В паре A поля нет вовсе: код там выдали МЫ, и предъявлять владельцу нечего — владелец мы.
+            let grant = match side {
+                Side::WithAgents => None,
+                // Спрашивается грамота ПО КАРТОЧКЕ, и спрашивается здесь, а не заранее: карточку называет код, предъявленный той
+                // стороной (`cards.by_base` выше), и до него её назвать нечем. Заодно чужой секрет не лежит в памяти всё время,
+                // пока человек думает.
+                Side::WithBase => given(card.id()),
+            };
+            write_msg(w, &Msg::EnrollOk { base: said, ticket_secret: grant }).await?;
             Ok(Outcome::Enrolled(base))
         }
         Decision::Deny => {
@@ -2103,7 +2129,7 @@ where
         // Объявления та сторона при этом не произнесла — отказала она ВМЕСТО `hello_ok`. Стоит здесь «только чтение» по правилу
         // фейл-клоузд, тем же, что у принимающей половины: исход `NotEnrolled` до двери не доезжает ни одной дорогой (учёт
         // разговора заводится только на успехе), а неизвестность в этом дереве всегда отказ, не разрешение.
-        Msg::Refuse(no) => return Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs: Ceiling::ReadOnly }),
+        Msg::Refuse(no) => return Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs: Ceiling::ReadOnly, given: None }),
         other => return refuse_and_fail(w, Refuse::new(code::UNKNOWN_MESSAGE, out_of_turn("hello_ok", &other))).await,
     };
     // Решает `Call`, а не длина строки и не список баз: решение принято один
@@ -2124,7 +2150,9 @@ where
                 0 => Err("Подключиться не удалось: нечего предъявить.\nКода подключения нет, а подключаться к ней вам ещё не \
                           разрешали.\nПопросите код на компьютере, к которому подключаетесь."
                     .to_string()),
-                1 => Ok(Ended { outcome: Outcome::Already(bases.remove(0)), theirs }),
+                // Возврат грамоты не носит: код одноразовый, и у второго круга его уже нет (`Given::forget` у владельца после
+                // гашения). Права на возврате не выдаются вовсе — это правило шага 5 задачи 6.2, и оно здесь же видно.
+                1 => Ok(Ended { outcome: Outcome::Already(bases.remove(0)), theirs, given: None }),
                 // И эта сторона тоже отвечает не по нашим правилам: наша
                 // принимающая половина на возврат присылает одну базу либо
                 // отказ словами (`UNNAMED_RETURN`).
@@ -2174,7 +2202,7 @@ where
         // Поля базы ТОЙ стороны названы здесь `far`, а не `theirs`, и это не вкус: `theirs` в этой функции уже занято её
         // ОБЪЯВЛЕНИЕМ о себе (потолок из `hello_ok`), и два разных «её» под одним именем — ровно тот разряд путаницы, из-за
         // которого наше собственное разрешение и входило в приговор дважды.
-        Msg::EnrollOk { base } => Ok(Ended {
+        Msg::EnrollOk { base, ticket_secret } => Ok(Ended {
             outcome: match (crate::cfg::Pair::of_caller(side), mine, base) {
                 // Пара B: договорились о НАШЕЙ базе, её поля мы же и объявили. Что бы та сторона ни прислала о базе, нашей она не
                 // знает и знать не может — берём своё.
@@ -2188,15 +2216,18 @@ where
                 _ => Outcome::NotEnrolled(Refuse::new(code::NO_BASE, NO_BASE_IN_OK)),
             },
             theirs,
+            // **Грамота едет наверх как есть, а гасит её зовущий** (задача 6.2б): у этой функции нет ни каталога состояния, ни
+            // книги — она только разговор. Гашение живёт там же, где и выдача прав в паре A, и зовом тем же (`access::redeem`).
+            given: ticket_secret,
         }),
         // Исход, а не ошибка: сами не повторяем.
-        Msg::EnrollNo(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs }),
+        Msg::EnrollNo(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs, given: None }),
         // Человек ушёл, не решив, — тоже исход, но код ещё жив.
-        Msg::Bye(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs }),
+        Msg::Bye(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs, given: None }),
         // Отказ машины: код негодный, версии не сошлись. Это человеку исправлять, а не нам повторять — и теперь так и выражено:
         // ИСХОД, который зовущая сторона скажет словами и на котором остановится. `Err` здесь значил «связь не сложилась», и
         // повтор по нему был молчаливым и вечным (живой прогон 15.11).
-        Msg::Refuse(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs }),
+        Msg::Refuse(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs, given: None }),
         other => refuse_and_fail(w, Refuse::new(code::UNKNOWN_MESSAGE, out_of_turn("enroll_ok", &other))).await,
     }
 }
@@ -2357,7 +2388,7 @@ async fn said_and_not_enrolled<W: AsyncWrite + Unpin>(w: &mut W, no: Refuse) -> 
 /// словами: что именно не так с чужим секретом, человеку не рассказывают —
 /// отказ тут один на все случаи, и подсказывать подбирающему, насколько он
 /// близок, незачем.
-fn decode_secret(hexed: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_secret(hexed: &str) -> Option<[u8; 32]> {
     hex::decode(hexed).ok()?.as_slice().try_into().ok()
 }
 
@@ -2628,6 +2659,13 @@ mod tests {
     /// рабочей машине звонок пошёл бы на свой же адрес в локальной сети, то
     /// есть через брандмауэр. Это проверяло бы настройки Windows, а не наш
     /// разговор.
+    /// **Грамоты владельца базы у этих стендов нет** (задача 6.2б): пара A её не возит вовсе — код там выдала принимающая сторона, —
+    /// а пару B, которая её возит, меряют свои пробы. Отдельным помощником, а не `|_| None` в девяти местах: читатель должен видеть
+    /// РЕШЕНИЕ «грамоты нет», а не девять одинаковых заглушек, про которые непонятно, нарочно ли они пусты.
+    fn no_grant(_card: &CardId) -> Option<String> {
+        None
+    }
+
     fn by_loopback(node: &Node) -> EndpointAddr {
         let port = node
             .endpoint()
@@ -3109,10 +3147,19 @@ mod tests {
         let server = tokio::spawn(async move {
             let conn = listening.accept().await.unwrap().unwrap();
             let (mut w, mut r) = conn.accept_bi().await.unwrap();
-            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards_there, &Limits::wide_for(&cards_there), |_req| async move {
-                counter.0.fetch_add(1, Ordering::SeqCst);
-                answer
-            })
+            let out = accept_side(
+                &mut w,
+                &mut r,
+                peer,
+                &mut book,
+                &cards_there,
+                &Limits::wide_for(&cards_there),
+                |_req| async move {
+                    counter.0.fetch_add(1, Ordering::SeqCst);
+                    answer
+                },
+                no_grant,
+            )
             .await;
             // Соединение держим живым: брошенное здесь закрыло бы канал
             // раньше, чем та сторона дочитает ответ.
@@ -3423,9 +3470,10 @@ mod tests {
             let (mut w, mut r) = conn.accept_bi().await.unwrap();
             // Человек не отвечает никогда: диалог открыт, а тот конец
             // исчезает. Ответить вместо него должен сам разговор.
-            let out = accept_side(&mut w, &mut r, peer, &mut book, &cards, &Limits::wide_for(&cards), |_req| std::future::pending())
-                .await
-                .map(|e| e.outcome);
+            let out =
+                accept_side(&mut w, &mut r, peer, &mut book, &cards, &Limits::wide_for(&cards), |_req| std::future::pending(), no_grant)
+                    .await
+                    .map(|e| e.outcome);
             (out, book)
         });
 
@@ -3532,11 +3580,20 @@ mod tests {
         let shown = Arc::new(std::sync::Mutex::new(None));
         let slot = shown.clone();
         let server = tokio::spawn(async move {
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &Limits::wide_for(&cards), |req| async move {
-                let About::Card { says_name, .. } = &req.about else { panic!("заявка партнёра — к карточке") };
-                *slot.lock().unwrap() = Some(says_name.clone());
-                Decision::Allow
-            })
+            let out = accept_side(
+                &mut our_w,
+                &mut our_r,
+                peer,
+                &mut book,
+                &cards,
+                &Limits::wide_for(&cards),
+                |req| async move {
+                    let About::Card { says_name, .. } = &req.about else { panic!("заявка партнёра — к карточке") };
+                    *slot.lock().unwrap() = Some(says_name.clone());
+                    Decision::Allow
+                },
+                no_grant,
+            )
             .await
             .map(|e| e.outcome);
             (out, book)
@@ -3657,10 +3714,19 @@ mod tests {
             let asked = Asked::default();
             let counter = asked.clone();
             let server = tokio::spawn(async move {
-                let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &limits, |_req| async move {
-                    counter.0.fetch_add(1, Ordering::SeqCst);
-                    answer
-                })
+                let out = accept_side(
+                    &mut our_w,
+                    &mut our_r,
+                    peer,
+                    &mut book,
+                    &cards,
+                    &limits,
+                    |_req| async move {
+                        counter.0.fetch_add(1, Ordering::SeqCst);
+                        answer
+                    },
+                    no_grant,
+                )
                 .await;
                 (out, book)
             });
@@ -3860,13 +3926,22 @@ mod tests {
         let (mut our_r, mut our_w) = tokio::io::split(ours);
         let (mut their_r, mut their_w) = tokio::io::split(theirs);
         let server = tokio::spawn(async move {
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut book, &cards, &Limits::wide_for(&cards), |req| {
-                let seen = seen.clone();
-                async move {
-                    *seen.lock().unwrap() = Some(req);
-                    Decision::Allow
-                }
-            })
+            let out = accept_side(
+                &mut our_w,
+                &mut our_r,
+                peer,
+                &mut book,
+                &cards,
+                &Limits::wide_for(&cards),
+                |req| {
+                    let seen = seen.clone();
+                    async move {
+                        *seen.lock().unwrap() = Some(req);
+                        Decision::Allow
+                    }
+                },
+                no_grant,
+            )
             .await
             .map(|e| e.outcome);
             (out, book)
@@ -3892,7 +3967,7 @@ mod tests {
         assert!(matches!(Frame::read(&mut their_r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
         let answered = Frame::read(&mut their_r).await;
         match &answered {
-            Ok(Msg::EnrollOk { base: None }) => {}
+            Ok(Msg::EnrollOk { base: None, .. }) => {}
             other => panic!("в паре B нашей базы в ответе нет вовсе: {other:?}"),
         }
 
@@ -4042,7 +4117,7 @@ mod tests {
         Frame::write(&mut talk.w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
         let answered = Frame::read(&mut talk.r).await;
-        let Ok(Msg::EnrollOk { base: Some(base) }) = &answered else {
+        let Ok(Msg::EnrollOk { base: Some(base), .. }) = &answered else {
             panic!("ждали enroll_ok с полями базы: {answered:?}")
         };
         assert!(
@@ -4109,7 +4184,7 @@ mod tests {
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::EnrollOk { .. })), "человек разрешил, обязан прийти enroll_ok");
 
         let (said, _book, _asked) = talk.said().await;
-        let Ok(Ended { outcome: Outcome::Enrolled(base), theirs }) = &said else {
+        let Ok(Ended { outcome: Outcome::Enrolled(base), theirs, .. }) = &said else {
             panic!("зачисление состоялось: {said:?}")
         };
         assert_eq!(
@@ -4137,10 +4212,10 @@ mod tests {
         let heard = Frame::read(&mut their_r).await;
         let Ok(Msg::Enroll { base: Some(said_base), .. }) = &heard else { panic!("ждали заявку с полями нашей базы: {heard:?}") };
         assert!(!said_base.write, "на проводе поле сложено: мы себе запись запретили, и объявили той стороне именно это");
-        Frame::write(&mut their_w, &Msg::EnrollOk { base: None }).await.unwrap();
+        Frame::write(&mut their_w, &Msg::EnrollOk { base: None, ticket_secret: None }).await.unwrap();
 
         let said = tokio::time::timeout(WAIT, dialling).await.expect("зовущая не уложилась в срок").unwrap();
-        let Ok(Ended { outcome: Outcome::EnrolledHere(base), theirs }) = &said else {
+        let Ok(Ended { outcome: Outcome::EnrolledHere(base), theirs, .. }) = &said else {
             panic!("пара B кончается `EnrolledHere`: {said:?}")
         };
         assert_eq!(*theirs, Ceiling::Full, "и у зовущей половины наружу едет слово ТОЙ стороны, а не наш сложенный итог");
@@ -4683,11 +4758,20 @@ mod tests {
         let cards_there = cards.clone();
         let first = tokio::spawn(async move {
             let said = Limits::wide_for(&cards_there);
-            let out = accept_side(&mut our_w, &mut our_r, peer, &mut first_book, &cards_there, &said, |_req| async move {
-                counter.0.fetch_add(1, Ordering::SeqCst);
-                let _ = held.await;
-                Decision::Allow
-            })
+            let out = accept_side(
+                &mut our_w,
+                &mut our_r,
+                peer,
+                &mut first_book,
+                &cards_there,
+                &said,
+                |_req| async move {
+                    counter.0.fetch_add(1, Ordering::SeqCst);
+                    let _ = held.await;
+                    Decision::Allow
+                },
+                no_grant,
+            )
             .await
             .map(|e| e.outcome);
             (out, first_book)
@@ -4706,10 +4790,19 @@ mod tests {
         let (mut their_r2, mut their_w2) = tokio::io::split(theirs2);
         let counter2 = asked.clone();
         let second = tokio::spawn(async move {
-            accept_side(&mut our_w2, &mut our_r2, peer, &mut second_book, &cards, &Limits::wide_for(&cards), |_req| async move {
-                counter2.0.fetch_add(1, Ordering::SeqCst);
-                Decision::Allow
-            })
+            accept_side(
+                &mut our_w2,
+                &mut our_r2,
+                peer,
+                &mut second_book,
+                &cards,
+                &Limits::wide_for(&cards),
+                |_req| async move {
+                    counter2.0.fetch_add(1, Ordering::SeqCst);
+                    Decision::Allow
+                },
+                no_grant,
+            )
             .await
             .map(|e| e.outcome)
         });

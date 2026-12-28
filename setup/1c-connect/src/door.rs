@@ -954,9 +954,9 @@ fn agent_party_views(kit: &Kit, peer: &crate::peer::Peer, cfg: &crate::cfg::Cfg)
 /// спека говорит «отправляется и тут же рвёт потоки этой базы», и зачисленная сторона, чей поток пережил отзыв, продолжает ходить в
 /// базу по уже снятому разрешению. Обрыв без записи — наоборот, досада: та сторона вернётся на следующем круге и будет впущена.
 ///
-/// Сторона ищется среди зачисленных к НАЗВАННОЙ карточке, и ищется тем же сличителем, что заявки (`enroll::names`): человек набирает
-/// ту же строку, которую видит в списке, и правило «что считается названным» у обоих одно. Совпало больше одной — отказ словами, а не
-/// выбор первой.
+/// Сторона ищется среди тех, кому по НАЗВАННОЙ карточке что-то выдано, и ищется тем же сличителем, что заявки (`enroll::names`):
+/// человек набирает ту же строку, которую видит в списке, и правило «что считается названным» у обоих одно. Совпало больше одной —
+/// отказ словами, а не выбор первой. Откуда берётся сам список — у `revoke_party_for`: спрашивается власть, а не указатель на неё.
 ///
 /// **Разводит партнёра от агента САМ `card`, а не второй `Ask`.** `Some(name)` — партнёр книги, именем какой карточки; `None` — не
 /// «любая карточка» (такого выбора мы за человека не делаем, докстрока `Ask::Revoke`), а «карточки в адресе нет» — агентский
@@ -979,16 +979,28 @@ fn revoke_party_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint
     let cfg = settings(kit)?;
     let key = cfg.by_name(card).map(crate::cfg::Connection::id).ok_or_else(|| no_such_card(card))?;
     let mut book = crate::enrolled::Book::open(kit.state())?;
-    let hits: Vec<crate::enrolled::Party> =
-        book.of(&key).into_iter().filter(|p| crate::enroll::names(&p.key.to_string(), fingerprint)).collect();
+    // **Сторона ищется по ВЛАСТИ — по рёбрам книги доступа** (задача 6.2, шаг 4; довод целиком у `AccessBook::parties`). Искали её
+    // прежде по книге допуска, и оборванный отзыв оставлял сторону, которую не назвать уже ничем: ребро в файле есть и отказывает,
+    // записи допуска нет, а повторить отзыв нечем.
+    let granted = crate::access::AccessBook::granted(kit.state())?;
+    let mut whom: Vec<iroh::EndpointId> = granted.base_of(&key).map(|base| granted.parties(base)).unwrap_or_default();
+    // **И по записям допуска ТОЖЕ, пока они дают право** (`access::from_live` выводит ребро из записи). Носителей власти два, и
+    // поиск обязан накрывать оба: ищи он по одному — отзывать стало бы нечем ровно то, что доступ ещё даёт, то есть переход
+    // отвечал бы УЖЕ прежнего замка. Вторая половина уходит вместе с выводом ребра, и уходит из этой же строки.
+    for p in book.of(&key) {
+        if !whom.contains(&p.key) {
+            whom.push(p.key);
+        }
+    }
+    let hits: Vec<iroh::EndpointId> = whom.into_iter().filter(|k| crate::enroll::names(&k.to_string(), fingerprint)).collect();
     let [one] = &hits[..] else {
         return Err(if hits.is_empty() { NO_SUCH_PARTY } else { AMBIGUOUS_PARTY }.to_string());
     };
     // Отзыв — ОДНО действие, и зов у него один на обе кнопки (`access::revoke_party_everywhere`): там же весь порядок — разрыв
     // потока до и после, отказывающее состояние прежде разбора, а носители в порядке, обратном их силе. Держать этот порядок в
     // двух местах уже пробовали: пара разошлась дважды за два круга.
-    crate::access::revoke_party_everywhere(kit.state(), &mut book, Some(peer), &key, one.key)?;
-    Ok(crate::enrolled::revoked_words(card, one.key))
+    crate::access::revoke_party_everywhere(kit.state(), &mut book, Some(peer), &key, *one)?;
+    Ok(crate::enrolled::revoked_words(card, *one))
 }
 
 /// Агентская половина `revoke_for` — отзыв по ОДНОМУ отпечатку, без карточки: им агентский клиент и адресуется (`Ask::Revoke`).
@@ -2645,6 +2657,33 @@ mod tests {
         let again = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: a.to_string() });
         let Ok(Answer::Done(Err(no))) = again else { panic!("второй отзыв обязан быть отказом: {again:?}") };
         assert_eq!(no, NO_SUCH_PARTY);
+    }
+
+    /// **Оборванный отзыв не оставляет стороны, которую нечем отозвать:** сторона ищется по РЁБРАМ книги доступа, а не по книге
+    /// допуска (задача 6.2, шаг 4).
+    ///
+    /// Стенд — ровно тот обрыв, который сегодня бывает: отказывающее состояние поставлено, запись допуска снята, а до снятия ребра
+    /// дело не дошло — `access::revoke_party_everywhere` пишет трижды подряд, и между записями может лечь сбой.
+    ///
+    /// **Мера здесь на ФАЙЛ, и это не обход правила «сторож отзыва спрашивает дверь».** Дверь такой стороне отказывает и ДО починки
+    /// (ребро приостановлено), то есть спроси этот сторож её — он зеленел бы на непочиненном. Дефект тут другой: строка остаётся в
+    /// файле навсегда, потому что назвать её человеку нечем.
+    #[test]
+    fn a_party_left_by_a_broken_revoke_is_still_revocable() {
+        let stand = a_stand("revoke-half", "accept", true);
+        let key = a_key(9);
+        let card = two_enrolled(&stand, key, a_key(10));
+        let state = stand.kit.state();
+        let base = crate::access::base_for_test(state, &card);
+        crate::access::deny_party(state, &card, key).expect("отказывающее состояние");
+        crate::enrolled::Book::open(state).expect("книга допуска").revoke(&card, key).expect("запись допуска снята");
+
+        let said = ask_at(&stand.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: key.to_string() });
+        let Ok(Answer::Done(Ok(_))) = said else {
+            panic!("отзыв обязан состояться и во второй раз: {said:?}")
+        };
+        let left = crate::access::AccessBook::granted(state).expect("книга рёбер").parties(base);
+        assert!(!left.contains(&key), "отказывающее ребро снято, а не осталось в файле навсегда: {left:?}");
     }
 
     /// **Отзыв по СОКРАЩЕНИЮ, под которое подходят двое, — отказ словами, а не выбор одной из них** (круг правок 1 задачи 9).

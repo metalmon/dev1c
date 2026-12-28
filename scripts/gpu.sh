@@ -68,6 +68,18 @@ sync() {
   # диске появляется `РЈРЎРўРђРќРћР’РљРђ.md`: `dir` показывает его верно (мусор
   # сходится обратно в той же кодировке), а `include_str!` файла не находит, и
   # падает только компиляция ТЕСТОВ. Pax помечает имена как UTF-8 явно.
+  #
+  # СНЯТЫЕ файлы снимаются и ТАМ, и без этого распаковка их не трогает вовсе:
+  # `tar xzf` кладёт поверх, а лишнего не убирает. Находка исполнителя задачи 5
+  # (28.12.2026): `git rm src/gui/exclusive.rs` прошёл здесь, файл остался там, и
+  # текстовый сторож, читающий дерево, видел снятый орган ЖИВЫМ. Компиляцию это
+  # не ломает (из `mod` его уже убрали), то есть ложь видна только сторожем —
+  # ровно тот разряд, ради которого заведён `gpu-retry.sh`.
+  #
+  # Сносится не `$DIR`, а поимённо то, что мы сами и привозим, и `setup/target`
+  # из сноса исключён — иначе каждый прогон сносил бы 33 ГБ кэша сборки, то есть
+  # превращал бы «собрать там» в «собрать там с нуля».
+  psh "Get-ChildItem '$DIR/setup' -Force -ErrorAction Ignore | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force -ErrorAction Ignore; Remove-Item -Recurse -Force -ErrorAction Ignore '$DIR/config'" >/dev/null 2>&1
   tar czf - --format=pax --exclude='setup/target' --exclude='.git' \
       setup config rust-toolchain.toml pack.sh Dockerfile.1c \
     | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"

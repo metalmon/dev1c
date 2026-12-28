@@ -955,6 +955,9 @@ pub fn rename(ui: &mut Ui, from: &str, to: &str) -> Result<(), String> {
             u.connection = to.to_string();
         }
     }
+    // Переименование — НЕ дорога переключения, и потому корневой ключ оно правит само (`access::connect_my_agents_to` сюда не
+    // зовётся нарочно): ссылка остаётся на той же базе, а меняется имя, которым она записана. Позови окно здесь переводчика
+    // желания — оно сказало бы, что человек ПОДКЛЮЧИЛ агентов, которых он только переименовал.
     let renaming_current = after.current == from;
     if renaming_current {
         after.current = to.to_string();
@@ -997,20 +1000,20 @@ pub fn rename(ui: &mut Ui, from: &str, to: &str) -> Result<(), String> {
 /// соседний негодный блок молчит, пока не стал текущим, а здесь становится
 /// им прямо сейчас.
 ///
-/// **Запись — корневой ключ `current`, тем же приёмом, что у переименования
-/// текущей (`rename`):** правится прямо в тексте файла
-/// (`common::toml_render::set`, секция `""` — ключ лежит в корне, не внутри
-/// блока соединения). Файл читается один раз, блоки соединений не трогаются
-/// ни на байт.
+/// **Сам перевод желания на язык старых настроек окно не пишет** — его пишет
+/// ОДНО место, и живёт оно рядом с переходником, который это желание читает
+/// (`access::connect_my_agents_to`). Здесь остаётся то, что принадлежит окну:
+/// проверка годности карточки, один поход на диск, журнал. Прежде перевод
+/// стоял прямо тут — и окно знало про корневой ключ `current` больше, чем
+/// знает про него книга рёбер.
 pub fn switch_current(cx: &mut App, name: &str) -> Result<(), String> {
     let ui = cx.global_mut::<Ui>();
     let mut after = ui.cfg.clone();
-    after.switch_current(name)?;
-    after.validate().map_err(|e| cfg::said_in_window(&format!("{e:#}")))?;
 
     let path = ui.kit.state_path(cfg::FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: файл не прочитан — {e}", path.display()))?;
-    let text = common::toml_render::set(&text, "", "current", &format!("{name:?}"));
+    let text = crate::access::connect_my_agents_to(&mut after, &text, name)?;
+    after.validate().map_err(|e| cfg::said_in_window(&format!("{e:#}")))?;
     write_text(&path, &text).map_err(|e| format!("{e:#}"))?;
 
     ui.cfg = after;

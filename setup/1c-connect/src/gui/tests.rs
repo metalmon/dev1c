@@ -648,21 +648,21 @@ fn which_titles_are_the_old_log_lines() {
 }
 
 #[test]
-fn working_is_true_while_busy_connecting_or_a_background_refresh_is_in_flight() {
+fn in_progress_is_true_while_busy_connecting_or_a_background_refresh_is_in_flight() {
     use super::Busy;
     let mut d = LinkData::new(None);
-    assert!(!d.working(), "покой");
+    assert!(!d.in_progress(), "покой");
     d.busy = Some(Busy::Check);
-    assert!(d.working(), "операция/проверка идёт");
+    assert!(d.in_progress(), "операция/проверка идёт");
     d.busy = None;
     d.link = State::Connecting;
-    assert!(d.working(), "подключение туннеля идёт");
+    assert!(d.in_progress(), "подключение туннеля идёт");
     d.link = State::Off;
-    assert!(!d.working());
+    assert!(!d.in_progress());
     d.pending = 1;
-    assert!(d.working(), "фоновое обновление состояния идёт");
+    assert!(d.in_progress(), "фоновое обновление состояния идёт");
     d.pending = 0;
-    assert!(!d.working());
+    assert!(!d.in_progress());
 }
 
 #[test]

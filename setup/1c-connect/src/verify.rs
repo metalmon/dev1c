@@ -1718,7 +1718,7 @@ mod tests {
         DIR.get_or_init(|| {
             let dir = std::env::temp_dir().join(format!("verify-test-granted-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("каталог состояния стенда");
-            let base = crate::access::base_of_card(&crate::cfg::filled_for_test().current().id());
+            let base = crate::access::base_for_test(&dir, &crate::cfg::filled_for_test().current().id());
             let allowed = crate::access::Profile::Developer.abilities().expect("состав профиля");
             crate::access::grant_to_my_agents(&dir, base, allowed).expect("выдача прав агентам стенда");
             dir

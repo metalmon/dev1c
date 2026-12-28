@@ -274,16 +274,17 @@ impl Cards {
 
     /// НАША карточка, которую назвал номером своей базы предъявленный код доступа.
     ///
-    /// **Единственная дорога от номера базы к карточке, и это ПОИСК среди своих** тем же одним сказателем (`access::base_of_card`),
-    /// а не обратное соответствие: заведи перевод «номер → ключ» своим выражением — и в программе оказались бы две нумерации одних
-    /// и тех же баз, расходящиеся молча. Уйдёт эта дорога вместе с ключами карточек, когда номер станет полем файла (задача 5).
+    /// **Перевод «номер → ключ» делает КНИГА, и он у неё один** (`access::AccessBook::card_of`, задача 6.1): здесь остаётся только
+    /// проверка «а наша ли это карточка». Пока номер выводился из ключа, перевод приходилось считать перебором по своим кучам, и это
+    /// было вторым выражением той же нумерации; теперь носитель один — поле `card` записи базы.
     ///
-    /// Ищется по ВСЕМ трём кучам нарочно, тем же доводом, что у `mine_named`: карточку могли переключить уже после того, как по ней
-    /// выдали код, и о каждой куче есть что сказать словами (`aside`, `mismatch_of`). Найди мы её только среди принимающих — та
+    /// Проверяется по ВСЕМ трём кучам нарочно, тем же доводом, что у `mine_named`: карточку могли переключить уже после того, как по
+    /// ней выдали код, и о каждой куче есть что сказать словами (`aside`, `mismatch_of`). Проверь мы её только среди принимающих — та
     /// сторона прочитала бы «карточку удалили» там, где карточка лежит на диске: ту ложь на этой ветке чинили трижды.
-    pub fn by_base(&self, base: crate::access::BaseId) -> Option<&crate::cfg::CardId> {
+    pub fn by_base(&self, book: &crate::access::AccessBook, base: crate::access::BaseId) -> Option<&crate::cfg::CardId> {
         let Cards::Read { accepting, base_elsewhere, not_accepting } = self else { return None };
-        accepting.iter().chain(base_elsewhere).chain(not_accepting).map(Card::id).find(|id| crate::access::base_of_card(id) == base)
+        let named = book.card_of(base)?;
+        accepting.iter().chain(base_elsewhere).chain(not_accepting).map(Card::id).find(|id| *id == named)
     }
 
     pub fn mine_named(&self, r: &crate::wire::CardRef) -> Option<&Card> {
@@ -1849,11 +1850,19 @@ where
     //
     // Каталог состояния берётся у книги зачислений (`Book::state`, там довод): обе книги лежат в
     // нём по устройству, и второго источника «где лежит состояние» в разговоре не заводится.
+    // Книга рёбер читается ЗДЕСЬ же: с задачи 6.1 номер базы переводится в карточку её полем `card`,
+    // и перевод этот один на всю программу (`AccessBook::card_of`). Беда чтения — наша, и слова у неё
+    // те же, что у непрочитанной книги кодов ниже: второго текста на «наш файл не читается» не
+    // заводим.
+    let bases = match crate::access::AccessBook::granted(book.state()) {
+        Ok(bases) => bases,
+        Err(why) => return ours_to_blame(w, Refuse::new(code::LOCK, BOOK_UNREADABLE), why).await,
+    };
     let card_key = match crate::access::awaiting(book.state(), &secret, SystemTime::now()) {
-        Ok(Awaiting::Base(base)) => match cards.by_base(base) {
+        Ok(Awaiting::Base(base)) => match cards.by_base(&bases, base) {
             Some(card) => card.clone(),
             // Код настоящий и жив, а карточки, выдавшей его, на машине нет: её удалили, но код
-            // погасить не успели (`access::forget_codes` — чистка идёт там же, где удаление). Слова
+            // погасить не успели (`access::forget_base` — чистка идёт там же, где удаление). Слова
             // те же, что на удалённую карточку всегда: заводить второй текст на тот же случай
             // незачем.
             None => return said_and_not_enrolled(w, Refuse::new(code::NO_BASE, NO_CARD_TEXT)).await,
@@ -3131,7 +3140,7 @@ mod tests {
     fn plant_code(state: &std::path::Path, card: &str, ticket: &Ticket) {
         crate::access::issue_code(
             state,
-            crate::access::base_of_card(&card.into()),
+            crate::access::base_for_test(state, &card.into()),
             crate::access::allowed_by(true, ""),
             &ticket.secret,
             ticket.until,

@@ -4157,7 +4157,7 @@ mod tests {
         let cfg = crate::cfg::filled_for_test();
         std::fs::write(kit.state_path(crate::cfg::FILE), cfg.render(&store).unwrap()).unwrap();
         crate::allow::write(&kit, true).unwrap();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(kit.state(), &cfg.current().id());
         crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
 
         let (alive, _door) = a_serving_connector(&kit, "watch-rights");

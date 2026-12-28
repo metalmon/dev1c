@@ -2930,6 +2930,10 @@ mod tests {
         );
 
         // А с записью о стороне та же просьба проходит: право на файлы проекта у карточки стенда есть (каталог задан).
+        //
+        // Запись базы заводит настоящий писатель: без неё дверь номера не назовёт, и ребра стороны не выйдет вовсе (задача 6.1).
+        // Стоит она ПОСЛЕ первой половины пробы нарочно — та меряет отзыв, и мешать ей записью базы незачем.
+        crate::access::base_for_test(kit.state(), &card);
         let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
         enrolled.enroll(&card, them, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление стороны");
         let admits = live.admits(them, &card).expect("поток тот же");
@@ -3522,7 +3526,7 @@ mod tests {
         // нём нет), соседнему «Васильку» — бизнес-пользователя (есть). Стенд ставит расхождение нарочно: совпади наборы, проба не
         // отличала бы «по своей базе» от «одна мера на все».
         let grant = |name: &str, p: crate::access::Profile| {
-            crate::access::grant_to_my_agents(&dir, crate::access::base_of_card(&id_of(name)), p.abilities().unwrap()).unwrap();
+            crate::access::grant_to_my_agents(&dir, crate::access::base_for_test(&dir, &id_of(name)), p.abilities().unwrap()).unwrap();
         };
         grant("Ромашка", crate::access::Profile::Developer);
         grant("Василёк", crate::access::Profile::BusinessUser);

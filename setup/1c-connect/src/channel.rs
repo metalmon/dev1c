@@ -703,7 +703,7 @@ mod tests {
     fn plant_code(state: &std::path::Path, card: &str, ticket: &Ticket) {
         crate::access::issue_code(
             state,
-            crate::access::base_of_card(&card.into()),
+            crate::access::base_for_test(state, &card.into()),
             crate::access::allowed_by(true, ""),
             &ticket.secret,
             ticket.until,

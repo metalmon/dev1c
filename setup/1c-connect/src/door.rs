@@ -530,7 +530,8 @@ pub fn may(
     let book = crate::access::from_live(granted, cfg, enrolled.as_ref(), admitted, partners.as_ref());
     // Своего разбора «до чего дотягивается эта карточка» у двери нет: он был вторым местом, решавшим то же самое, и молча отнимал у
     // местного агента право на файлы его же каталога проекта на карточке с базой на той стороне (Critical ревью задачи 2б).
-    let verdict = book.can(&id, crate::access::reach_of(cfg, enrolled.as_ref(), partners.as_ref(), card), what, &asking.agreed);
+    let reach = crate::access::reach_of(&book, cfg, enrolled.as_ref(), partners.as_ref(), card);
+    let verdict = book.can(&id, reach, what, &asking.agreed);
     match verdict {
         crate::access::Verdict::Yes => ceiling_bound(cfg, card, what),
         // Отказ границей не отменяется и не смягчается: сужать уже отказанное нечем.
@@ -578,7 +579,9 @@ pub fn granted_for(
     let enrolled = crate::enrolled::Book::open(kit.state()).ok();
     let partners = crate::enrolled::Partners::open(kit.state()).ok();
     let granted = crate::access::AccessBook::granted(kit.state()).map_err(|e| format!("{NO_RIGHTS_TEXT}: {e}"))?;
-    let reach = crate::access::reach_of(cfg, enrolled.as_ref(), partners.as_ref(), card);
+    // Номер базы читается у ТОЙ ЖЕ книги, что приедет в переходник, и читается ДО него: иначе перевод «карточка → номер» пришлось
+    // бы делать дважды или выводить на месте — ровно то, что задача 6.1 сняла.
+    let reach = crate::access::reach_of(&granted, cfg, enrolled.as_ref(), partners.as_ref(), card);
     let (id, admitted) = match &asking.who {
         crate::access::Asker::Mine => (crate::access::Identity::Me, None),
         crate::access::Asker::Admitted(proof) => {
@@ -2251,7 +2254,7 @@ mod tests {
         // записи ниже не ловил бы ничего. Профиль «Бизнес-пользователь» взят ровно за тем, что запись данных в нём есть.
         crate::access::grant_to_my_agents(
             kit.state(),
-            crate::access::base_of_card(&cfg.current().id()),
+            crate::access::base_for_test(kit.state(), &cfg.current().id()),
             crate::access::Profile::BusinessUser.abilities().expect("состав профиля"),
         )
         .expect("выдача прав агентам стенда");
@@ -2304,7 +2307,7 @@ mod tests {
         // и проба зеленела бы на совпадении, а не на законе.
         crate::access::grant_to_my_agents(
             kit.state(),
-            crate::access::base_of_card(&card),
+            crate::access::base_for_test(kit.state(), &card),
             crate::access::Profile::BusinessUser.abilities().expect("состав профиля"),
         )
         .expect("выдача прав агентам стенда");
@@ -2348,7 +2351,7 @@ mod tests {
         let card = cfg.current().id();
         crate::access::grant_to_my_agents(
             kit.state(),
-            crate::access::base_of_card(&card),
+            crate::access::base_for_test(kit.state(), &card),
             crate::access::Profile::BusinessUser.abilities().expect("состав профиля"),
         )
         .expect("выдача прав агентам стенда");

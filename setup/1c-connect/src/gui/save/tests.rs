@@ -2467,7 +2467,7 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
     let c = ui.cfg.by_name(card).expect("карточка фикстуры");
     crate::access::issue_code(
         ui.kit.state(),
-        crate::access::base_of_card(&id),
+        crate::access::base_for_test(ui.kit.state(), &id),
         // Тем же ответчиком, каким набор у кода складывает ПРОДУКТ (`codes`): набор у кода — это набор, который получит вошедший,
         // то есть СТОРОНА, и спрашивать о нём «можно ли мне» значило бы мерить не то, что соберёт переходник.
         crate::access::allowed_by(ui.cfg.party_may_write(c), &c.project),
@@ -2506,7 +2506,7 @@ fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
         assert_eq!(book.of(&id).len(), 1, "зачисление осталось на своём ключе: везти его за именем больше не надо");
         assert_eq!(
             crate::access::awaiting(ui_of(cx).kit.state(), &ticket.secret, std::time::SystemTime::now()).unwrap(),
-            crate::access::Awaiting::Base(crate::access::base_of_card(&id)),
+            crate::access::Awaiting::Base(crate::access::base_for_test(ui_of(cx).kit.state(), &id)),
             "и выданный код называет ту же информационную базу, что до переименования"
         );
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();

@@ -1000,7 +1000,7 @@ mod tests {
     fn a_session_notes_a_rights_change_without_any_window() {
         let dir = crate::project::tempdir::Dir::new();
         let cfg = crate::cfg::filled_for_test();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         let live = Live::new(cfg);
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
 
@@ -1035,7 +1035,7 @@ mod tests {
     fn rights_changed_between_the_raise_and_the_first_poll_are_not_lost() {
         let dir = crate::project::tempdir::Dir::new();
         let cfg = crate::cfg::filled_for_test();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
         let live = Live::new(cfg);
 
@@ -1067,7 +1067,7 @@ mod tests {
         cfg.connections.push(second);
         // У обеих баз РАВНЫЕ наборы — ровно та клетка, где сравнение без карточки молчит.
         for card in [cfg.connections[0].id(), cfg.connections[1].id()] {
-            let base = crate::access::base_of_card(&card);
+            let base = crate::access::base_for_test(dir.path(), &card);
             crate::access::grant_to_my_agents(dir.path(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
         }
         let live = Live::new(cfg.clone());

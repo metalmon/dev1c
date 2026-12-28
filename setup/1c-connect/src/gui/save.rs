@@ -805,12 +805,13 @@ fn access_follows_delete(ui: &Ui, card: &crate::cfg::Connection) -> Result<(), S
     crate::enrolled::Partners::open(ui.kit.state())
         .and_then(|mut p| p.forget(&key))
         .map_err(|e| format!("удаление отменено: подключение карточки «{name}» не забыто — {e}"))?;
-    // Выданный код доступа — та же память, ключёванная карточкой, и чистится
-    // она здесь же и тем же доводом (задача 3): код, переживший свою базу,
-    // живёт ещё сутки, и зачисление по нему нашло бы номер, которому карточки
-    // уже нет (`access::forget_codes`, там разбор целиком).
-    crate::access::forget_codes(ui.kit.state(), crate::access::base_of_card(&key))
-        .map_err(|e| format!("удаление отменено: код доступа к «{name}» не погашен — {e}"))?;
+    // Запись самой базы и выданные по ней коды — та же память, ключёванная
+    // карточкой, и чистится она здесь же и тем же доводом (задачи 3 и 6.1):
+    // код, переживший свою базу, живёт ещё сутки, а запись базы, которую
+    // некому снять, копилась бы в файле навсегда (`access::forget_base`, там
+    // разбор целиком).
+    crate::access::forget_base(ui.kit.state(), &key)
+        .map_err(|e| format!("удаление отменено: информационная база «{name}» и её коды доступа не убраны — {e}"))?;
     // Ключ для агента — ещё одна память, ключёванная карточкой, и чистится он
     // здесь же и тем же доводом: отпечаток, переживший карточку, называл бы
     // предъявившему его клиенту карточку, которой в настройках уже нет
@@ -1547,9 +1548,13 @@ pub fn set_profile(cx: &mut App, name: &str, profile: &str) -> Result<(), String
     // Состав именованного набора есть всегда — `None` бывает только у остатка, а его `of_word` не отдаёт.
     let allowed = named.abilities().ok_or_else(|| cfg::said_in_window("у этого профиля нет состава прав"))?;
     let ui = cx.global::<Ui>();
-    let base = crate::access::base_of_card(&connection_named(ui, name)?.id());
+    let card = connection_named(ui, name)?.clone();
     let state = ui.kit.state().to_path_buf();
     let current = ui.cfg.current().id();
+    // **Номер базы берётся у книги, и этот же зов её ЗАВОДИТ, если записи ещё не было** (задача 6.1). Выдача прав — первый момент,
+    // когда про базу вообще есть что записать, и заводит её тот же щелчок, который выдаёт права: второй дороги к номеру нет, а
+    // выводить его из ключа карточки перестали ровно затем, чтобы он был записанным (`access::base_for_card`, там разбор).
+    let base = crate::access::base_for_card(&state, &card.id(), &card.name, &card.base_path).map_err(|e| cfg::said_in_window(&e))?;
     crate::access::grant_to_my_agents(&state, base, allowed).map_err(|e| cfg::said_in_window(&e))?;
     // Снимок прав в окне обновляется ТОЙ ЖЕ одной дорогой, какой обновляется снимок настроек: иначе карточка показывала бы
     // прежний профиль до следующего чтения файла — ровно та беда, что была Critical у `role`/`mode`/`base_here` (`adopt_topology`).

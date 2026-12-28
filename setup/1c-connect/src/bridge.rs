@@ -2008,7 +2008,7 @@ mod tests {
         assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "и отказ говорит, чем это чинят: {refusal}");
 
         // Настоящий писатель — тот же, что стоит за щелчком по профилю в окне.
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         crate::access::grant_to_my_agents(dir.path(), base, rights_of(crate::access::Profile::Developer)).expect("выдача прав");
         let after = crate::ops_host::with_state_dir_for_test(dir.path(), || mcp_command_guarded(&cfg, &kit, &me()));
 
@@ -2066,7 +2066,7 @@ mod tests {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let cfg = test_cfg();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         let key_now = |kit: &Kit| -> String {
             let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
             let argv: Vec<String> =
@@ -2105,7 +2105,7 @@ mod tests {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let cfg = test_cfg();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
 
         for lone in [crate::access::Ability::ProjectFiles, crate::access::Ability::ReadConfiguration, crate::access::Ability::AlterBase] {
             crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([lone])).expect("выдача прав");
@@ -2132,7 +2132,7 @@ mod tests {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let cfg = test_cfg();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         let nameless = [crate::access::Asker::ByAddress, crate::access::Asker::Unproven(iroh::SecretKey::from_bytes(&[61; 32]).public())];
 
         for who in nameless.clone() {
@@ -2186,12 +2186,15 @@ mod tests {
         let kit = Kit::at(dir.path());
         let key = iroh::SecretKey::from_bytes(&[57; 32]).public();
         let cfg = test_cfg();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         crate::access::grant_to_my_agents(dir.path(), base, rights_of(crate::access::Profile::Developer)).expect("выдача прав");
         let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
         enrolled
             .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
             .expect("зачисление стороны к карточке стенда");
+        // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
+        // (задача 6.1).
+        crate::access::base_for_test(kit.state(), &cfg.current().id());
 
         let mine = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect("права хозяина выданы");
         assert_eq!(crate::access::toolset_of(&mine), "developer", "у хозяина «Разработчик» — набор разработчика");
@@ -2290,7 +2293,7 @@ mod tests {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let cfg = crate::cfg::filled_for_test();
-        let base = crate::access::base_of_card(&cfg.current().id());
+        let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         let toolset_now = |kit: &Kit| -> String {
             // Права читаются ТЕМ ЖЕ стражем, через который идут все живые вызывающие: проба меряет дорогу продукта целиком —
             // от книги на диске до ключа в команде, — а не только отображение набора в слово.
@@ -2680,7 +2683,7 @@ mod tests {
             DIR.get_or_init(|| {
                 let dir = std::env::temp_dir().join("onec-bridge-rules-granted");
                 std::fs::create_dir_all(&dir).expect("каталог состояния стенда");
-                let base = crate::access::base_of_card(&crate::cfg::filled_for_test().current().id());
+                let base = crate::access::base_for_test(&dir, &crate::cfg::filled_for_test().current().id());
                 let allowed = crate::access::Profile::Developer.abilities().expect("состав профиля");
                 crate::access::grant_to_my_agents(&dir, base, allowed).expect("выдача прав агентам стенда");
                 dir
@@ -2907,6 +2910,9 @@ mod tests {
         enrolled
             .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
             .expect("зачисление стороны к карточке стенда");
+        // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
+        // (задача 6.1).
+        crate::access::base_for_test(kit.state(), &cfg.current().id());
 
         let party_rules = |declared: crate::wire::Ceiling| {
             Rules::for_vrunner(
@@ -2993,6 +2999,9 @@ mod tests {
         enrolled
             .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
             .expect("зачисление стороны к карточке стенда");
+        // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
+        // (задача 6.1).
+        crate::access::base_for_test(kit.state(), &cfg.current().id());
         let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[call]).await;
         assert_eq!(replies.len(), 1, "{raw}");
         let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
@@ -3071,6 +3080,9 @@ mod tests {
         enrolled
             .enroll(&cfg.current().id(), key, "ноутбук", true, crate::wire::Side::WithAgents, None)
             .expect("зачисление стороны к карточке стенда");
+        // Запись базы заводит настоящий писатель: без неё дверь не назовёт номера, и права стороне выдавать было бы не на что
+        // (задача 6.1).
+        crate::access::base_for_test(kit.state(), &cfg.current().id());
         let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), party_rules(), &[list, call]).await;
         for ours in crate::jsonrpc::OUR_TOOLS {
             assert!(offered(&replies).contains(&ours.to_string()), "право есть, а {ours} в списке нет: {raw}");

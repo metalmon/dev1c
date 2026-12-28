@@ -1584,7 +1584,11 @@ pub fn from_live(
             // Книга при этом обязана БЫТЬ: без неё третье условие проверить нечем, а «не спрашивали» — не то же, что «записи
             // нет». Дверь её на этой дороге и читает всегда (спрашивающий — ключ), так что случай этот пробный.
             let written = enrolled.map(|book| book.of(&c.id()).iter().any(|p| p.key == proof.key()));
-            if written == Some(false) {
+            // **И записанное ребро сильнее выведенного ЗДЕСЬ ТОЖЕ** — тот же сторож, что у вывода из книги допуска выше (находка
+            // ревью 6.2: «починен один из пары»). Без него приостановленное или более узкое ребро из файла перекрывалось бы здесь
+            // более широким: ключ у них один, и `put_edge` ставит выведенное НА МЕСТО записанного. Условие `written` этого не
+            // ловит — оно про книгу допуска, а записанное ребро живёт в другом файле и про ту книгу ничего не знает.
+            if written == Some(false) && !book.index.contains_key(&EdgeKey::Mine(base, Identity::Key(proof.key()))) {
                 book.put_edge(Edge::Mine {
                     base,
                     holder: Holder::Party {
@@ -4163,6 +4167,41 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
             book.can(&Identity::Key(them), base, Ability::WriteData, &Ability::every()),
             Verdict::NotAllowed(Ability::WriteData),
             "а чего не выдали — не получает, даже когда карточка говорит `read_write`: приговор идёт по РЕБРУ"
+        );
+    }
+
+    /// **Приостановленное ребро не перекрывается и ЗАПАСНЫМ путём пары B.**
+    ///
+    /// Чем опасен случай (находка ревью 6.2, разряд «починен один из пары» — у меня третий раз за ветку). Сторож «записанное ребро
+    /// сильнее выведенного» я поставил у вывода из книги допуска и не поставил у соседней дороги — запасного пути пары B, который
+    /// кладёт ребро по живому доказательству допуска. Ключ у них один, значит выведенное вставало бы НА МЕСТО записанного, и
+    /// приостановленная владельцем сторона, дозвонившись, получала бы «да».
+    ///
+    /// **Условие `written` этого не ловит и поймать не может:** оно спрашивает КНИГУ ДОПУСКА, а записанное ребро живёт в другом
+    /// файле и про ту книгу ничего не знает.
+    ///
+    /// Проба идёт через ту же сборку, какой книгу собирает дверь, и доказательство в ней — настоящее (`proof_of`), с `we_dialled`.
+    #[test]
+    fn a_paused_party_is_not_overridden_by_the_pair_b_fallback() {
+        let dir = stand("paused-vs-fallback", "");
+        let cfg = a_cfg(true, "read_write");
+        let card = cfg.current().id();
+        let base = base_for_test(&dir, &card);
+        let them = a_key(67);
+        let secret = a_secret(15);
+        issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
+        redeem(&dir, &secret, "ноутбук", them, SystemTime::now()).expect("ввод кода");
+        pause_party(&dir, base, them).expect("владелец приостановил доступ");
+
+        // Книга допуска о ней НЕ знает — ровно то условие, при котором и срабатывает запасной путь пары B.
+        let empty = crate::enrolled::Book::open(&dir).expect("пустая книга допуска");
+        let dialled = crate::peer::Admitted::for_test(them, card.clone(), true);
+        let book = live(&dir, &cfg, Some(&empty), Some(&dialled), None);
+
+        assert_eq!(
+            book.can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
+            Verdict::Paused,
+            "приостановка владельца сильнее живого дозвона: запасной путь записанное ребро не перекрывает"
         );
     }
 

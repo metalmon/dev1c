@@ -551,21 +551,21 @@ fn confirm_text_names_folders_and_keeps_full_paths_in_the_detail() {
 }
 
 /// Круг починки 3 задачи 16: прежний текст («Сохранить?») врал про кнопку,
-/// которую человек не нажимал — «Сделать текущим» получало слово
+/// которую человек не нажимал — «Подключить агентов» получало слово
 /// «Сохранить». Текст обязан называть карточку (разработчик с десятью
 /// заказчиками должен видеть, какую выбрал), последствие (агент перестанет
 /// отвечать по прежней базе — сеанс перезапустится) и исход отказа
 /// (останется как было), и не называть переключение ошибкой или сбоем.
 #[test]
-fn confirm_switch_current_text_names_the_card_not_an_error() {
-    let (message, detail) = confirm_switch_current_text("Ромашка", "C:\\Bases\\Buh", "C:\\Bases\\Ромашка");
+fn confirm_connect_agents_text_names_the_card_not_an_error() {
+    let (message, detail) = confirm_connect_agents_text("Ромашка", "C:\\Bases\\Buh", "C:\\Bases\\Ромашка");
     assert!(message.contains("«Ромашка»"), "{message}");
     assert!(message.contains("перестанет отвечать по прежней базе"), "{message}");
     assert!(message.contains("перезапустится"), "{message}");
     assert!(message.contains("как было"), "{message}");
     assert!(!message.to_lowercase().contains("ошиб"), "переключение — не поломка: {message}");
     assert!(!message.to_lowercase().contains("сбо"), "переключение — не поломка: {message}");
-    assert!(!message.contains("Сохранить"), "человек нажал «Сделать текущим», не «Сохранить»: {message}");
+    assert!(!message.contains("Сохранить"), "человек нажал «Подключить агентов», не «Сохранить»: {message}");
     assert_eq!(detail, "C:\\Bases\\Buh → C:\\Bases\\Ромашка");
 }
 
@@ -1487,7 +1487,7 @@ fn switching_the_current_connection_says_so_in_the_log() {
         });
         with_params_file(ui_of(cx));
 
-        switch_current(cx, "Ромашка").unwrap();
+        connect_agents(cx, "Ромашка").unwrap();
 
         assert_eq!(ui_of(cx).cfg.current, "Ромашка");
         assert!(
@@ -1500,18 +1500,18 @@ fn switching_the_current_connection_says_so_in_the_log() {
     });
 }
 
-/// Critical ревью круга починки 2 задачи 16: `switch_current` остаётся
+/// Critical ревью круга починки 2 задачи 16: `save::connect_agents` остаётся
 /// тем, что говорит её докстрока — ОДИН ключ в toml и `ui.cfg`, и не
 /// больше. Перецикл живого сеанса (гашение, пересчёт готовности и замка,
-/// значок, подъём заново) — работа ВЫЗЫВАЮЩЕГО (`gui::tray::request_switch_current`
-/// / `apply_switch_current`), а не этой функции: до круга починки 2 его не
+/// значок, подъём заново) — работа ВЫЗЫВАЮЩЕГО (`gui::tray::request_connect_agents`
+/// / `apply_connect_agents`), а не этой функции: до круга починки 2 его не
 /// было вовсе, и сеанс оставался поднятым с параметрами ПРЕЖНЕГО текущего
 /// соединения — другая база, другой логин, другой транспорт, агент молча
 /// отвечал не из той базы, которую показывает окно. Тест фиксирует саму
 /// границу прямо здесь, а не только в комментарии: ни сеанс, ни замок
-/// `switch_current` сама не трогает.
+/// `save::connect_agents` сама не трогает.
 #[test]
-fn switch_current_alone_does_not_touch_the_session_or_the_gate() {
+fn connect_agents_alone_does_not_touch_the_session_or_the_gate() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
         ui_of(cx).cfg.connections.push(Connection {
@@ -1526,11 +1526,11 @@ fn switch_current_alone_does_not_touch_the_session_or_the_gate() {
         let gen_before = conn(cx).session_gen;
         let gate_before = conn(cx).gate.clone();
 
-        switch_current(cx, "Ромашка").unwrap();
+        connect_agents(cx, "Ромашка").unwrap();
 
-        assert_eq!(conn(cx).session_gen, gen_before, "switch_current не гасит и не перезапускает сеанс сам");
+        assert_eq!(conn(cx).session_gen, gen_before, "`save::connect_agents` не гасит и не перезапускает сеанс сам");
         assert!(conn(cx).session.is_some(), "прежний сеанс остался висеть — перецикл делает вызывающий");
-        assert_eq!(conn(cx).gate, gate_before, "switch_current не пересчитывает замок сам");
+        assert_eq!(conn(cx).gate, gate_before, "`save::connect_agents` не пересчитывает замок сам");
         let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
 }
@@ -1552,7 +1552,7 @@ fn switching_to_a_connection_whose_base_is_elsewhere_is_not_locked() {
         });
         with_params_file(ui_of(cx));
 
-        switch_current(cx, "Ромашка").unwrap();
+        connect_agents(cx, "Ромашка").unwrap();
         assert_eq!(ui_of(cx).cfg.current, "Ромашка");
     });
 }
@@ -1567,7 +1567,7 @@ fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let e = switch_current(cx, "Ромашка").unwrap_err();
+        let e = connect_agents(cx, "Ромашка").unwrap_err();
         assert!(e.contains("Ромашка"), "{e}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
     });
@@ -1595,7 +1595,7 @@ fn switching_to_an_invalid_card_is_refused_with_words() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let e = switch_current(cx, "Ромашка").unwrap_err();
+        let e = connect_agents(cx, "Ромашка").unwrap_err();
         // Слова — для ОКНА: оно называет величину так, как она подписана на экране, и выбор предлагает щелчком. Имя ключа `role` и его
         // годные значения остаются читателю файла — их снимает `cfg::said_in_window` (её докстрока, задача 6 плана).
         assert!(e.contains("как подключается это соединение"), "отказ называет величину словами человека: {e}");
@@ -2103,7 +2103,7 @@ fn deleting_the_current_card_is_refused_while_other_cards_exist() {
             ..current
         });
         with_params_file(ui_of(cx));
-        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("подключите их к другой"));
     });
 }
 
@@ -2178,7 +2178,7 @@ fn deleting_the_first_card_is_blocked_when_the_root_current_is_legitimately_empt
         });
         ui_of(cx).cfg.current = String::new();
         assert_eq!(ui_of(cx).cfg.current().name, "Buh", "фикстура: пустой корень — текущее первое, по правилу Cfg::current()");
-        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("сделайте текущим другое"));
+        assert!(delete_blocked_reason(cx.global::<Ui>(), conn(cx), "Buh").unwrap().contains("подключите их к другой"));
     });
 }
 
@@ -2223,7 +2223,7 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
 
 /// Последняя карточка — особый случай: в файле не остаётся ни одного блока,
 /// и корневой `current` обязан стать пустым тем же текстовым приёмом, что
-/// пишет непустое имя у `switch_current` (`toml_render::set`, секция `""`).
+/// пишет непустое имя у `save::connect_agents` (`toml_render::set`, секция `""`).
 /// `cfg::remove_named` корневой `current` нарочно не трогает (её докстрока) —
 /// решение, что станет текущим, за вызывающим, и здесь оно одно: «никого».
 #[test]
@@ -2311,7 +2311,7 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
 
 /// Important 2 ревью круга починки 1: гашение зовётся ТОЛЬКО когда признак
 /// `LinkData::raised_publication` поднят — тем же счётом, что у обоих соседних
-/// вызывающих (`mod.rs::quit`, `tray::publication_after_switch`:
+/// вызывающих (`mod.rs::quit`, `tray::publication_after_connect`:
 /// `stop_old = base_changed && raised_publication`). Признак здесь ложный —
 /// мы публикацию не поднимали, — и, не будь гейта, вызов упёрся бы в
 /// отсутствующий `bin/httpd.exe` этой машины и, по Critical 1, ОТКАЗАЛ бы в
@@ -2446,7 +2446,7 @@ fn a_refused_delete_leaves_the_file_byte_for_byte() {
 
         let err = delete_connection(cx, "Buh").unwrap_err();
 
-        assert!(err.contains("сделайте текущим другое"), "{err}");
+        assert!(err.contains("подключите их к другой"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
         assert_eq!(ui_of(cx).cfg.connections.len(), 2, "и в памяти ничего не исчезло");
     });
@@ -3524,7 +3524,7 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
 ///
 /// Доказательство адресное, а не «в файле где-то появилось новое значение»: такое утверждение прошло бы и в том случае, когда правка легла
 /// в блок текущей карточки — ровно тот промах, против которого тест и писан. Поэтому проверяются ОБА блока и корневой `current`: правка в
-/// своём, чужой не тронут, а текущее соединение от правки полей не переезжает (его меняет только «Сделать текущим»).
+/// своём, чужой не тронут, а текущее соединение от правки полей не переезжает (его меняет только «Подключить агентов»).
 #[test]
 fn fields_of_a_card_that_is_not_the_current_one_reach_its_own_block() {
     in_app(|cx| {

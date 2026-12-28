@@ -4,9 +4,9 @@
 //! из задачи-читателя в `mod.rs::handle`.
 
 use super::{
-    badge, confirm_database_change, confirm_database_change_with_text, confirm_switch_current_text, conn, conn_update, descriptor_changed,
+    badge, confirm_database_change, confirm_database_change_with_text, confirm_connect_agents_text, conn, conn_update, descriptor_changed,
     ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
-    save_tray_key, save_tray_keys, start_session, stop_session, switch_current, tab_for_unsaved_switch, theme, toggle_agent, toggle_link,
+    save_tray_key, save_tray_keys, start_session, stop_session, connect_agents, tab_for_unsaved_switch, theme, toggle_agent, toggle_link,
     view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
@@ -502,7 +502,7 @@ fn toggle_enabled(locked: bool, on: bool) -> bool {
 /// над toml, и дёргать текущее соединение (переключение, смена режима)
 /// посреди неё нельзя — результат публикации, пришедший уже после
 /// переключения, мог бы лечь на прежнюю базу. Один счёт на обе двери
-/// (`request_current_mode_change`, `request_switch_current`), не два
+/// (`request_current_mode_change`, `request_connect_agents`), не два
 /// похожих.
 ///
 /// `pub(crate)` с круга починки 1 задачи 2 плана «Карточка публикации и
@@ -513,7 +513,7 @@ pub(crate) fn mode_change_blocked(d: &LinkData) -> bool {
     d.busy.is_some() || d.progress.is_some() || d.publishing.is_some()
 }
 
-/// Слово о том, что идёт прямо сейчас — для отказа «Сделать текущим»
+/// Слово о том, что идёт прямо сейчас — для отказа «Подключить агентов»
 /// словами (круг починки 5 задачи 16, ruling а: «отказ называет, что
 /// именно идёт»). Зовётся только когда `mode_change_blocked` уже сказала
 /// «да» — порядок проверки внутри тот же, что у неё: операция (есть
@@ -531,9 +531,9 @@ pub(crate) fn busy_now_word(d: &LinkData) -> &'static str {
 
 /// Отказ «сейчас занято» — ОДНА фраза на все двери, которые отказывают по
 /// этой причине (требование ревью всей ветки к отложенному: фраза разошлась
-/// по дереву в пяти местах — `panel::run_link_act` («Сделать текущим»),
+/// по дереву в пяти местах — `panel::run_link_act` («Подключить агентов»),
 /// `panel::perform_axis` дважды (смена режима и смена публикации),
-/// `save::delete_blocked_reason` и `apply_switch_current_decision` — и хвосты
+/// `save::delete_blocked_reason` и `connect_agents_decision` — и хвосты
 /// у них уже не совпадали: где-то точка, где-то нет, где-то «повторите» без
 /// названного действия вовсе).
 ///
@@ -542,7 +542,7 @@ pub(crate) fn busy_now_word(d: &LinkData) -> &'static str {
 /// отстал от переезда.
 ///
 /// `retry` — ЧТО повторить, уже готовыми словами для человека («удаление»,
-/// «смену режима», «„Сделать текущим“»): различается только оно, вся
+/// «смену режима», «„Подключить агентов“»): различается только оно, вся
 /// остальная формулировка одна и правится в одном месте.
 pub(crate) fn busy_refusal(d: &LinkData, retry: &str) -> String {
     format!("Сейчас идёт {} — подождите её завершения и повторите {retry}.", busy_now_word(d))
@@ -777,13 +777,13 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
 
 /// Перецикл сеанса на уже переписанных параметрах — общий хвост смены
 /// режима (`apply_mode`) и переключения текущего соединения
-/// (`apply_switch_current`, Critical ревью круга починки 2 задачи 16).
+/// (`apply_connect_agents`, Critical ревью круга починки 2 задачи 16).
 /// Пересчёт готовности и замка (`run_readiness`) — ПЕРВЫМ: от него зависит
 /// и `LinkData::gate`, который читает `raise_session_after_mode_change` ниже, и
 /// сама карточка состояния. Для смены режима это второй такой пересчёт
 /// подряд (первый уже сделал `save_host` внутри себя) — цена заведомо
 /// меньше третьего пути записи, а для переключения текущего он единственный
-/// (`switch_current` сама по себе ничего не пересчитывает, это и есть
+/// (`save::connect_agents` сама по себе ничего не пересчитывает, это и есть
 /// находка ревью).
 ///
 /// Имя `raise_session_after_mode_change` осталось от режима, а смысл шире —
@@ -816,22 +816,28 @@ fn recycle_session(cx: &mut App) {
     }
 }
 
-/// Три исхода нажатия «Сделать текущим» — чистое ядро `request_switch_current`,
+/// Исходы просьбы «подключить агентов» — чистое ядро `request_connect_agents`,
 /// под тестом без гарнеса (Critical ревью круга починки 2 задачи 16: тест
 /// обязателен, а GPUI-гарнеса в дереве нет).
 ///
 /// **Короткого пути «параметры совпали — не перецикливаем» здесь НЕТ** — в
 /// отличие от `request_current_mode_change`, которая пропускает перецикл,
 /// когда новый режим равен старому. Ровно это отсутствие и было находкой
-/// ревью: параметры сеанса берутся из текущего соединения ЦЕЛИКОМ (база,
+/// ревью: параметры сеанса берутся из работающей базы ЦЕЛИКОМ (база,
 /// логин, пароль, папка, транспорт), и сравнивать здесь не с чем —
-/// переключение само по себе и есть смена всех их разом, даже когда режим
+/// подключение само по себе и есть смена всех их разом, даже когда режим
 /// у обеих карточек один.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SwitchCurrentOutcome {
-    /// Идёт операция (`mode_change_blocked`) — дёргать текущее соединение
+pub(crate) enum ConnectAgentsOutcome {
+    /// Идёт операция (`mode_change_blocked`) — дёргать работающую базу
     /// посреди обмена с базой нельзя, вопрос не успевает.
     Blocked,
+    /// **Карточке нечем работать** — отказ словами, названными `need::said`
+    /// (задача 5, закон окна «где уместно, а где нет»). Подключение к пустой
+    /// карточке отняло бы работу у той, что работает, и не дало бы взамен
+    /// ничего. Слова приезжают готовыми: мера заполненности одна на продукт,
+    /// и своей здесь не считается.
+    Needed(String),
     /// То же основание, что у `save_needs_confirm` при «Сохранить» — один
     /// диалог на оба повода, не два текста об одном и том же.
     NeedsConfirm,
@@ -839,67 +845,76 @@ pub(crate) enum SwitchCurrentOutcome {
     Proceed,
 }
 
-pub(crate) fn switch_current_outcome(blocked: bool, needs_confirm: bool) -> SwitchCurrentOutcome {
+/// Порядок отказов — по важности для человека, тем же правилом, что у
+/// `save::delete_blocked_reason`: идущая работа важнее незаполненных полей —
+/// она кончится сама, а поля человек правит прямо сейчас и всё равно получит
+/// про них отказ следующим щелчком.
+pub(crate) fn connect_agents_outcome(blocked: bool, needed: Option<String>, needs_confirm: bool) -> ConnectAgentsOutcome {
     if blocked {
-        SwitchCurrentOutcome::Blocked
+        ConnectAgentsOutcome::Blocked
+    } else if let Some(why) = needed {
+        ConnectAgentsOutcome::Needed(why)
     } else if needs_confirm {
-        SwitchCurrentOutcome::NeedsConfirm
+        ConnectAgentsOutcome::NeedsConfirm
     } else {
-        SwitchCurrentOutcome::Proceed
+        ConnectAgentsOutcome::Proceed
     }
 }
 
-/// Переключить текущее соединение — тем же путём, что смена режима
-/// (Critical ревью круга починки 2 задачи 16): `gui::switch_current`
-/// (`save.rs:758`) сама по себе — ОДИН ключ в toml и `ui.cfg`, не больше
-/// (и остаётся им — см. её докстроку и тест границы в `save/tests.rs`), а
-/// сеанс в окне один и до этого круга оставался поднятым с параметрами
-/// ПРЕЖНЕГО текущего соединения: другая база, другой логин, другой
-/// транспорт — агент продолжал бы молча отвечать не из той базы, которую
-/// показывает окно.
+/// **Подключить агентов к этой информационной базе — ОДНА дорога, и других у окна нет** (задача 5). Полоз строки (`panel::Work`)
+/// зовёт её, и больше её не зовёт никто: ни меню, ни подвал, ни значок.
 ///
-/// Единственный вызывающий — `LinkAct::MakeCurrent`
-/// (`panel.rs`, пункт меню «Сделать текущим»): `switch_current` сама по
-/// себе больше не всё, что происходит при этом действии.
+/// Запись сама по себе — ОДИН ключ в настройках и `ui.cfg`, не больше (`save::connect_agents`, перевод — у переходника,
+/// `access::connect_my_agents_to`), а сеанс в окне один и до круга починки 2 задачи 16 оставался поднятым с параметрами ПРЕЖНЕЙ
+/// базы: другая база, другой логин, другой транспорт — агент продолжал бы молча отвечать не из той базы, которую показывает окно.
+/// Поэтому дорога несёт всё: отказ под идущей операцией, границу пустой карточки, вопрос про смену базы, гашение и подъём сеанса,
+/// публикацию.
 ///
-/// `false` — смена не состоялась из-за идущей операции; тем же смыслом,
-/// что `request_current_mode_change`.
-pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
+/// **Отказы говорят СЛОВАМИ, и говорит их она сама** (задача 5). Прежде отказ писал вызывающий, читая возвращённый `false`, —
+/// а вызывающих стало ровно два, и второй (полоз) о нём не знал: щелчок посреди операции не делал ничего и не говорил ничего.
+/// Возвращать отсюда нечего: единственный зовущий — полоз, и решать ему не о чем.
+///
+/// **Граница пустой карточки — здесь, на дороге, а не у органа** (закон окна, «где уместно, а где нет»; повод — живое окно 8.12,
+/// где пустая только что заведённая карточка звала к себе агентов). Подключение к ней отняло бы работу у той, что работает, и не
+/// дало бы взамен ничего. Мера заполненности одна на продукт (`need::said`, `Deed::Serve` — то же дело, что у «Включить»), а слова
+/// отказа едут в журнал: ровно так же окно отвечает на щелчок по запертому выключателю (решение владельца 9.11).
+pub(crate) fn request_connect_agents(cx: &mut App, name: &str) {
     let blocked = mode_change_blocked(conn(cx));
     let ui = cx.global::<Ui>();
     // Имени может не быть в списке (опечатка, файл изменился руками, пока
-    // окно было открыто) — у `switch_current` уже есть свой осмысленный
+    // окно было открыто) — у `save::connect_agents` уже есть свой осмысленный
     // отказ словами, и спрашивать «переключить?» о карточке, которой нет,
     // незачем: вопрос относится к базе, а не к ошибке адресации.
     let Some(new_host) = ui.cfg.by_name(name).cloned() else {
         if blocked {
-            return false;
+            note_line(cx, Line { kind: Kind::Fail, text: busy_refusal(conn(cx), CONNECT_AGENTS) });
+            return;
         }
-        apply_switch_current(cx, name);
-        return true;
+        apply_connect_agents(cx, name);
+        return;
     };
     // Круг починки 3 задачи 16: механизм решения «спрашивать ли» —
     // `save_needs_confirm`/`save_question`, тот же, что у «Сохранить» и у
-    // смены режима, но СЛОВА свои: человек нажал «Сделать текущим», не
-    // «Сохранить», и вопрос про сохранение здесь был бы неправдой —
-    // неправильный вопрос учит жать «да» не читая, это хуже отсутствия
-    // вопроса.
+    // смены режима, но СЛОВА свои: человек подключал агентов, а не сохранял,
+    // и вопрос про сохранение здесь был бы неправдой — неправильный вопрос
+    // учит жать «да» не читая, это хуже отсутствия вопроса.
     let old_path = ui.cfg.current().base_path.clone();
-    match switch_current_outcome(blocked, save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_host)) {
-        SwitchCurrentOutcome::Blocked => false,
-        SwitchCurrentOutcome::Proceed => {
-            apply_switch_current(cx, name);
-            true
-        }
-        SwitchCurrentOutcome::NeedsConfirm => {
+    let needed = crate::need::said(crate::need::Deed::Serve, &new_host);
+    match connect_agents_outcome(blocked, needed, save_needs_confirm(cx.global::<Ui>(), conn(cx), &new_host)) {
+        // Отказ называет, что именно идёт, а не одно общее «операция»: `busy_now_word` читает тот же счёт, которым отказала
+        // `mode_change_blocked`, другого расчёта не заводим. Сама фраза — одна на все двери (`busy_refusal`).
+        ConnectAgentsOutcome::Blocked => note_line(cx, Line { kind: Kind::Fail, text: busy_refusal(conn(cx), CONNECT_AGENTS) }),
+        ConnectAgentsOutcome::Needed(why) => note_line(cx, Line { kind: Kind::Fail, text: why }),
+        ConnectAgentsOutcome::Proceed => apply_connect_agents(cx, name),
+        ConnectAgentsOutcome::NeedsConfirm => {
             if cx.global::<Ui>().window.is_none() {
-                apply_switch_current(cx, name);
-                return true;
+                apply_connect_agents(cx, name);
+                return;
             }
             window::show_window(cx);
-            let Some(w) = cx.global::<Ui>().window else { return true };
+            let Some(w) = cx.global::<Ui>().window else { return };
             let owned = name.to_string();
-            let (message, detail) = confirm_switch_current_text(name, &old_path, &new_host.base_path);
+            let (message, detail) = confirm_connect_agents_text(name, &old_path, &new_host.base_path);
             let _ = w.update(cx, |_, window, cx| {
                 confirm_database_change_with_text(
                     window,
@@ -907,19 +922,22 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
                     &new_host,
                     &message,
                     &detail,
-                    "Да, сделать текущим",
+                    "Да, подключить агентов",
                     "Отмена",
-                    move |_window, cx| apply_switch_current(cx, &owned),
+                    move |_window, cx| apply_connect_agents(cx, &owned),
                 );
             });
-            true
         }
     }
 }
 
+/// Название действия в отказах — ОДНО на все три места, где оно называется (отказ под операцией до вопроса, он же в момент
+/// согласия, строка журнала): разойдись они, человек читал бы о трёх разных действиях там, где действие одно.
+pub(crate) const CONNECT_AGENTS: &str = "«Подключить агентов»";
+
 /// Записать новое текущее соединение, переустановить публикацию и перецикл
-/// сеанса (`recycle_session`) — хвост `request_switch_current`, вызванный
-/// либо сразу, либо из согласия диалога. Отказ `switch_current` (имя
+/// сеанса (`recycle_session`) — хвост `request_connect_agents`, вызванный
+/// либо сразу, либо из согласия диалога. Отказ `save::connect_agents` (имя
 /// исчезло между вопросом и ответом) — строка в журнал, дальше не идём:
 /// нечего переключать.
 ///
@@ -935,7 +953,7 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
 ///
 /// **Круг починки 5 задачи 16 — два ревьюера, одна находка.** Гашение
 /// прежней публикации обязано смотреть на СТАРУЮ карточку: `ctx`, собранный
-/// ПОСЛЕ `switch_current`, несёт уже НОВУЮ (`ui.cfg` переписан), а
+/// ПОСЛЕ `save::connect_agents`, несёт уже НОВУЮ (`ui.cfg` переписан), а
 /// `stop_own_publication` проверяет `publication != "webserver"` у той
 /// карточки, что лежит в `ctx.cfg.current()`. Старая auto (наш httpd),
 /// новая webserver — старым кодом `stop_own_publication` решал бы «нечего
@@ -958,68 +976,68 @@ pub(crate) fn request_switch_current(cx: &mut App, name: &str) -> bool {
 /// публикации, начатой уже ПОСЛЕ переключения, и это законный случай, не
 /// гонка.
 ///
-/// Что делать в момент ПРИМЕНЕНИЯ «Сделать текущим» — отдельно от решения
-/// `request_switch_current` (которое смотрит на предусловие ДО вопроса, а
+/// Что делать в момент ПРИМЕНЕНИЯ «Подключить агентов» — отдельно от решения
+/// `request_connect_agents` (которое смотрит на предусловие ДО вопроса, а
 /// вопрос нужен не всегда). Диалог не отнимает у окна фокус (та же спека, на
 /// которой стоит `panel::delete_on_confirm`), и между вопросом и «Да,
-/// сделать текущим» человек успевает запустить проверку, операцию или
+/// подключить агентов» человек успевает запустить проверку, операцию или
 /// публикацию — предусловие обязано быть пересчитано ЗАНОВО здесь, в момент
 /// согласия, а не взято из того, что было верно до вопроса (отложенная
 /// мелочь этой задачи, тот же довод, что Important 1 ревью круга починки 1
 /// нашло у удаления карточки).
 ///
 /// Тип, а не `bool`, тем же приёмом, что `DeleteOnConfirm`: запись
-/// (`write_switch_current`) требует имя карточки, и это имя лежит ИМЕННО в
+/// (`write_connect_agents`) требует имя карточки, и это имя лежит ИМЕННО в
 /// варианте `Proceed`, а не рядом, в параметре функции-обёртки — тем же
 /// грузом, каким `DeleteOnConfirm::Proceed` несёт `stop_session_first`. Без
 /// этого груза «запись недостижима до `Proceed`» было бы утверждением
-/// докстроки, которое ничего не доказывает: `apply_switch_current` могла бы
+/// докстроки, которое ничего не доказывает: `apply_connect_agents` могла бы
 /// игнорировать исход и писать по своему же параметру `name` прямо из ветки
 /// `Blocked` — компилятор не возразил бы (круг починки 1 задачи 7,
 /// Minor 2).
 #[derive(Debug, PartialEq, Eq)]
-enum ApplySwitchCurrent {
+enum ConnectAgentsStep {
     /// Отказ словами — ни запись, ни перецикл сеанса не идут, `current`
     /// остаётся прежним.
     Blocked(String),
     /// Можно писать — имя карточки, на которую переключаемся, тем же
-    /// именем, что спросили на входе (`apply_switch_current_decision`
+    /// именем, что спросили на входе (`connect_agents_decision`
     /// самой не вольно его придумать — оно только повторяет то, что дали).
     Proceed(String),
 }
 
-fn apply_switch_current_decision(d: &LinkData, name: &str) -> ApplySwitchCurrent {
+fn connect_agents_decision(d: &LinkData, name: &str) -> ConnectAgentsStep {
     if mode_change_blocked(d) {
-        // Те же слова, что у отказа ДО вопроса (`panel::run_link_act`,
-        // `LinkAct::MakeCurrent`) — находка начала этой же задачи: один
+        // Те же слова, что у отказа ДО вопроса (`request_connect_agents`,
+        // исход `Blocked`) — находка начала этой же задачи: один
         // повод молчать об одном и том же двумя разными фразами незачем.
-        ApplySwitchCurrent::Blocked(busy_refusal(d, "«Сделать текущим»"))
+        ConnectAgentsStep::Blocked(busy_refusal(d, CONNECT_AGENTS))
     } else {
-        ApplySwitchCurrent::Proceed(name.to_string())
+        ConnectAgentsStep::Proceed(name.to_string())
     }
 }
 
-/// Запись и решение «что делать с публикацией» вынесены в `write_switch_current`
+/// Запись и решение «что делать с публикацией» вынесены в `write_connect_agents`
 /// (берёт и возвращает только `Ui`, без `App`) — круг починки 5 задачи 16:
 /// находку «`ctx` смотрит на новую карточку» без этого нельзя было бы
 /// покрыть тестом вовсе (GPUI-гарнеса в дереве нет), а так под тестом —
 /// именно тот `Ctx`, который эта функция передаст `stop_own_publication`.
-fn apply_switch_current(cx: &mut App, name: &str) {
+fn apply_connect_agents(cx: &mut App, name: &str) {
     // Отказ (`Blocked`) кончается здесь же, в своей ветке — записи
-    // (`write_switch_current`) и перецикла сеанса в ней синтаксически нет:
+    // (`write_connect_agents`) и перецикла сеанса в ней синтаксически нет:
     // их видно только внутри `Proceed`, и имя, которым она пишет, приходит
     // ИЗ НЕГО, а не из параметра этой функции — последний только донёс его
     // до решения, второй раз его в записи не читают.
-    let name = match apply_switch_current_decision(conn(cx), name) {
-        ApplySwitchCurrent::Blocked(why) => {
+    let name = match connect_agents_decision(conn(cx), name) {
+        ConnectAgentsStep::Blocked(why) => {
             // Кадр просит сама строка — записи не случилось, и на экране больше
             // не переменилось ничего.
             note_line(cx, Line { kind: Kind::Fail, text: why });
             return;
         }
-        ApplySwitchCurrent::Proceed(name) => name,
+        ConnectAgentsStep::Proceed(name) => name,
     };
-    let written = match write_switch_current(cx, &name) {
+    let written = match write_connect_agents(cx, &name) {
         Ok(w) => w,
         Err(e) => {
             // То же, что у отказа выше: кадр просит строка.
@@ -1056,16 +1074,16 @@ fn apply_switch_current(cx: &mut App, name: &str) {
     // настроек заново на том же кадре.
 }
 
-/// Результат `write_switch_current`: `Ctx`, с которым обязан быть позван
+/// Результат `write_connect_agents`: `Ctx`, с которым обязан быть позван
 /// `stop_own_publication` (несёт СТАРЫЙ `Cfg` — снимок до записи, см. ниже),
-/// и решение, что делать с публикацией (`publication_after_switch`).
-struct SwitchCurrentWrite {
+/// и решение, что делать с публикацией (`publication_after_connect`).
+struct ConnectAgentsWrite {
     old_ctx: crate::ops_host::Ctx,
-    what: PublicationAfterSwitch,
+    what: PublicationAfterConnect,
 }
 
-/// Переписать `current` (`gui::switch_current`) и решить, что делать с
-/// публикацией — часть `apply_switch_current`, которой GPUI не нужен вовсе:
+/// Переписать `current` (`save::connect_agents`) и решить, что делать с
+/// публикацией — часть `apply_connect_agents`, которой GPUI не нужен вовсе:
 /// берёт и правит только `Ui`. Выделена специально ради теста (круг починки
 /// 5 задачи 16, находка двух ревьюеров): без неё «`old_ctx` несёт СТАРУЮ
 /// карточку, не новую» было бы утверждением в докстроке, которое никто не
@@ -1075,22 +1093,22 @@ struct SwitchCurrentWrite {
 /// несёт `Cfg` целиком, и `stop_own_publication` читает `ctx.cfg.current()`
 /// — так что снимок обязан указывать на старую карточку по имени, которое
 /// мы сейчас покидаем, а не только нести её поля отдельно.
-fn write_switch_current(cx: &mut App, name: &str) -> Result<SwitchCurrentWrite, String> {
+fn write_connect_agents(cx: &mut App, name: &str) -> Result<ConnectAgentsWrite, String> {
     let ui = cx.global::<Ui>();
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
     let old_cfg = ui.cfg.clone();
     let old_host = old_cfg.current().clone();
     let raised_publication = conn(cx).raised_publication;
-    switch_current(cx, name)?;
+    connect_agents(cx, name)?;
     let ui = cx.global::<Ui>();
     let base_changed = descriptor_changed(ui.cfg.current(), &old_host);
-    let what = publication_after_switch(base_changed, was_enabled, raised_publication);
+    let what = publication_after_connect(base_changed, was_enabled, raised_publication);
     let old_ctx = super::quiet_ctx_with(ui, old_cfg);
-    Ok(SwitchCurrentWrite { old_ctx, what })
+    Ok(ConnectAgentsWrite { old_ctx, what })
 }
 
 /// Что сделать с публикацией после переключения текущего — чистое ядро
-/// публикационной половины `apply_switch_current` (HIGH ревью круга
+/// публикационной половины `apply_connect_agents` (HIGH ревью круга
 /// починки 4 задачи 16), под тестом без гарнеса: сама обвязка
 /// (`ops_host::stop_own_publication`, `ensure_publication_now`) трогает
 /// диск и сеть, а решение «нужно ли» от них не зависит.
@@ -1103,13 +1121,13 @@ fn write_switch_current(cx: &mut App, name: &str) -> Result<SwitchCurrentWrite, 
 /// у `save_host`, но со `was_enabled` на месте «обслуживания» (ruling круга
 /// 4: переустанавливаем публикацию только когда MCP включены).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct PublicationAfterSwitch {
+pub(crate) struct PublicationAfterConnect {
     pub(crate) stop_old: bool,
     pub(crate) raise_new: bool,
 }
 
-fn publication_after_switch(base_changed: bool, was_enabled: bool, raised_publication: bool) -> PublicationAfterSwitch {
-    PublicationAfterSwitch { stop_old: base_changed && raised_publication, raise_new: republish_after_save(base_changed, was_enabled) }
+fn publication_after_connect(base_changed: bool, was_enabled: bool, raised_publication: bool) -> PublicationAfterConnect {
+    PublicationAfterConnect { stop_old: base_changed && raised_publication, raise_new: republish_after_save(base_changed, was_enabled) }
 }
 
 /// Сменить режим ТЕКУЩЕГО соединения — общая последовательность, которую
@@ -1447,11 +1465,11 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_available, agent_checked, agent_menu_id, apply_switch_current_decision, busy_now_word, busy_refusal, host_for_mode_change,
-        icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_switch,
-        raise_session_after_mode_change, save_host, session_back_refusal, should_raise_session, switch_current_outcome, toggle_enabled,
-        unsaved_publication_keys, unsaved_switch_line, write_mode, write_switch_current, ApplySwitchCurrent, Kind, MenuAction, ModeWrite,
-        PublicationAfterSwitch, SwitchCurrentOutcome, TrayState, Ui, AGENTS_SUBMENU,
+        agent_available, agent_checked, agent_menu_id, busy_now_word, busy_refusal, connect_agents_decision, connect_agents_outcome,
+        host_for_mode_change, icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_connect,
+        raise_session_after_mode_change, save_host, session_back_refusal, should_raise_session, toggle_enabled, unsaved_publication_keys,
+        unsaved_switch_line, write_connect_agents, write_mode, ConnectAgentsOutcome, ConnectAgentsStep, Kind, MenuAction, ModeWrite,
+        PublicationAfterConnect, TrayState, Ui, AGENTS_SUBMENU, CONNECT_AGENTS,
     };
     use crate::cfg::Connection;
     use crate::editors;
@@ -1578,7 +1596,7 @@ mod tests {
         assert!(!mode_change_blocked(&d));
         // Круг починки 5 задачи 16, ruling а: идущая публикация — тот же
         // счёт, одна дверь на смену режима и на переключение текущего
-        // (`request_current_mode_change`, `request_switch_current`), а не
+        // (`request_current_mode_change`, `request_connect_agents`), а не
         // два похожих. Без этой ветки тест прошёл бы и до правки — находка
         // ровно в её отсутствии.
         d.publishing = Some(now);
@@ -1635,7 +1653,7 @@ mod tests {
         assert!(mode_change_blocked(&d), "идёт публикация — смена публикации текущей карточки не состоится");
         // И отказ назовёт, что именно идёт, а не «операцию» вообще: то же
         // слово берёт карточка (`panel::answer_card`), что и отказ
-        // «Сделать текущим».
+        // «Подключить агентов».
         assert_eq!(busy_now_word(&d), "публикация базы");
         d.publishing = None;
         d.busy = Some(Busy::Project);
@@ -1848,26 +1866,33 @@ mod tests {
     }
 
     /// Critical ревью круга починки 2 задачи 16: три исхода нажатия
-    /// «Сделать текущим», чистое ядро `request_switch_current` — заблокировано
+    /// «Подключить агентов», чистое ядро `request_connect_agents` — заблокировано
     /// операцией, нужен вопрос (то же основание, что у «Сохранить»), или
     /// применяем сразу. Коротышки «параметры совпали — пропустить» здесь НЕТ
     /// нарочно: у этой функции только два параметра, и сравнивать режимы
     /// негде — находка ревью была ровно в том, что переключение (в отличие
     /// от смены режима) не имеет права на такой короткий путь вовсе.
     #[test]
-    fn switch_current_outcome_blocks_first_then_asks_and_otherwise_proceeds() {
-        assert_eq!(switch_current_outcome(true, true), SwitchCurrentOutcome::Blocked, "идёт операция — вопрос не успевает");
-        assert_eq!(switch_current_outcome(true, false), SwitchCurrentOutcome::Blocked);
-        assert_eq!(switch_current_outcome(false, true), SwitchCurrentOutcome::NeedsConfirm);
-        assert_eq!(switch_current_outcome(false, false), SwitchCurrentOutcome::Proceed);
+    fn connect_agents_outcome_blocks_first_then_asks_and_otherwise_proceeds() {
+        let needed = || Some("база — путь к информационной базе".to_string());
+        assert_eq!(connect_agents_outcome(true, None, true), ConnectAgentsOutcome::Blocked, "идёт операция — вопрос не успевает");
+        assert_eq!(connect_agents_outcome(true, None, false), ConnectAgentsOutcome::Blocked);
+        assert_eq!(connect_agents_outcome(true, needed(), false), ConnectAgentsOutcome::Blocked, "идущая работа важнее пустых полей");
+        assert_eq!(
+            connect_agents_outcome(false, needed(), true),
+            ConnectAgentsOutcome::Needed(needed().unwrap()),
+            "пустой карточке подключение не предлагают МОЛЧА, и спрашивать про смену базы у неё нечего"
+        );
+        assert_eq!(connect_agents_outcome(false, None, true), ConnectAgentsOutcome::NeedsConfirm);
+        assert_eq!(connect_agents_outcome(false, None, false), ConnectAgentsOutcome::Proceed);
     }
 
-    /// Отложенная мелочь этой задачи: диалог «Сделать текущим» не отнимает
+    /// Отложенная мелочь этой задачи: диалог «Подключить агентов» не отнимает
     /// фокус окна, и между вопросом (где предусловие уже проверено один раз,
-    /// `switch_current_outcome` выше) и согласием человек успевает запустить
+    /// `connect_agents_outcome` выше) и согласием человек успевает запустить
     /// проверку — применение обязано переспросить предусловие ЗАНОВО, а не
     /// довериться более раннему ответу. `current` здесь не трогаем вовсе:
-    /// `apply_switch_current_decision` читает `&Ui`, не `&mut Ui`, и у
+    /// `connect_agents_decision` читает `&Ui`, не `&mut Ui`, и у
     /// заблокированного исхода нет пути к записи — это видно из одной
     /// сигнатуры, без гарнеса GPUI. `Proceed` несёт то же имя, которое
     /// получила на входе (круг починки 1 задачи 7, Minor 2) — проверяю и
@@ -1881,16 +1906,16 @@ mod tests {
         assert!(!mode_change_blocked(&d), "в покое предусловие проходит — тест должен ловить именно занятость");
 
         d.busy = Some(Busy::Project);
-        match apply_switch_current_decision(&d, "Ромашка") {
-            ApplySwitchCurrent::Blocked(why) => assert!(why.contains("проверка") && why.contains("Сделать текущим"), "{why}"),
-            ApplySwitchCurrent::Proceed(_) => panic!("занятость обязана отказать, а не разрешить запись"),
+        match connect_agents_decision(&d, "Ромашка") {
+            ConnectAgentsStep::Blocked(why) => assert!(why.contains("проверка") && why.contains("Подключить агентов"), "{why}"),
+            ConnectAgentsStep::Proceed(_) => panic!("занятость обязана отказать, а не разрешить запись"),
         }
         assert_eq!(ui.cfg.current, current_before, "отказ не трогает текущее соединение");
 
         d.busy = None;
         assert_eq!(
-            apply_switch_current_decision(&d, "Ромашка"),
-            ApplySwitchCurrent::Proceed("Ромашка".to_string()),
+            connect_agents_decision(&d, "Ромашка"),
+            ConnectAgentsStep::Proceed("Ромашка".to_string()),
             "в покое запись разрешена, и несёт то же имя"
         );
     }
@@ -2013,25 +2038,25 @@ mod tests {
     /// поднимать новую публикацию — только когда включено, тем же правилом,
     /// что у `save_host`/`republish_after_save`).
     #[test]
-    fn publication_after_switch_stops_the_old_one_and_only_raises_the_new_when_enabled() {
+    fn publication_after_connect_stops_the_old_one_and_only_raises_the_new_when_enabled() {
         // База не изменилась — публикация прежней базы ещё в силе, трогать нечего.
-        assert_eq!(publication_after_switch(false, true, true), PublicationAfterSwitch { stop_old: false, raise_new: false });
+        assert_eq!(publication_after_connect(false, true, true), PublicationAfterConnect { stop_old: false, raise_new: false });
         // База изменилась, свой httpd был поднят, MCP включены — гасим старый и поднимаем новый.
-        assert_eq!(publication_after_switch(true, true, true), PublicationAfterSwitch { stop_old: true, raise_new: true });
+        assert_eq!(publication_after_connect(true, true, true), PublicationAfterConnect { stop_old: true, raise_new: true });
         // MCP выключены — новую публикацию не поднимаем, но прежний свой httpd всё равно гасим: он держит адрес, которого у текущего соединения больше нет.
-        assert_eq!(publication_after_switch(true, false, true), PublicationAfterSwitch { stop_old: true, raise_new: false });
+        assert_eq!(publication_after_connect(true, false, true), PublicationAfterConnect { stop_old: true, raise_new: false });
         // Свой httpd не поднимали (публикует веб-сервер) — гасить нечего, но новую, если включено, всё равно переустанавливаем.
-        assert_eq!(publication_after_switch(true, true, false), PublicationAfterSwitch { stop_old: false, raise_new: true });
+        assert_eq!(publication_after_connect(true, true, false), PublicationAfterConnect { stop_old: false, raise_new: true });
     }
 
     /// Круг починки 5 задачи 16 — находка двух ревьюеров одновременно, и
     /// ровно тот случай, который оба назвали: переключение со СТАРОЙ
     /// карточки `auto` (наш httpd поднят) на НОВУЮ `webserver`. Без снимка
-    /// `old_cfg`, взятого ДО `switch_current`, `old_ctx` нёс бы уже НОВУЮ
+    /// `old_cfg`, взятого ДО `save::connect_agents`, `old_ctx` нёс бы уже НОВУЮ
     /// карточку — `stop_own_publication` решил бы по ней «нечего гасить»
     /// (`Ok(false)`), и прежний процесс остался бы сиротой.
     ///
-    /// Тест гоняет `write_switch_current` — часть `apply_switch_current`,
+    /// Тест гоняет `write_connect_agents` — часть `apply_connect_agents`,
     /// которой `App` не нужен вовсе, выделенную специально ради этого
     /// теста, — и дальше ПРОВЕРЯЕТ не решение, а сам `Ctx`: зовёт
     /// `stop_own_publication(&written.old_ctx)` и требует, чтобы она НЕ
@@ -2039,7 +2064,7 @@ mod tests {
     /// из `ui.cfg` ПОСЛЕ записи (как было до этого круга) — тест упадёт
     /// именно на этой строке.
     #[test]
-    fn write_switch_current_builds_the_old_ctx_not_the_new_one() {
+    fn write_connect_agents_builds_the_old_ctx_not_the_new_one() {
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg.current_mut().publication = "auto".into();
@@ -2054,7 +2079,7 @@ mod tests {
             },
             |cx| {
                 conn_of(cx, |d| d.raised_publication = true);
-                let written = write_switch_current(cx, "Ромашка").unwrap();
+                let written = write_connect_agents(cx, "Ромашка").unwrap();
 
                 assert!(written.what.stop_old, "старая карточка auto держала свой httpd — гасить обязаны");
                 assert_ne!(
@@ -2068,13 +2093,13 @@ mod tests {
 
     /// Круг починки 5 задачи 16, ruling в: признак `raised_publication`
     /// сбрасывается ТОЛЬКО когда гашение решило, что оно и правда наше
-    /// (`Ok(true)`) — `write_switch_current` сама этого не делает (решение
-    /// принимает вызывающий, `apply_switch_current`, уже с реальным
+    /// (`Ok(true)`) — `write_connect_agents` сама этого не делает (решение
+    /// принимает вызывающий, `apply_connect_agents`, уже с реальным
     /// результатом `stop_own_publication`), и этот тест фиксирует именно
     /// это разделение: после переключения признак остаётся как был, пока
     /// никто не подтвердил удачу.
     #[test]
-    fn write_switch_current_itself_never_touches_the_flag() {
+    fn write_connect_agents_itself_never_touches_the_flag() {
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg.current_mut().publication = "auto".into();
@@ -2089,7 +2114,7 @@ mod tests {
             },
             |cx| {
                 conn_of(cx, |d| d.raised_publication = true);
-                write_switch_current(cx, "Ромашка").unwrap();
+                write_connect_agents(cx, "Ромашка").unwrap();
 
                 assert!(
                     conn(cx).raised_publication,
@@ -2099,7 +2124,7 @@ mod tests {
         );
     }
 
-    /// Круг починки 5 задачи 16, ruling а: отказ «Сделать текущим» называет,
+    /// Круг починки 5 задачи 16, ruling а: отказ «Подключить агентов» называет,
     /// что именно идёт, — операцию важнее проверки (у операции есть
     /// карточка хода), публикацию последней (её одну можно начать и без
     /// операции/проверки).
@@ -2121,14 +2146,14 @@ mod tests {
     /// Требование ревью всей ветки к отложенному: фраза «Сейчас идёт <что> —
     /// подождите её завершения и повторите <действие>» была написана в ПЯТИ
     /// местах (`panel::answer_card`, `panel::answer_card`,
-    /// `save::delete_blocked_reason`, `apply_switch_current_decision`,
-    /// проводка «Сделать текущим»), и хвосты у них разошлись: у двоих стояло
+    /// `save::delete_blocked_reason`, `connect_agents_decision`,
+    /// проводка «Подключить агентов»), и хвосты у них разошлись: у двоих стояло
     /// «повторите.» без названного действия, у удаления не было точки.
     /// Теперь источник один (`busy_refusal`), и различается только то, что
     /// повторить.
     ///
     /// Под тестом стоят ДВЕ двери из пяти — те, что достижимы без живого
-    /// `App`: решение «Сделать текущим» и отказ удаления. Три остальные
+    /// `App`: решение «Подключить агентов» и отказ удаления. Три остальные
     /// (проводка карточки в `panel.rs`) зовут ту же `busy_refusal` прямо, а
     /// GPUI-гарнеса в дереве нет (тот же довод, что у соседних тестов этого
     /// файла).
@@ -2140,13 +2165,12 @@ mod tests {
         d.publishing = Some(Instant::now());
         // Хвост называет действие и кончается точкой — у ВСЕХ, какое бы
         // действие ни подставили.
-        for retry in ["удаление", "смену режима", "смену публикации", "«Сделать текущим»"]
-        {
+        for retry in ["удаление", "смену режима", "смену публикации", CONNECT_AGENTS] {
             let said = busy_refusal(&d, retry);
             assert_eq!(said, format!("Сейчас идёт публикация базы — подождите её завершения и повторите {retry}."), "{said}");
         }
         // И обе достижимые двери берут фразу оттуда, а не пишут свою.
-        assert_eq!(apply_switch_current_decision(&d, "Buh"), ApplySwitchCurrent::Blocked(busy_refusal(&d, "«Сделать текущим»")));
+        assert_eq!(connect_agents_decision(&d, "Buh"), ConnectAgentsStep::Blocked(busy_refusal(&d, CONNECT_AGENTS)));
         assert_eq!(crate::gui::save::delete_blocked_reason(&ui, &d, "Buh"), Some(busy_refusal(&d, "удаление")));
     }
 

@@ -585,7 +585,6 @@ fn use_connection(ctx: &Ctx, name: Option<&str>) -> Result<()> {
     // (`cfg.rs`): между чтением и записью человек может успеть править файл
     // руками.
     let mut cfg = ctx.cfg.clone();
-    cfg.switch_current(name).map_err(|e| anyhow::anyhow!("{e}"))?;
     let path = ctx.kit.state_path(cfg::FILE);
     anyhow::ensure!(
         path.exists(),
@@ -594,9 +593,11 @@ fn use_connection(ctx: &Ctx, name: Option<&str>) -> Result<()> {
         path.display()
     );
     let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: файл не прочитан — {e}", path.display()))?;
-    let text = common::toml_render::set(&text, "", "current", &format!("{name:?}"));
+    // Перевод желания на язык старых настроек — ОДНО место на программу, и живёт оно рядом с переходником, который это желание
+    // читает (`access::connect_my_agents_to`). Своей правки корневого ключа у подкоманды больше нет: она была второй.
+    let text = one_c_connect::access::connect_my_agents_to(&mut cfg, &text, name).map_err(|e| anyhow::anyhow!("{e}"))?;
     common::kit::write_text(&path, &text).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    println!("Теперь текущее соединение — «{name}».");
+    println!("Агенты подключены к базе «{name}».");
     Ok(())
 }
 

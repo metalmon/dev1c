@@ -2863,9 +2863,9 @@ mod tests {
     /// не менялась, — и показывает разницу в её решении между старым и
     /// новым `Ctx` на одной и той же паре карточек: документирует саму
     /// суть находки. Он остаётся зелёным независимо от того, какой `Cfg`
-    /// на самом деле собирает `tray::apply_switch_current` — за ЭТО отвечает
-    /// `gui::tray::tests::write_switch_current_builds_the_old_ctx_not_the_new_one`,
-    /// который гоняет настоящую проводку (`write_switch_current`) и падает,
+    /// на самом деле собирает `tray::apply_connect_agents` — за ЭТО отвечает
+    /// `gui::tray::tests::write_connect_agents_builds_the_old_ctx_not_the_new_one`,
+    /// который гоняет настоящую проводку (`write_connect_agents`) и падает,
     /// если она однажды соберёт `Ctx` из новой карточки.
     #[test]
     fn stopping_the_previous_publication_must_see_the_old_card_not_the_new_one() {
@@ -2886,7 +2886,7 @@ mod tests {
         assert_ne!(
             stop_own_publication(&publication_ctx(old, false)).ok(),
             Some(false),
-            "Ctx старой карточки — то, что обязан строить apply_switch_current"
+            "Ctx старой карточки — то, что обязан строить apply_connect_agents"
         );
     }
 

@@ -1766,7 +1766,7 @@ impl Cfg {
             return Self::no_connections_refusal();
         }
         let cur = self.connections.iter().position(|c| c.name == self.current).unwrap_or(0);
-        let mut lines = vec!["Соединения (звёздочкой отмечено текущее):".to_string()];
+        let mut lines = vec!["Соединения (звёздочкой отмечена база, к которой подключены агенты):".to_string()];
         for (i, c) in self.connections.iter().enumerate() {
             lines.push(format!("{} {}", if i == cur { "*" } else { " " }, c.name));
         }

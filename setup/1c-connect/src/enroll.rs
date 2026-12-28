@@ -1981,7 +1981,7 @@ where
             // **Ввод кода РОЖДАЕТ ребро стороны** (задача 6.2): недородившееся ребро становится ребром этого ключа и уносит с
             // собой тот набор прав, с которым код был выдан. Прежде здесь гасился код, а сторону вписывал соседний носитель
             // следующим вызовом — две записи, и между ними щель.
-            let gone = match crate::access::redeem(book.state(), &secret, says_name.as_str(), peer, SystemTime::now()) {
+            let gone = match crate::access::redeem(book.state(), &secret, says_name.as_str(), peer, side, SystemTime::now()) {
                 Ok(Awaiting::Base(_)) => None,
                 // Срок мог выйти ровно здесь: между проверкой и этой строкой стоит решение
                 // человека, а оно длится минуты (`DECISION`).
@@ -3215,6 +3215,7 @@ mod tests {
                     &secret_of(&code),
                     "ноутбук",
                     iroh::SecretKey::from_bytes(&[74; 32]).public(),
+                    Side::WithAgents,
                     SystemTime::now(),
                 )
                 .unwrap();

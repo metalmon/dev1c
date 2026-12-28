@@ -355,8 +355,8 @@ impl Tray {
         let live = true;
         if live != self.agents_shown.get() {
             let changed = if live {
-                // Вернуть на прежнее место, а не в конец: раздел стоит между
-                // «Запись в базу» и «Темой», и переключение режима не
+                // Вернуть на прежнее место, а не в конец: раздел стоит перед
+                // «Темой», и переключение режима не
                 // повод тасовать меню. Не вышло (меню короче, чем было) —
                 // лучше в конец, чем нигде.
                 self.menu.insert(&self.agents_submenu, self.agents_pos).or_else(|_| self.menu.append(&self.agents_submenu)).is_ok()

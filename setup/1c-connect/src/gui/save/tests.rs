@@ -655,9 +655,9 @@ fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
 /// трее писал ключ в `[host]`, а `toml_render::set` при отсутствии секции
 /// дописывала её в конец файла — на файле с блоками `[[connection]]`
 /// записанное не читал никто (чтение берёт список), а сам файл с обеими
-/// половинами стал с задачи 3 отказом при чтении. То есть один щелчок по
-/// «Запись в базу» делал настройки нечитаемыми, а человек видел ужесточение,
-/// которое перезапуск тихо откатывал.
+/// половинами стал с задачи 3 отказом при чтении. То есть один щелчок в меню
+/// значка делал настройки нечитаемыми, а человек видел ужесточение, которое
+/// перезапуск тихо откатывал.
 #[test]
 fn a_tray_key_lands_in_the_current_connections_block_and_keeps_the_file_readable() {
     in_app(|cx| {
@@ -2468,7 +2468,9 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
     crate::access::issue_code(
         ui.kit.state(),
         crate::access::base_of_card(&id),
-        crate::access::allowed_by(ui.cfg.may_write(c), &c.project),
+        // Тем же ответчиком, каким набор у кода складывает ПРОДУКТ (`codes`): набор у кода — это набор, который получит вошедший,
+        // то есть СТОРОНА, и спрашивать о нём «можно ли мне» значило бы мерить не то, что соберёт переходник.
+        crate::access::allowed_by(ui.cfg.party_may_write(c), &c.project),
         &ticket.secret,
         ticket.until,
     )

@@ -2894,11 +2894,25 @@ fn root_write_forbids(value: &str) -> bool {
     w != "read_write" && !w.is_empty()
 }
 
-/// То же о слове КАРТОЧКИ, и ответчик тоже один: `Connection::write_rule` разбирает значение из поля, а эта — из текста файла на
-/// момент записи (`write_checked`). Умолчания у них РАЗНЫЕ и это нарочно: у корня пустое значило запрет по умолчанию, у карточки
-/// пустое — «не сказано» и запретом не является.
+/// То же о слове КАРТОЧКИ, и ответчик тоже один: `Connection::write_rule` судит значение, уже вынутое в поле, а эта — то же
+/// значение, вынутое из файла на диске разборщиком (`disk_says`). Умолчания у корня и у карточки РАЗНЫЕ и это нарочно: у корня
+/// пустое значило запрет по умолчанию, у карточки пустое — «не сказано» и запретом не является.
 fn card_write_forbids(value: &str) -> bool {
     Connection { write: value.to_string(), ..Default::default() }.write_rule() == CardWrite::Forbidden
+}
+
+/// Что файл НА ДИСКЕ говорит о запрете записи — оба вопроса сразу, из одного разбора.
+///
+/// Вопросов два, потому что носителей запрета два: корневой ключ (умирающий, его переносит `write_checked`) и слово каждой
+/// карточки. Разбор при этом ОДИН — не ради экономии, а потому что два разбора одного файла и есть та порода, от которой здесь
+/// лечатся: разойдясь, они ответили бы о запрете по-разному, и живым остался бы более слабый.
+/// `Debug` — ради отказов проб (`expect_err`): секретов здесь нет, одно булево да список имён карточек.
+#[derive(Debug)]
+struct DiskSays {
+    /// В корне файла стоит запрет записи.
+    root_forbids: bool,
+    /// Имена карточек, у которых на диске стоит запрет записи, — в порядке блоков файла.
+    cards_forbidding: Vec<String>,
 }
 
 /// **Разобранный НАСТОЯЩИМ разборщиком файл на момент записи** — и вот почему не нашим текстовым добытчиком.
@@ -2917,19 +2931,60 @@ fn card_write_forbids(value: &str) -> bool {
 ///
 /// **Нечитаемый текст — ОТКАЗ.** Печатать поверх файла, который не разбирается, нельзя: что в нём стоит, мы не знаем, а перезапись
 /// уничтожит это молча.
-fn root_forbids_on_disk(text: &str) -> std::result::Result<bool, String> {
+///
+/// **Слово КАРТОЧКИ читается тем же разборщиком, и это починка припаркованной находки безопасности** (28.12.2026). Корневому ключу
+/// настоящий разборщик дали в `4б-4b`, а карточке оставили построчный добытчик — то есть ровно ту же дыру, которую абзацем выше
+/// закрыли: запрет, написанный любой другой законной формой toml, добытчик не видел, и по его МОЛЧАНИЮ решалось, что запрета на
+/// диске нет. Починено не вторым разборщиком рядом, а тем же одним: две дороги чтения одного файла — это и есть порода.
+fn disk_says(text: &str) -> std::result::Result<DiskSays, String> {
     // BOM снимается здесь, а не у зовущего: он часть «как файл написан», и знать о нём обязан тот, кто файл читает.
     let clean = text.trim_start_matches('\u{feff}');
     if clean.trim().is_empty() {
-        return Ok(false);
+        return Ok(DiskSays { root_forbids: false, cards_forbidding: Vec::new() });
     }
     let parsed: toml::Value = toml::from_str(clean)
         .map_err(|e| format!("{FILE}: файл на диске не разбирается — {e}. Сохранение отменено: поверх такого файла не печатают"))?;
-    Ok(match parsed.get("write") {
+    let root_forbids = match parsed.get("write") {
         None => false,
         Some(toml::Value::String(s)) => root_write_forbids(s),
         Some(_) => true,
-    })
+    };
+    let rows: &[toml::Value] = match parsed.get("connection") {
+        None => &[],
+        Some(toml::Value::Array(rows)) => rows,
+        // Блоки на месте не массива: такой файл не прочёлся бы и как настройки, а печатать поверх него нельзя тем же доводом, что
+        // и поверх неразбираемого — что в нём стоит, мы не знаем.
+        Some(_) => {
+            return Err(format!(
+                "{FILE}: на диске `connection` — не список блоков {CONNECTION}. Сохранение отменено: поверх такого файла не печатают"
+            ));
+        }
+    };
+    let mut cards_forbidding = Vec::new();
+    for row in rows {
+        let forbids = match row.get("write") {
+            None => false,
+            Some(toml::Value::String(s)) => card_write_forbids(s),
+            // Нестроковое значение — ЗАПРЕТ, тем же правилом и тем же доводом, что у корня: человек написал что-то, чего мы не
+            // понимаем, и единственный безопасный вывод — что писать нельзя.
+            Some(_) => true,
+        };
+        if !forbids {
+            continue;
+        }
+        // Карточку с запретом надо НАЗВАТЬ: сверка идёт по именам, и запрет, который не к кому отнести, сберечь нечем. Молчать о
+        // нём нельзя — это ровно тот фейл-опен, что чинится здесь, — поэтому отказ.
+        match row.get("name") {
+            Some(toml::Value::String(name)) => cards_forbidding.push(name.clone()),
+            None | Some(_) => {
+                return Err(format!(
+                    "{FILE}: на диске есть блок {CONNECTION} с запретом записи и без имени — сберечь такой запрет не за что. \
+                     Сохранение отменено: допишите блоку `name` и повторите"
+                ));
+            }
+        }
+    }
+    Ok(DiskSays { root_forbids, cards_forbidding })
 }
 
 /// Отдаёт СЛОВА для человека, если запись что-то сделала с его файлом сверх печати его же настроек (сегодня такое одно: перенос
@@ -2969,8 +3024,9 @@ pub fn write_checked(kit: &Kit, cfg: &mut Cfg, store: &secrets::Store) -> std::r
     // как программа прочла файл, иначе затёрся бы той же дорогой (та же находка 3, из-за которой здесь вообще читается `before`).
     // **Источники СКЛАДЫВАЮТСЯ, а не выбираются** (HIGH ревью `197b5d5`): в памяти запрет уже разобран настоящим разборщиком при
     // загрузке, и терять его из-за того, что на диске он написан непривычно, нельзя. А дисковую половину читает тот же настоящий
-    // разборщик — довод целиком у `root_forbids_on_disk`.
-    let carried = cfg.write_forbidden_in_root || root_forbids_on_disk(&before)?;
+    // разборщик — довод целиком у `disk_says`, и он же читает слово каждой карточки для обеих сверок ниже.
+    let disk = disk_says(&before)?;
+    let carried = cfg.write_forbidden_in_root || disk.root_forbids;
     if carried {
         // **Переносится МОДЕЛЬ, а печать идёт уже с неё** (HIGH, продолжение той же находки). Первая попытка правила отрендеренный
         // ТЕКСТ — и это была наша же порода в новом виде: два представления одного факта, починено одно. Текст уезжал на диск с
@@ -2993,13 +3049,8 @@ pub fn write_checked(kit: &Kit, cfg: &mut Cfg, store: &secrets::Store) -> std::r
     // Снятие запрета — отдельное действие человека, и идти оно должно точечной записью своего ключа, а не общей печатью заодно с
     // чем угодно. Поэтому здесь ОТКАЗ, а не тихий перенос: диск говорит «нельзя», модель об этом не знает — значит модель читали
     // раньше, чем запрет появился, и печатать по ней нельзя.
-    for nth in 0..common::toml_render::count(&before, CONNECTION) {
-        let Some(name) = common::toml_render::get_in(&before, CONNECTION, nth, "name") else { continue };
-        let on_disk = common::toml_render::get_in(&before, CONNECTION, nth, "write").unwrap_or_default();
-        if !card_write_forbids(&on_disk) {
-            continue;
-        }
-        if cfg.connections.iter().any(|c| c.name == name && !card_write_forbids(&c.write)) {
+    for name in &disk.cards_forbidding {
+        if cfg.connections.iter().any(|c| c.name == *name && !card_write_forbids(&c.write)) {
             return Err(format!(
                 "{FILE}: у карточки «{name}» на диске стоит запрет записи `write = \"read_only\"`, а в прочитанных настройках его \
                  нет. Настройки правили рядом с программой; перечитайте их и повторите"
@@ -3060,14 +3111,9 @@ pub fn write_checked(kit: &Kit, cfg: &mut Cfg, store: &secrets::Store) -> std::r
     // `read_only` — значит запрет пропасть не может, пока кто-нибудь не заведёт дорогу, которая его роняет. Это СЕТЬ под будущий
     // дефект, а не живая ветка: красной её сделает тот, кто такую дорогу напишет. Проба на переносе рядом (`carried` выше) своё
     // держит сама и краснеет исправно — проверено возвратом обеих половин починки по одной.
-    for nth in 0..common::toml_render::count(&before, CONNECTION) {
-        let Some(name) = common::toml_render::get_in(&before, CONNECTION, nth, "name") else { continue };
-        let was = common::toml_render::get_in(&before, CONNECTION, nth, "write").unwrap_or_default();
-        if !card_write_forbids(&was) {
-            continue;
-        }
-        let asked = cfg.connections.iter().find(|c| c.name == name).is_some_and(|c| card_write_forbids(&c.write));
-        let now = back.connections.iter().find(|c| c.name == name).is_some_and(|c| card_write_forbids(&c.write));
+    for name in &disk.cards_forbidding {
+        let asked = cfg.connections.iter().find(|c| c.name == *name).is_some_and(|c| card_write_forbids(&c.write));
+        let now = back.connections.iter().find(|c| c.name == *name).is_some_and(|c| card_write_forbids(&c.write));
         if asked && !now {
             return Err(format!(
                 "{FILE}: запись не прошла проверку — у карточки «{name}» пропал запрет записи `write = \"read_only\"`, хотя его не \
@@ -4860,7 +4906,7 @@ EOF
             ("нестроковое значение", "write = 1\ncurrent = \"Buh\"\n"),
             ("нестроковое значение таблицей", "current = \"Buh\"\n\n[write]\nx = 1\n"),
         ] {
-            assert!(root_forbids_on_disk(text).expect("файл разбирается"), "«{how}»: запрет обязан быть виден");
+            assert!(disk_says(text).expect("файл разбирается").root_forbids, "«{how}»: запрет обязан быть виден");
         }
         // А безвредные формы запретом не считаются — иначе проба зеленела бы на ответчике, который всегда говорит «нельзя».
         for (how, text) in [
@@ -4869,10 +4915,10 @@ EOF
             ("ключа нет вовсе", "current = \"Buh\"\n"),
             ("пустой файл", ""),
         ] {
-            assert!(!root_forbids_on_disk(text).expect("файл разбирается"), "«{how}»: запрета тут нет");
+            assert!(!disk_says(text).expect("файл разбирается").root_forbids, "«{how}»: запрета тут нет");
         }
         // Нечитаемый текст — отказ, а не догадка в любую сторону.
-        let e = root_forbids_on_disk("[[connection]\nname = \"Buh\"\n").expect_err("сломанный toml — отказ");
+        let e = disk_says("[[connection]\nname = \"Buh\"\n").expect_err("сломанный toml — отказ");
         assert!(e.contains("не разбирается"), "отказ называет причину: {e}");
         assert!(e.contains("не печатают"), "и говорит, что файл не тронут: {e}");
     }
@@ -4901,6 +4947,45 @@ EOF
         assert!(e.contains("на диске стоит запрет"), "отказ называет, что нашлось: {e}");
         assert!(e.contains("перечитайте"), "и что делать: {e}");
         assert_eq!(std::fs::read_to_string(kit.state_path(FILE)).unwrap(), on_disk, "файл не тронут ни на байт");
+    }
+
+    /// **Запрет записи у КАРТОЧКИ виден, как бы файл его ни писал, — тот же круг и та же порода, что у корневого ключа.**
+    ///
+    /// Чем опасен случай (находка безопасности, припаркованная 28.12.2026). Корневому ключу настоящий разборщик дали, а карточке
+    /// нет: её слово вычитывалось из текста построчным добытчиком (`common::toml_render`), который знает только `ключ = значение`
+    /// без кавычек вокруг ключа. Запрет, написанный любой другой законной формой toml, добытчик не видел — и по его МОЛЧАНИЮ
+    /// принималось решение «запрета на диске нет», то есть печать по старой модели уносила запрет человека молча. Фейл-опен ровно
+    /// той же породы, которую тут уже чинили у корня: два разбора одного файла, и живым остаётся более слабый.
+    ///
+    /// **Проба стоит на КРУГЕ (`write_checked`), а не на ответчике** — правило ветки, купленное третьим случаем одной формы: проба
+    /// на ответчике осталась бы зелёной, верни кто-нибудь слабого добытчика в зовущего.
+    ///
+    /// Написания взяты те же, что у корневого близнеца (`a_root_prohibition_is_seen_however_the_file_spells_it`): слепые пятна у
+    /// добытчика одни и те же, и список, расходящийся с близнецом, лгал бы о покрытии.
+    #[test]
+    fn a_card_prohibition_is_seen_however_the_file_spells_it() {
+        for (how, spelling) in [
+            ("ключ в кавычках", "\"write\" = \"read_only\""),
+            ("значение в тройных кавычках", "write = \"\"\"read_only\"\"\""),
+            ("нестроковое значение", "write = 1"),
+        ] {
+            let s = store();
+            let mut c = filled();
+            let kit = kit_with(&c.render(&s).unwrap());
+            let read = std::fs::read_to_string(kit.state_path(FILE)).unwrap();
+            let on_disk = read.replace("write = \"\"", spelling);
+            assert_ne!(on_disk, read, "«{how}»: вводная — слово записи карточки в файле нашлось и заменено");
+            std::fs::write(kit.state_path(FILE), &on_disk).unwrap();
+            assert!(!card_write_forbids(&c.current().write), "«{how}»: вводная — модель о запрете не знает");
+
+            // Не `expect_err`: его слова — готовая строка, и написание в них не подставилось бы, а упавшая проба обязана назвать,
+            // КАКОЕ из написаний прошло мимо.
+            let Err(e) = write_checked(&kit, &mut c, &s) else {
+                panic!("«{how}»: печать по устаревшей модели обязана отказать");
+            };
+            assert!(e.contains("на диске стоит запрет"), "«{how}»: отказ называет, что нашлось: {e}");
+            assert_eq!(std::fs::read_to_string(kit.state_path(FILE)).unwrap(), on_disk, "«{how}»: файл не тронут ни на байт");
+        }
     }
 
     /// **Слово карточки — единственная мера о записи, оставшаяся в настройках, и отказ у неё по умолчанию.**

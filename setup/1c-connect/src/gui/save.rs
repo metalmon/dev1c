@@ -675,8 +675,17 @@ pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
     // (`cfg::write_checked`, там весь довод). **Молчаливым это не бывает:** правку чужого файла, даже по его же приказу, человек
     // обязан прочитать словами, иначе мы чиним фейл-опен скрытой правкой. Строка уходит сразу, до улаживания портов ниже: она про
     // то, что УЖЕ записано на диск.
-    let carried = cfg::write_checked(&ui.kit, &mut cfg, &store)?;
-    if let Some(said) = carried {
+    // **Отказ после записи не вправе оставить память расходящейся с диском** (MEDIUM ревью `197b5d5`). Часть проверок падает УЖЕ
+    // ПОСЛЕ печати (так устроено нарочно: иные факты — например, зашифровался ли пароль, — проверяются по тому, что легло на диск),
+    // и тогда файл перезаписан, а `ui.cfg` остался прежним. Человек читает отказ и видит перед собой настройки, которых на диске
+    // уже нет. Поэтому на отказе — перечитывание: пусть окно покажет то, что ЕСТЬ, даже если это не то, что он нажимал.
+    let written = cfg::write_checked(&ui.kit, &mut cfg, &store);
+    if written.is_err() {
+        if let Ok(from_disk) = cfg::Cfg::load_unchecked(&cx.global::<Ui>().kit) {
+            super::adopt_cfg(cx, from_disk);
+        }
+    }
+    if let Some(said) = written? {
         note_line(cx, Line { kind: Kind::Warn, text: said });
     }
     let ui = cx.global_mut::<Ui>();

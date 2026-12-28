@@ -2049,6 +2049,26 @@ pub fn pause_party(state_dir: &Path, base: BaseId, key: EndpointId) -> Result<()
     set_party_right(state_dir, base, key, RightWord::Paused)
 }
 
+/// **Отозвать разрешение стороне — снять её ребро.** Зовут это обе кнопки отзыва: в окне (`gui::panel::revoke_party`) и набранная
+/// командой (`door::revoke_party_for`), и выражение у них ОДНО — иначе одна снимала бы носитель, а другая прятала.
+///
+/// **Отзыв не то же, что приостановка, и путать их нельзя:** приостановка обратима и бережёт набор, отзыв снимает строку. Поэтому
+/// здесь нет никакого слова состояния — есть снятие.
+///
+/// Карточка приходит доводом, а номер базы берётся по ней ЗДЕСЬ же, под тем же замком: спроси его зовущий заранее — между вопросом
+/// и снятием легла бы щель, в которой базу успели бы удалить, и снятие ушло бы по номеру, которого больше нет.
+///
+/// Нет такой стороны — не беда: та же идемпотентность, на которой держится повтор удаления карточки.
+pub fn revoke_party(state_dir: &Path, card: &crate::cfg::CardId, key: EndpointId) -> Result<(), String> {
+    let card = card.clone();
+    mutate(&state_dir.join(FILE), move |file| {
+        let Some(base) = file.base.iter().find(|row| row.card == card).map(|row| row.id) else {
+            return;
+        };
+        file.edge.retain(|row| !matches!(row, EdgeRow::Party { base: at, key: whose, .. } if *at == base && *whose == key));
+    })
+}
+
 /// Возобновить приостановленный доступ стороны — вторая рука того же рычага, и у неё та же идемпотентность.
 pub fn resume_party(state_dir: &Path, base: BaseId, key: EndpointId) -> Result<(), String> {
     set_party_right(state_dir, base, key, RightWord::Acts)
@@ -4114,6 +4134,48 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
             Verdict::NotAllowed(Ability::WriteData),
             "а чего не выдали — не получает, даже когда карточка говорит `read_write`: приговор идёт по РЕБРУ"
         );
+    }
+
+    /// **Отзыв разрешения снимает РЕБРО, а не только запись соседней книги.**
+    ///
+    /// Чем опасен случай — и это дыра, которую открыл мой же коммит про рождение ребра. Пока сторона жила только записью книги
+    /// допуска, отзыв работал сам собой: снял запись — переходнику нечего выводить. С рождением ребра у стороны появился ВТОРОЙ
+    /// носитель, записанный в файл доступа, и отзыв его не трогал — отозванная сторона продолжала получать «да» от двери, потому
+    /// что читается он прямо с диска и ни в каком выводе не нуждается.
+    ///
+    /// **Отсюда правило: заводя носитель, заводи и его снятие тем же коммитом.** Рождение без смерти — это не половина работы, а
+    /// дыра: прежняя дорога отзыва продолжает выглядеть исправной.
+    ///
+    /// Проба на КРУГЕ: код выдан и введён настоящими дорогами, отзыв — тем же одним выражением, каким его зовут обе кнопки, а
+    /// приговор спрашивается у свежего чтения.
+    #[test]
+    fn revoking_a_party_takes_away_its_edge_too() {
+        let dir = stand("party-revoked", "");
+        let card: crate::cfg::CardId = "buh".into();
+        let base = base_for_test(&dir, &card);
+        let them = a_key(64);
+        let secret = a_secret(11);
+        issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
+        redeem(&dir, &secret, "ноутбук", them, SystemTime::now()).expect("ввод кода");
+        assert_eq!(
+            AccessBook::granted(&dir).expect("книга").can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
+            Verdict::Yes,
+            "вводная: сторона вошла и доступ у неё есть"
+        );
+
+        revoke_party(&dir, &card, them).expect("отзыв разрешения");
+
+        let after = AccessBook::granted(&dir).expect("книга после отзыва");
+        assert_eq!(
+            after.can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
+            Verdict::NoAccess,
+            "отозванной стороне — «нет доступа», и не «приостановлен»: приостановка обратима, отзыв нет"
+        );
+        assert!(
+            !after.edges().iter().any(|e| matches!(e, Edge::Mine { holder: Holder::Party { .. }, .. })),
+            "строки стороны в файле не осталось: отзыв снимает носитель, а не прячет его"
+        );
+        assert!(revoke_party(&dir, &card, them).is_ok(), "повтор отзыва проходит: отзывать нечего — не беда");
     }
 
     /// **«Приостановить» ДОСТИЖИМО продуктом и набора не теряет** (задача 6.2; до неё ветвь `Right::Paused` выставить было нечем).

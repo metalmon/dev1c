@@ -2662,9 +2662,15 @@ fn revoke_party(cx: &mut App, card: &str, key: iroh::EndpointId) {
     let card_key = key_of(cx.global::<Ui>(), card);
     // Кадр — по удаче: отозванная сторона пропадает из списка карточки сразу, а
     // отказ списка не меняет (о нём говорит строка журнала ниже, у неё свой кадр).
+    let state = cx.global::<Ui>().kit.state().to_path_buf();
     let r = gui::enrollment_update(cx, |e, cx| {
         let r = match (e.book.as_mut(), card_key.as_ref()) {
-            (Some(book), Some(card_key)) => book.revoke(card_key, key),
+            // **Снимаются ОБА носителя стороны** (задача 6.2): с рождения ребра сторона лежит и записью книги допуска, и строкой
+            // файла доступа, а приговор двери идёт по второй. Сними одну — отозванная сторона продолжала бы получать «да».
+            // Выражение у снятия ребра одно на обе кнопки отзыва (`access::revoke_party`), эту и набранную командой.
+            (Some(book), Some(card_key)) => {
+                book.revoke(card_key, key).and_then(|()| crate::access::revoke_party(&state, card_key, key))
+            }
             (_, None) => Err(format!("Карточки «{card}» в настройках больше нет — отзывать нечего.")),
             (None, _) => Err("Список разрешений не открылся — отзывать нечем.".to_string()),
         };

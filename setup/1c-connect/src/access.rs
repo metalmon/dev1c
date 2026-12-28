@@ -1782,11 +1782,13 @@ pub fn issue_code(state_dir: &Path, base: BaseId, allowed: Abilities, secret: &[
 pub fn base_for_card(state_dir: &Path, card: &crate::cfg::CardId, name: &str, path: &str) -> Result<BaseId, String> {
     let card = card.clone();
     let (name, path) = (name.to_string(), path.to_string());
-    mutate(&state_dir.join(FILE), move |file| {
+    // Замыкание отдаёт `Result`, а не номер: переполнение ниже — отказ словами, и сказать его надо ИЗНУТРИ замка, где виден
+    // сам файл. Два `?` подряд разворачивают обе беды — замка и нумерации — в одну и ту же дорогу отказа.
+    mutate(&state_dir.join(FILE), move |file| -> Result<BaseId, String> {
         if let Some(row) = file.base.iter_mut().find(|row| row.card == card) {
             row.name = name;
             row.path = path;
-            return row.id;
+            return Ok(row.id);
         }
         // **Номер — на единицу больше ВСЕГО, на что файл уже ссылается**, а не первый свободный среди записей баз (находка
         // координатора 29.12.2026, вторая половина; первая — у `forget_base`).
@@ -1820,7 +1822,19 @@ pub fn base_for_card(state_dir: &Path, card: &crate::cfg::CardId, name: &str, pa
             }))
             .max()
             .unwrap_or(BaseId(0));
-        let id = BaseId(named.0 + 1);
+        // **Переполнение — ОТКАЗ словами, а не заворот** (Minor 3 ревью 6.1). Прежний вывод давал равномерный `u32` (четыре
+        // байта sha256), и такие числа лежат в живых файлах: вырасти максимум до предела — отладка паниковала бы, а выпуск
+        // свернулся бы в `BaseId(0)`, и дальше КАЖДАЯ новая база получала бы единицу. Две карточки на один номер — это снова
+        // чужой доступ, то есть ровно та беда, против которой стоят обе половины этой починки. Вероятность ничтожна, цена
+        // прежняя, и строка отказа дешевле обеих.
+        let Some(next) = named.0.checked_add(1) else {
+            return Err(format!(
+                "в файле доступа {} номера информационных баз дошли до предела ({}) — новую завести нечем. Уберите из файла \n                 записи и рёбра баз, которых у вас больше нет",
+                FILE,
+                u32::MAX
+            ));
+        };
+        let id = BaseId(next);
         file.base.push(BaseRow {
             id,
             card,
@@ -1833,8 +1847,8 @@ pub fn base_for_card(state_dir: &Path, card: &crate::cfg::CardId, name: &str, pa
             configuration: String::new(),
             project: String::new(),
         });
-        id
-    })
+        Ok(id)
+    })?
 }
 
 pub fn grant_to_my_agents(state_dir: &Path, base: BaseId, allowed: Abilities) -> Result<(), String> {

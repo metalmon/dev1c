@@ -199,7 +199,10 @@ pub fn issue(kit: &Kit, cfg: &Cfg, peer: Option<&Peer>, codes: &Codes, card: &st
     // Прежние коды этой базы гасятся той же одной записью — правило целиком у `access::issue_code`.
     // Права доступа складывает тот же один состав, которым их складывает переходник (`access::allowed_by`): набор у кода — это
     // набор, который получит вошедший, и второго состава на один вопрос в программе нет.
-    let allowed = crate::access::allowed_by(cfg.may_write(c), &c.project);
+    // Набор у кода — это набор, который получит ВОШЕДШИЙ, то есть сторона: значит и спрашивается он тем же ответчиком, каким право
+    // стороне выдаёт переходник (`Cfg::party_may_write`, там довод). Спроси другим — и код обещал бы запись, которой зачисление по
+    // нему не даст: два состава на один вопрос, ровно то, против чего эта строка и стоит.
+    let allowed = crate::access::allowed_by(cfg.party_may_write(c), &c.project);
     crate::access::issue_code(kit.state(), crate::access::base_of_card(&key), allowed, &ticket.secret, ticket.until)?;
     {
         let mut held = codes.lock();

@@ -128,7 +128,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 // База у гостя — та, что открыта СЕЙЧАС, то есть здесь: подпись колонки правдива, а имя её бывает и пустым.
                 right: base_party(Some(crate::cfg::base_name(&c.base_path))),
                 toward: Toward::Base,
-                means: vec![rights_here("агент", cfg.may_write(c))],
+                means: vec![rights_here("агент", cfg.party_may_write(c))],
                 others,
                 term,
             }
@@ -169,7 +169,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 left: Party { cap: None, print: Some(format!("отпечаток {print}")), name: said, what },
                 right: base_party(base),
                 toward: Toward::Base,
-                means: here.map(|c| vec![rights_here(AGENT_CLIENT, cfg.may_write(c))]).unwrap_or_default(),
+                means: here.map(|c| vec![rights_here(AGENT_CLIENT, cfg.party_may_write(c))]).unwrap_or_default(),
                 others,
                 term,
             }
@@ -190,7 +190,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                     // База у этой карточки ЗДЕСЬ — так сказала она сама (`base_is_here` выше), и подпись колонки это утверждает по праву.
                     right: base_party(Some(name)),
                     toward: Toward::Base,
-                    means: vec![rights_here("агенты того компьютера", here.is_some_and(|c| cfg.may_write(c)))],
+                    means: vec![rights_here("агенты того компьютера", here.is_some_and(|c| cfg.party_may_write(c)))],
                     others,
                     term,
                 }
@@ -236,8 +236,9 @@ fn base_party(name: Option<&str>) -> Party {
     }
 }
 
-/// Права на НАШУ базу — и у них один источник: потолок машины, свёрнутый с правом карточки (`Cfg::may_write`). Снятый потолок
-/// называет и СТОРОНУ, которая его сняла: запрет сильнее разрешения, и человек должен видеть, у кого он стоит.
+/// Права на НАШУ базу — и у них один источник: то, что карточка выдала СТОРОНЕ (`Cfg::party_may_write`; «не сказано» там запрет, и
+/// довод целиком у него). Диалог говорит человеку то, что спрашивающий и получит, — значит и спрашивает он того же ответчика, каким
+/// право выдаётся: скажи он иначе, человек разрешил бы одно, а досталось бы другое.
 fn rights_here(who: &str, write: bool) -> String {
     if write {
         format!("После разрешения {who} сможет читать и записывать данные этой базы.")
@@ -290,9 +291,9 @@ mod tests {
 
     fn cfg_with_base(here: bool, write: bool) -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
-        // Запись разрешает (или запрещает) КАРТОЧКА — потолка машины больше нет (задача 4б-4b). Пустое поле ничего не запрещает,
-        // `read_only` запрещает: та же пара значений, тем же одним ответчиком.
-        cfg.current_mut().write = if write { String::new() } else { "read_only".into() };
+        // Запись СТОРОНЕ выдаёт слово карточки, и только явное (`party_may_write`): пустое поле стороне ничего не даёт, точное
+        // `read_write` даёт. Настройки рядом с базой, которая прежде стояла над ним, больше нет (задача 4б-4b).
+        cfg.current_mut().write = if write { "read_write".into() } else { String::new() };
         let c = cfg.current_mut();
         c.base_path = "C:\\Bases\\UNF-edu".into();
         c.base_here = here;

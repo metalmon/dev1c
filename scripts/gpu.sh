@@ -125,6 +125,14 @@ sync() {
   # Живой прогон и труп по одному имени не отличить, и без этих двух чисел
   # человек либо ждёт покойника, либо снимает чужую живую сборку. Числа выбраны
   # не на глаз: возраст отделяет забытое, процессорное время — висящее.
+  #
+  # **Чтение этих двух чисел обёрнуто в `try`, и это ВТОРОЙ случай подряд, когда
+  # сторож падал бы ровно в миг, когда заговорит** (находка ревью 6.1; первым
+  # было приведение промежутка к числу вместо минут). `StartTime` и
+  # `TotalProcessorTime` под `Stop` кидают исключение, если процесс чужой или
+  # успел завершиться между `Get-Process` и чтением свойства, — и человек
+  # прочёл бы трассу PowerShell вместо объяснения. Отказ остаётся отказом в
+  # любом случае, но сторож, чьё единственное дело — сказать, обязан сказать.
   # Имя члена с кэшем — ОДНО (`WITH_CACHE`), и ветвь сноса берёт его оттуда же,
   # откуда берёт `grep`. Литералом `setup` стоял в обоих местах, и переименуй
   # член списка — ветвь продолжила бы сносить путь, которого не привозят, молча
@@ -136,7 +144,7 @@ sync() {
     exit 1
   }
   others=$(printf '%s\n' $SHIPPED | grep -vx "$WITH_CACHE" | sed "s/.*/'&'/" | paste -sd, -)
-  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output 'на сборочной идёт сборка — синхронизация отменена: снос исходников из-под неё уронил бы её прогон.'; foreach (\$b in \$busy) { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': запущен ' + [int](((Get-Date) - \$b.StartTime).TotalMinutes) + ' мин назад, процессорного времени ' + [math]::Round(\$b.TotalProcessorTime.TotalSeconds, 2) + ' с') }; Write-Output 'Минуты есть, а процессорного времени нет — это повисший процесс, снимайте его. Иначе дождитесь конца.'; exit 1 }; try { if (Test-Path '$DIR/$WITH_CACHE') { Get-ChildItem '$DIR/$WITH_CACHE' -Force | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force }; foreach (\$p in $others) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
+  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output 'на сборочной идёт сборка — синхронизация отменена: снос исходников из-под неё уронил бы её прогон.'; foreach (\$b in \$busy) { try { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': запущен ' + [int](((Get-Date) - \$b.StartTime).TotalMinutes) + ' мин назад, процессорного времени ' + [math]::Round(\$b.TotalProcessorTime.TotalSeconds, 2) + ' с') } catch { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': возраст и время недоступны (' + \$_.Exception.GetType().Name + ') — процесс чужой или уже завершился') } }; Write-Output 'Минуты есть, а процессорного времени нет — это повисший процесс, снимайте его. Иначе дождитесь конца.'; exit 1 }; try { if (Test-Path '$DIR/$WITH_CACHE') { Get-ChildItem '$DIR/$WITH_CACHE' -Force | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force }; foreach (\$p in $others) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
   tar czf - --format=pax --exclude='setup/target' --exclude='.git' $SHIPPED \
     | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"
 }

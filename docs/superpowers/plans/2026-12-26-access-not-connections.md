@@ -229,6 +229,8 @@ pub fn can(&self, who: &Identity, base: BaseId, what: Ability) -> Verdict
 
 ## Задача 6: `[[connection]]` распадается на базу и рёбра
 
+**Рамка задачи, названная исполнителем 4б и принятая 28.12.2026: задача 6 — это СНЯТИЕ поля `Connection::write`, а не добавление к нему четвёртого читателя.** Сегодня одна строковая настройка несёт ТРИ разных вопроса: самоограничение своих агентов (`may_write`), выдачу стороне (`party_may_write`) и временную границу двери (`ceiling_bound`), причём у двух её читателей НАРОЧНО противоположные умолчания. Это устойчиво и описано, но это ровно та форма, которая дала четыре находки этого плана. Она растворяется здесь — вместе с переездом сторон в книгу рёбер, — и задача обязана кончиться тем, что поля нет, а не тем, что у него появился ещё один смысл.
+
 **Files:**
 - Modify: `setup/1c-connect/src/cfg.rs` (снять `Connection`: `mode`, `role`, `base_here`, `gone_*`), `setup/1c-connect/src/gui/kinds.rs` (снять целиком), `setup/1c-connect/src/enrolled.rs` (снять `Book`, `Party`, `Partners`), `setup/1c-connect/src/guests.rs`, `setup/1c-connect/src/access.rs` (снять переходник `from_live`)
 - Test: `setup/1c-connect/src/cfg.rs`, `setup/1c-connect/src/access.rs`

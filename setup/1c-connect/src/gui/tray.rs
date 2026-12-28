@@ -1014,14 +1014,23 @@ enum ConnectAgentsStep {
     Proceed(String),
 }
 
-fn connect_agents_decision(d: &LinkData, name: &str) -> ConnectAgentsStep {
+/// **Пересчитываются ОБА предусловия, а не одно** (мелочь 2 ревью круга 1 задачи 5). Прежде здесь спрашивалась только идущая
+/// работа, и асимметрия стояла без довода: карточка за время диалога тоже успевает опустеть — файл правят руками, а `adopt_cfg`
+/// перечитывает его фоном, — и подключение к пустой карточке прошло бы ровно там, где его отдельно запретили. Что спросили до
+/// вопроса, то спрашивается и в момент согласия; мера заполненности та же одна на продукт (`need::said`).
+///
+/// Карточки может не быть в списке вовсе (её удалили руками, пока висел вопрос) — тогда `None`, и это НЕ отказ: имя обязан
+/// отвергнуть писатель своими словами (`save::connect_agents`), и перехватывать его отказ здесь значило бы завести второй.
+fn connect_agents_decision(d: &LinkData, card: Option<&Connection>, name: &str) -> ConnectAgentsStep {
     if mode_change_blocked(d) {
         // Те же слова, что у отказа ДО вопроса (`request_connect_agents`,
         // исход `Blocked`) — находка начала этой же задачи: один
         // повод молчать об одном и том же двумя разными фразами незачем.
-        ConnectAgentsStep::Blocked(busy_refusal(d, CONNECT_AGENTS))
-    } else {
-        ConnectAgentsStep::Proceed(name.to_string())
+        return ConnectAgentsStep::Blocked(busy_refusal(d, CONNECT_AGENTS));
+    }
+    match card.and_then(|c| crate::need::said(crate::need::Deed::Serve, c)) {
+        Some(why) => ConnectAgentsStep::Blocked(why),
+        None => ConnectAgentsStep::Proceed(name.to_string()),
     }
 }
 
@@ -1036,7 +1045,8 @@ fn apply_connect_agents(cx: &mut App, name: &str) {
     // их видно только внутри `Proceed`, и имя, которым она пишет, приходит
     // ИЗ НЕГО, а не из параметра этой функции — последний только донёс его
     // до решения, второй раз его в записи не читают.
-    let name = match connect_agents_decision(conn(cx), name) {
+    let card = cx.global::<Ui>().cfg.by_name(name).cloned();
+    let name = match connect_agents_decision(conn(cx), card.as_ref(), name) {
         ConnectAgentsStep::Blocked(why) => {
             // Кадр просит сама строка — записи не случилось, и на экране больше
             // не переменилось ничего.
@@ -1906,7 +1916,7 @@ mod tests {
     /// получила на входе (круг починки 1 задачи 7, Minor 2) — проверяю и
     /// это, а не только сам факт разрешения.
     #[test]
-    fn switching_current_rechecks_the_precondition_at_apply_time() {
+    fn connecting_agents_rechecks_both_preconditions_at_apply_time() {
         let ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
@@ -1914,7 +1924,7 @@ mod tests {
         assert!(!mode_change_blocked(&d), "в покое предусловие проходит — тест должен ловить именно занятость");
 
         d.busy = Some(Busy::Project);
-        match connect_agents_decision(&d, "Ромашка") {
+        match connect_agents_decision(&d, None, "Ромашка") {
             ConnectAgentsStep::Blocked(why) => assert!(why.contains("проверка") && why.contains(CONNECT_AGENTS), "{why}"),
             ConnectAgentsStep::Proceed(_) => panic!("занятость обязана отказать, а не разрешить запись"),
         }
@@ -1922,10 +1932,24 @@ mod tests {
 
         d.busy = None;
         assert_eq!(
-            connect_agents_decision(&d, "Ромашка"),
+            connect_agents_decision(&d, None, "Ромашка"),
             ConnectAgentsStep::Proceed("Ромашка".to_string()),
             "в покое запись разрешена, и несёт то же имя"
         );
+
+        // **Вторая половина предусловия — та же, что до вопроса** (мелочь 2 ревью круга 1): карточка за время диалога успевает
+        // опустеть (файл правят руками, `adopt_cfg` перечитывает его фоном), и подключение к пустой обязано отказать теми же
+        // словами, какими отказало бы до вопроса.
+        let mut empty = crate::cfg::Connection { name: "Ромашка".into(), ..Default::default() };
+        empty.base_here = true;
+        let why = crate::need::said(crate::need::Deed::Serve, &empty).expect("пустой карточке нечем работать");
+        assert_eq!(
+            connect_agents_decision(&d, Some(&empty), "Ромашка"),
+            ConnectAgentsStep::Blocked(why),
+            "мера заполненности одна на продукт, и в момент согласия спрашивается она же"
+        );
+        // А карточки нет в списке вовсе — не отказ этой функции: имя отвергнет писатель своими словами.
+        assert_eq!(connect_agents_decision(&d, None, "Ромашка"), ConnectAgentsStep::Proceed("Ромашка".to_string()));
     }
 
     /// MEDIUM ревью круга починки 4 задачи 16: перецикл (`recycle_session`,
@@ -2178,7 +2202,7 @@ mod tests {
             assert_eq!(said, format!("Сейчас идёт публикация базы — подождите её завершения и повторите {retry}."), "{said}");
         }
         // И обе достижимые двери берут фразу оттуда, а не пишут свою.
-        assert_eq!(connect_agents_decision(&d, "Buh"), ConnectAgentsStep::Blocked(busy_refusal(&d, CONNECT_AGENTS)));
+        assert_eq!(connect_agents_decision(&d, None, "Buh"), ConnectAgentsStep::Blocked(busy_refusal(&d, CONNECT_AGENTS)));
         assert_eq!(crate::gui::save::delete_blocked_reason(&ui, &d, "Buh"), Some(busy_refusal(&d, "удаление")));
     }
 

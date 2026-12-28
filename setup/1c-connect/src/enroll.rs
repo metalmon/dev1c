@@ -1951,7 +1951,7 @@ where
         // но исход записывается тот же, что у любого непрошедшего
         // зачисления.
         Ok(None) => {
-            let _ = crate::access::redeem(book.state(), &secret, SystemTime::now());
+            let _ = crate::access::burn_code(book.state(), &secret, SystemTime::now());
             return Ok(Outcome::NotEnrolled(Refuse::new(code::CLOSED, HUNG_UP)));
         }
         // Истёк срок решения — прервал не звонящий, а наш собственный
@@ -1978,7 +1978,10 @@ where
             // уст `ours_to_blame` — то есть беда НАШЕГО файла объяснялась человеку её кодом. Теперь
             // беда файла остаётся нашей, а истёкший и исчезнувший код получают те же слова, какими
             // о них говорит непортящая проверка выше: двух текстов на один случай не заведено.
-            let gone = match crate::access::redeem(book.state(), &secret, SystemTime::now()) {
+            // **Ввод кода РОЖДАЕТ ребро стороны** (задача 6.2): недородившееся ребро становится ребром этого ключа и уносит с
+            // собой тот набор прав, с которым код был выдан. Прежде здесь гасился код, а сторону вписывал соседний носитель
+            // следующим вызовом — две записи, и между ними щель.
+            let gone = match crate::access::redeem(book.state(), &secret, says_name.as_str(), peer, SystemTime::now()) {
                 Ok(Awaiting::Base(_)) => None,
                 // Срок мог выйти ровно здесь: между проверкой и этой строкой стоит решение
                 // человека, а оно длится минуты (`DECISION`).
@@ -2021,7 +2024,7 @@ where
             // звонящий дёргает человека тем же кодом, пока тот не нажмёт
             // «да»; ровно от этого секрет и заведён. Сбоя сети здесь нет:
             // человек ответил, решение состоялось.
-            let _ = crate::access::redeem(book.state(), &secret, SystemTime::now());
+            let _ = crate::access::burn_code(book.state(), &secret, SystemTime::now());
             let no = Refuse::new(code::DECLINED, DECLINED_TEXT);
             write_msg(w, &Msg::EnrollNo(no.clone())).await?;
             Ok(Outcome::NotEnrolled(no))
@@ -3207,7 +3210,14 @@ mod tests {
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
                 plant_code(book.state(), "b1", &ticket);
                 let code = ticket.to_code();
-                crate::access::redeem(book.state(), &secret_of(&code), SystemTime::now()).unwrap();
+                crate::access::redeem(
+                    book.state(),
+                    &secret_of(&code),
+                    "ноутбук",
+                    iroh::SecretKey::from_bytes(&[74; 32]).public(),
+                    SystemTime::now(),
+                )
+                .unwrap();
                 (code, vec![a_card("Ромашка", "b1", true)])
             },
             Decision::Allow,

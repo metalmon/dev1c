@@ -1541,6 +1541,17 @@ pub fn from_live(
                 if p.side != crate::wire::Side::WithAgents {
                     continue;
                 }
+                // **Настоящее ребро СИЛЬНЕЕ выведенного, и это мерило задачи 6.2.** Сторона, вошедшая по коду, лежит в книге
+                // собственной строкой с тем набором, который владелец выдал коду (`redeem`). Перекрой её здесь выведенным из
+                // карточки — и приговор двери снова считался бы по карточке: `put_edge` ключуется парой «база — держатель», то
+                // есть выведенное встало бы НА МЕСТО записанного, и рождение ребра не значило бы ничего.
+                //
+                // Вывод остаётся только для тех, чьей строки в книге ещё нет: книга начинает пустой, а доступы у человека уже
+                // розданы, и отнять их разом переход не вправе. Останется в книге строка у каждой стороны — вывод отсюда уйдёт
+                // целиком вместе с книгой зачислений.
+                if book.index.contains_key(&EdgeKey::Mine(base, Identity::Key(p.key))) {
+                    continue;
+                }
                 book.put_edge(Edge::Mine {
                     base,
                     holder: Holder::Party {
@@ -1961,17 +1972,60 @@ pub fn awaiting(state_dir: &Path, secret: &[u8; 32], now: SystemTime) -> Result<
     })
 }
 
-/// **Ввести код: снять недородившееся ребро, и кода после этого не существует** (замысел, раздел 3).
+/// **Ввести код: недородившееся ребро СТАНОВИТСЯ ребром стороны, и кода после этого не существует** (замысел, раздел 3; задача 6.2).
 ///
-/// Держателя этим же вызовом книга НЕ вписывает, и это решение владельца: «сторона допущена» до переезда сторон сюда лежит в старом носителе
-/// (`enrolled::Book`), который и читает дверь через переходник. Впиши сторону и сюда — у одного отношения стало бы два носителя
-/// сразу, расходящихся молча при первом же отзыве. Поэтому ввод кода отвечает номером базы, а сторону пишет существующая дорога
-/// зачисления; переедет она сюда вместе со смертью переходника.
+/// **Одна запись под одним замком, а не две.** Прежде ввод снимал недородившееся ребро и отвечал номером базы, а сторону вписывал
+/// соседний носитель (`enrolled::Book`) своим вызовом: у одного отношения было два места, и между «код погашен» и «сторона
+/// записана» лежала щель — сбой второй записи оставлял код сгоревшим, а стороны не было ни в одном файле. Теперь рождение и
+/// гашение — один акт, и щели между ними не бывает по устройству.
 ///
-/// **Снимается ребро, а не помечается «погашено».** Хранить погашенные запрещено замыслом («кода после этого не существует») и
+/// **Набор прав уносится С КОДА.** Он лежал на недородившемся ребре с самой выдачи (`issue_code`), и человек, выдавая код, уже
+/// сказал им, что разрешает. Спросить его заново здесь было бы вторым источником того же права — ровно тем, что эта задача и
+/// сносит. Отсюда и мерило: приговор двери спрашивает ребро, и второго источника у него нет.
+///
+/// **Состояние новорождённого — `Right::Acts`, и это не выбор, а единственное читаемое значение:** человек разрешил ПОДКЛЮЧИТЬСЯ,
+/// а не «подключиться и сразу быть приостановленным». Приостановка — отдельный рычаг и отдельная рука (`pause_party`).
+///
+/// **Снимается ребро кода, а не помечается «погашено».** Хранить погашенные запрещено замыслом («кода после этого не существует») и
 /// спекой протокола («тикет не хранится нигде после погашения»), и следствие названо прямо у `Awaiting::Unknown`: повторный ввод
-/// того же кода получает тот же ответ, что код, которого никогда не было.
-pub fn redeem(state_dir: &Path, secret: &[u8; 32], now: SystemTime) -> Result<Awaiting, String> {
+/// того же кода получает тот же ответ, что код, которого никогда не было. Рождение этого не меняет: на месте кода встаёт ребро с
+/// ДРУГИМ ключом записи (`EdgeKey::Mine(base, Identity::Key)`), и по отпечатку кода его больше не найти.
+///
+/// **Погасить код, НИКОГО не впуская, — отдельный акт и отдельная функция** (`burn_code` ниже). Два исхода у кода разные по
+/// существу: человек разрешил — ребро рождается; человек отказал или звонящий бросил трубку — код просто умирает, и стороны не
+/// появляется. Свести их в одну функцию с признаком «впускать ли» значило бы поставить решение человека в аргумент, а там его
+/// однажды передадут не тем.
+///
+/// Самоназвание и ключ приходят доводом: их знает только разговор, и чистит их тип (`wire::SaysName`) до того, как они сюда дойдут.
+pub fn redeem(state_dir: &Path, secret: &[u8; 32], says_name: &str, key: EndpointId, now: SystemTime) -> Result<Awaiting, String> {
+    let secret = *secret;
+    let says_name = says_name.to_string();
+    mutate(&state_dir.join(FILE), move |file| match locate(file, &secret, now) {
+        Found::At(at, base) => {
+            // Набор берётся у самой строки кода до её замены: второго места, где он записан, нет.
+            let allowed = match &file.edge[at] {
+                EdgeRow::Awaited { allowed, .. } => allowed.clone(),
+                // Недостижимо: `locate` отдаёт место только строки `Awaited` (её же и ищет по отпечатку). Ветви стоят потому, что
+                // `_` в этом модуле запрещён, а пустой набор здесь фейл-клоузд — ребро без прав `put_edge` не напишет.
+                EdgeRow::Me { .. } | EdgeRow::Party { .. } | EdgeRow::Owner { .. } => Abilities::new(),
+            };
+            // Замена НА МЕСТЕ, а не «снять и дописать»: место строки — это номер записи, которым отказ зовёт человека к файлу
+            // (`AccessBook::open`), и перестановка строк меняла бы номера у всех соседей снизу.
+            file.edge[at] = EdgeRow::Party { base, key, says_name, right: RightWord::Acts, allowed };
+            Awaiting::Base(base)
+        }
+        Found::Expired => Awaiting::Expired,
+        Found::Unknown => Awaiting::Unknown,
+    })
+}
+
+/// **Погасить код, никого не впуская.** Зовут это два исхода разговора: человек отказал и звонящий бросил трубку — в обоих «один
+/// тикет — одна заявка» (спека, «Зачем в тикете секрет»), и оставь мы код живым, отклонённый дёргал бы человека тем же кодом,
+/// пока тот не нажмёт «да».
+///
+/// Отличается от `redeem` ровно тем, что стороны не рождается: строка кода СНИМАЕТСЯ. Ответ тот же трёхчастный — зовущему надо
+/// знать, что именно он погасил, и двух словарей на один вопрос здесь не заводится.
+pub fn burn_code(state_dir: &Path, secret: &[u8; 32], now: SystemTime) -> Result<Awaiting, String> {
     let secret = *secret;
     mutate(&state_dir.join(FILE), move |file| match locate(file, &secret, now) {
         Found::At(at, base) => {
@@ -1980,6 +2034,37 @@ pub fn redeem(state_dir: &Path, secret: &[u8; 32], now: SystemTime) -> Result<Aw
         }
         Found::Expired => Awaiting::Expired,
         Found::Unknown => Awaiting::Unknown,
+    })
+}
+
+/// **Приостановить доступ стороны — рычаг ВЛАДЕЛЬЦА, и живёт он только у ребра стороны** (закон плана: два рычага на двух концах,
+/// и на одной строке они не стоят никогда).
+///
+/// **Набор при этом не трогается вовсе** — он лежит ВНУТРИ состояния (`Right`), и возобновление вернёт ровно выданное. Сними мы его
+/// здесь «чтобы не мешал» — возобновление пришлось бы раздавать права заново, то есть помнить их вторым местом.
+///
+/// Нет такого ребра — не беда и не отказ: та же идемпотентность, на которой держится повтор удаления. Приостанавливать нечего
+/// значит «уже не действует», а это и есть просимое состояние.
+pub fn pause_party(state_dir: &Path, base: BaseId, key: EndpointId) -> Result<(), String> {
+    set_party_right(state_dir, base, key, RightWord::Paused)
+}
+
+/// Возобновить приостановленный доступ стороны — вторая рука того же рычага, и у неё та же идемпотентность.
+pub fn resume_party(state_dir: &Path, base: BaseId, key: EndpointId) -> Result<(), String> {
+    set_party_right(state_dir, base, key, RightWord::Acts)
+}
+
+/// Общее тело обоих рычагов: выражение «найти ребро этой стороны и переставить ему слово состояния» ОДНО на оба направления.
+/// Двум похожим здесь не бывать — разойдись они, одно искало бы ребро по номеру с ключом, другое по чему-нибудь ещё.
+fn set_party_right(state_dir: &Path, base: BaseId, key: EndpointId, word: RightWord) -> Result<(), String> {
+    mutate(&state_dir.join(FILE), move |file| {
+        for row in file.edge.iter_mut() {
+            if let EdgeRow::Party { base: at, key: whose, right, .. } = row {
+                if *at == base && *whose == key {
+                    *right = word;
+                }
+            }
+        }
     })
 }
 
@@ -3943,6 +4028,140 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         }
     }
 
+    /// **Сторона живёт РЕБРОМ, и рождается это ребро вводом кода** (задача 6.2).
+    ///
+    /// Чем опасен прежний порядок. Ввод кода снимал недородившееся ребро и отвечал номером базы, а сторону вписывал соседний
+    /// носитель (`enrolled::Book`) своим вызовом — то есть у одного отношения было два места, и между «код погашен» и «сторона
+    /// записана» лежала щель: сбой записи оставлял код сгоревшим, а стороны не было ни в одном файле. Теперь это ОДНА запись под
+    /// одним замком: недородившееся ребро становится ребром стороны и уносит с собой тот набор прав, с которым код был выдан.
+    ///
+    /// **Права стороне приходят с КОДА, а не от карточки** — в этом и мерило задачи: приговор двери спрашивает ребро, и второго
+    /// источника у него нет. (Карточка ещё участвует в том, с какими правами код ВЫДАЁТСЯ, — эту последнюю нить режет 6.3.)
+    ///
+    /// Проба на КРУГЕ: выдать код настоящим писателем, ввести настоящим вводом, прочитать книгу СВЕЖИМ чтением и спросить
+    /// приговор — ни одного `Edge` руками.
+    #[test]
+    fn a_party_lives_only_on_an_edge() {
+        let dir = stand("party-on-edge", "");
+        let card: crate::cfg::CardId = "buh".into();
+        let base = base_for_test(&dir, &card);
+        let allowed = Abilities::from([Ability::ReadData, Ability::ProjectFiles]);
+        let secret = a_secret(7);
+        issue_code(&dir, base, allowed.clone(), &secret, still_good()).expect("выдача кода");
+
+        let them = a_key(61);
+        assert_eq!(
+            redeem(&dir, &secret, "ноутбук", them, SystemTime::now()).expect("ввод кода"),
+            Awaiting::Base(base),
+            "ввод называет базу, как и прежде"
+        );
+
+        let book = AccessBook::granted(&dir).expect("книга стенда читается свежей");
+        let Some(Edge::Mine { holder: Holder::Party { key, says_name, right }, .. }) =
+            book.edges().iter().find(|e| matches!(e, Edge::Mine { holder: Holder::Party { .. }, .. }))
+        else {
+            panic!("ввод кода обязан родить ребро стороны");
+        };
+        assert_eq!(*key, them, "ребро числится за тем ключом, который код предъявил");
+        assert_eq!(says_name.as_str(), "ноутбук", "самоназвание доезжает до книги: экран называет чужую машину им");
+        assert_eq!(right, &Right::Acts(allowed.clone()), "набор доезжает тот, с которым код выдавали");
+        assert!(
+            !book.edges().iter().any(|e| matches!(e, Edge::Mine { holder: Holder::Awaited { .. }, .. })),
+            "кода после ввода не существует: недородившееся ребро не осталось рядом с рождённым"
+        );
+
+        for what in Ability::EVERY {
+            let verdict = book.can(&Identity::Key(them), base, what, &Ability::every());
+            let wait = if allowed.contains(&what) { Verdict::Yes } else { Verdict::NotAllowed(what) };
+            assert_eq!(verdict, wait, "приговор стороне идёт по ребру и только по нему: {what:?}");
+        }
+    }
+
+    /// **Записанное ребро стороны СИЛЬНЕЕ выведенного из карточки — и это мерило задачи 6.2.**
+    ///
+    /// Чем опасен случай, и он был у меня же в первой редакции рождения ребра. Ребро рождалось вводом кода и ложилось в файл — а
+    /// дверь собирает книгу переходником поверх прочитанного, и тот выводил ребро стороны из слова карточки и клал его `put_edge`.
+    /// Ключ у них один («база — держатель»), значит выведенное вставало НА МЕСТО записанного, и приговор снова считался по
+    /// карточке. Рождение ребра при этом выглядело исправным: своя проба читала книгу прямо, а не через дверь.
+    ///
+    /// Поэтому проба идёт ИМЕННО через дверь (`live` — та же сборка, какой её собирает `door::may`), а карточка нарочно говорит
+    /// `read_write`, то есть ШИРЕ выданного коду: разойдись приговор с ребром — он разойдётся в сторону карточки, и это видно.
+    #[test]
+    fn a_written_party_edge_outweighs_the_one_derived_from_the_card() {
+        let dir = stand("edge-over-card", "");
+        // Карточка открыта настежь: `read_write` — это и есть то, из чего переходник вывел бы ребро стороны.
+        let cfg = a_cfg(true, "read_write");
+        let card = cfg.current().id();
+        let base = base_for_test(&dir, &card);
+        let them = a_key(63);
+        // А коду выдано УЖЕ выданного: одно чтение данных и ничего более.
+        let secret = a_secret(9);
+        issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
+        redeem(&dir, &secret, "ноутбук", them, SystemTime::now()).expect("ввод кода");
+
+        // Книга допуска о ней тоже знает — ровно так и бывает сегодня, пока старый носитель жив: обе записи на одну сторону.
+        let mut enrolled = crate::enrolled::Book::open(&dir).expect("книга допуска");
+        enrolled.enroll(&card, them, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("зачисление");
+
+        let book = live(&dir, &cfg, Some(&enrolled), None, None);
+        assert_eq!(
+            book.can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
+            Verdict::Yes,
+            "что коду выдали, то сторона и получает"
+        );
+        assert_eq!(
+            book.can(&Identity::Key(them), base, Ability::WriteData, &Ability::every()),
+            Verdict::NotAllowed(Ability::WriteData),
+            "а чего не выдали — не получает, даже когда карточка говорит `read_write`: приговор идёт по РЕБРУ"
+        );
+    }
+
+    /// **«Приостановить» ДОСТИЖИМО продуктом и набора не теряет** (задача 6.2; до неё ветвь `Right::Paused` выставить было нечем).
+    ///
+    /// Два рычага на двух концах — закон плана: «приостановить» живёт только у ребра стороны, «в работе» — у держателя, и на одной
+    /// строке они не стоят никогда. Поэтому здесь проверяется и то, что приостановка СОСЕДА не трогает: ни ссылку «подключена», ни
+    /// ребро моих агентов.
+    ///
+    /// Набор переживает приостановку потому, что лежит ВНУТРИ состояния (`Right`), а не рядом с ним: возобновление возвращает ровно
+    /// выданное, и раздавать права заново не нужно.
+    #[test]
+    fn pausing_a_party_is_reachable_and_keeps_its_abilities() {
+        let dir = stand("party-paused", "");
+        let card: crate::cfg::CardId = "buh".into();
+        let base = base_for_test(&dir, &card);
+        let allowed = Abilities::from([Ability::ReadData, Ability::WriteData]);
+        grant_to_my_agents(&dir, base, Profile::Developer.abilities().expect("состав")).expect("права своим агентам");
+        let secret = a_secret(8);
+        issue_code(&dir, base, allowed.clone(), &secret, still_good()).expect("выдача кода");
+        let them = a_key(62);
+        redeem(&dir, &secret, "ноутбук", them, SystemTime::now()).expect("ввод кода");
+
+        pause_party(&dir, base, them).expect("приостановка");
+        let paused = AccessBook::granted(&dir).expect("книга после приостановки");
+        for what in allowed.iter() {
+            assert_eq!(
+                paused.can(&Identity::Key(them), base, *what, &Ability::every()),
+                Verdict::Paused,
+                "приостановленной стороне — «приостановлен», а не «нет доступа»: та сторона вправе узнать правду ({what:?})"
+            );
+        }
+        assert_eq!(
+            paused.my_agents(base),
+            Profile::Developer.abilities().expect("состав"),
+            "приостановка СТОРОНЫ не трогает ребро моих агентов: рычаги на двух концах"
+        );
+
+        resume_party(&dir, base, them).expect("возобновление");
+        let back = AccessBook::granted(&dir).expect("книга после возобновления");
+        for what in allowed.iter() {
+            assert_eq!(
+                back.can(&Identity::Key(them), base, *what, &Ability::every()),
+                Verdict::Yes,
+                "возобновление вернуло РОВНО выданное — набор лежал внутри состояния и никуда не девался ({what:?})"
+            );
+        }
+    }
+
     /// **Поля записи базы не читает НИКТО за пределами книги, и это сторож против второго дома** (задача 6.1).
     ///
     /// Чем опасен случай. Запись `[[base]]` несёт сегодня номер, ключ карточки, имя и каталог, а пользователя базы, пароль,
@@ -4050,8 +4269,16 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         issue(&dir, "buh", &secret, still_good());
 
         let base = base_for_test(&dir, &"buh".into());
-        assert_eq!(redeem(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base), "первый ввод обязан назвать базу");
-        assert_eq!(redeem(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Unknown, "второй — тот же ответ, что на небывалый код");
+        assert_eq!(
+            redeem(&dir, &secret, "ноутбук", a_key(70), SystemTime::now()).unwrap(),
+            Awaiting::Base(base),
+            "первый ввод обязан назвать базу"
+        );
+        assert_eq!(
+            redeem(&dir, &secret, "ноутбук", a_key(70), SystemTime::now()).unwrap(),
+            Awaiting::Unknown,
+            "второй — тот же ответ, что на небывалый код"
+        );
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Unknown, "и проверка его больше не знает");
     }
 
@@ -4068,7 +4295,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base));
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base), "повторная проверка — тот же ответ");
-        assert_eq!(redeem(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base), "а ввод гасит");
+        assert_eq!(redeem(&dir, &secret, "ноутбук", a_key(71), SystemTime::now()).unwrap(), Awaiting::Base(base), "а ввод гасит");
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Unknown);
     }
 
@@ -4116,7 +4343,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         let later = good_until + Duration::from_secs(1);
         assert_eq!(awaiting(&dir, &secret, later).unwrap(), Awaiting::Expired);
-        assert_eq!(redeem(&dir, &secret, later).unwrap(), Awaiting::Expired, "и ввод по нему не впускает");
+        assert_eq!(redeem(&dir, &secret, "ноутбук", a_key(72), later).unwrap(), Awaiting::Expired, "и ввод по нему не впускает");
     }
 
     /// Чужой секрет не гасит настоящий код: отказ по нему — обычная жизнь замка, а не повод сжечь чужую работу.
@@ -4126,7 +4353,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let real = a_secret(9);
         issue(&dir, "buh", &real, still_good());
 
-        assert_eq!(redeem(&dir, &a_secret(10), SystemTime::now()).unwrap(), Awaiting::Unknown);
+        assert_eq!(redeem(&dir, &a_secret(10), "ноутбук", a_key(73), SystemTime::now()).unwrap(), Awaiting::Unknown);
         assert_eq!(
             awaiting(&dir, &real, SystemTime::now()).unwrap(),
             Awaiting::Base(base_for_test(&dir, &"buh".into())),

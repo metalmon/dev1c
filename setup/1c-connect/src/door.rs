@@ -536,7 +536,7 @@ pub fn may(
     let reach = crate::access::reach_of(&book, cfg, enrolled.as_ref(), partners.as_ref(), card);
     let verdict = book.can(&id, reach, what, &asking.agreed);
     match verdict {
-        crate::access::Verdict::Yes => ceiling_bound(cfg, card, what),
+        crate::access::Verdict::Yes => ceiling_bound(cfg, card, what, &id),
         // Отказ границей не отменяется и не смягчается: сужать уже отказанное нечем.
         crate::access::Verdict::NoAccess | crate::access::Verdict::Paused | crate::access::Verdict::NotAllowed(_) => verdict,
     }
@@ -627,7 +627,7 @@ pub fn granted_for(
         // границей на вызове, рождение ребёнка — подменой поля. Поле машины умерло задачей 4б-4b, подмену стало нечем выразить, и
         // механизм остался один — этот. Забыть его здесь нельзя: на трубе `mcp-1c` двери нет вовсе, и ключи рождения там
         // единственная мера.
-        .filter(|&what| ceiling_bound(cfg, card, what) == crate::access::Verdict::Yes)
+        .filter(|&what| ceiling_bound(cfg, card, what, &id) == crate::access::Verdict::Yes)
         .collect();
     // **Требование совпадает с набором, который ПОДНИМЕТСЯ, а не с непустотой** (MEDIUM 2 круга по ревью 4б-3).
     //
@@ -681,11 +681,28 @@ pub const NO_RIGHTS_TEXT: &str =
 ///
 /// Карточки нет в настройках — фейл-клоузд, запрет: такой приговор всё равно не доживает до «да» (`reach_of` отвечает о ней
 /// «ни до чего»), но выдумывать ей разрешение здесь незачем.
-fn ceiling_bound(cfg: &crate::cfg::Cfg, card: &crate::cfg::CardId, what: crate::access::Ability) -> crate::access::Verdict {
+fn ceiling_bound(
+    cfg: &crate::cfg::Cfg,
+    card: &crate::cfg::CardId,
+    what: crate::access::Ability,
+    who: &crate::access::Identity,
+) -> crate::access::Verdict {
     if !what.changes_the_base() {
         return crate::access::Verdict::Yes;
     }
-    let allowed = cfg.connections.iter().find(|c| c.id() == *card).is_some_and(|c| cfg.may_write(c));
+    // **Спрашивающих двое, и ответчики у них РАЗНЫЕ — с нарочно противоположными умолчаниями** (задача 6.2, шаг 5, совет ревью;
+    // проверено чтением обоих: `may_write` — это `allows_write`, то есть `write_rule() != Forbidden`, и молчание там РАЗРЕШАЕТ;
+    // `party_may_write` — это `write_rule() == Allowed`, и молчание там ЗАПРЕЩАЕТ). Вопрос о себе и вопрос о стороне — разные
+    // вопросы, и путать их здесь легче всего.
+    //
+    // **Чем куплено (замер 28.12.2026).** С шага 6 набор стороне лежит на её ребре и считается в миг ВЫДАЧИ КОДА. Владелец,
+    // стеревший слово карточки, говорит этим «стороне не разрешено» (`party_may_write`) — а граница спрашивала `may_write`, то
+    // есть на пустом слове пропускала всё, что меняет базу, и сторона с прежним широким ребром продолжала писать. Своим агентам то
+    // же пустое слово по-прежнему РАЗРЕШАЕТ, и это не описка: о себе молчат иначе, чем о госте.
+    let allowed = cfg.connections.iter().find(|c| c.id() == *card).is_some_and(|c| match who {
+        crate::access::Identity::Me => cfg.may_write(c),
+        crate::access::Identity::Key(_) => cfg.party_may_write(c),
+    });
     if allowed {
         crate::access::Verdict::Yes
     } else {
@@ -3273,6 +3290,89 @@ mod tests {
         }
         let whose = whose.expect("запись базы владельца");
         assert!(whose.contains(&them), "сторона пары B записана ребром, а не выведена из живого разговора: {whose:?}");
+    }
+
+    /// **Перезвон не возвращает отозванную сторону: прав дозвон не выдаёт НИКОГДА** (задача 6.2, шаг 5, исправленная редакция).
+    ///
+    /// Чем куплено — моей собственной дырой, найденной ревью как HIGH. Первая редакция шага 5 говорила «дозвон записывает ребро»,
+    /// и я поставил выдачу на успешную ветвь КРУГА: она срабатывала на каждом круге, в том числе возвратном. Отсюда обход отзыва:
+    /// владелец отзывает сторону, ребро снято, задача дозвона жива — следующий же возвратный круг выписывает ребро заново, и два
+    /// круга работы над самим отзывом обнуляются молча.
+    ///
+    /// **Круг пробы — тот, который назвало ревью: дозвон → отзыв → перезвон → приговор.** Перезвон делается БЕЗ кода: пустая
+    /// строка — это возврат по запомненному партнёру (`peer::target`, `enroll::Call::of`), то есть ровно тот круг, которым сторона
+    /// возвращается сама после любого обрыва. Исход возврата проверяется прямо (`Outcome::Already`): без этого проба зеленела бы
+    /// на недозвоне, то есть на пустоте.
+    #[test]
+    fn a_return_dial_does_not_bring_back_a_revoked_party() {
+        let agents = a_stand("pair-b-return-agents", "accept", false);
+        let base = a_stand("pair-b-return-base", "dial", true);
+        let outcome = the_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
+
+        let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
+        let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        let parties = || {
+            let granted = crate::access::AccessBook::granted(base.kit.state()).expect("книга рёбер владельца базы");
+            granted.base_of(&card).map(|base| granted.parties(base)).unwrap_or_default()
+        };
+
+        let said = ask_at(&base.name, Ask::Revoke { card: Some("Ромашка".into()), fingerprint: them.to_string() });
+        let Ok(Answer::Done(Ok(_))) = said else { panic!("отзыв обязан состояться: {said:?}") };
+        assert!(!parties().contains(&them), "стенд: после отзыва ребра нет — иначе проба мерила бы не перезвон");
+
+        // Перезвон без кода — возвратный круг, тот самый, которым сторона возвращается после обрыва.
+        let again = ask_at(&base.name, Ask::Dial { code: String::new(), card: Some("Ромашка".into()) });
+        let Ok(Answer::Dialled(Ok(back))) = again else {
+            panic!("возвратный круг обязан состояться: {again:?}")
+        };
+        assert!(matches!(back, crate::enroll::Outcome::Already(_)), "круг возвратный, а не заявка по коду: {back:?}");
+
+        // Ребро в файл кладётся ПОСЛЕ ответа двери, значит одной проверки мало: смотрим окном в несколько секунд, что оно не
+        // появляется вовсе. С дырой оно появляется за миллисекунды после круга.
+        for _ in 0..30 {
+            assert!(!parties().contains(&them), "перезвон выписал отозванной стороне ребро заново — это обход отзыва");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// **Молчание карточки СТОРОНЕ запрещает, а своим агентам разрешает — и граница двери спрашивает каждого своим ответчиком.**
+    ///
+    /// Чем опасен случай (совет ревью задачи 6.2, проверенный замером): набор стороне лежит на её ребре и считается в миг выдачи
+    /// кода. Владелец, стёрший слово карточки, говорит этим «стороне не разрешено» — а граница спрашивала `Cfg::may_write`, у
+    /// которого молчание РАЗРЕШАЕТ, и сторона с прежним широким ребром продолжала писать в базу. У `party_may_write` умолчание
+    /// обратное, и обратное НАРОЧНО: о себе молчат иначе, чем о госте.
+    ///
+    /// Обе половины стоят в одной пробе нарочно: перепутать двух ответчиков легче всего там, где их спрашивают порознь, — и тогда
+    /// одна половина зеленела бы на правиле другой.
+    #[test]
+    fn a_silent_card_forbids_the_party_and_still_allows_my_own_agents() {
+        let stand = a_stand("silent-bounds-party", "accept", true);
+        let key = a_key(13);
+        let cfg = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда");
+        let card = cfg.current().id();
+        crate::access::granted_to_party(stand.kit.state(), &cfg, key);
+        let party = crate::access::Asking {
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(key, card.clone(), false)),
+            agreed: crate::access::Ability::every(),
+        };
+        let mine = crate::access::Asking { who: crate::access::Asker::Mine, agreed: crate::access::Ability::every() };
+        let write = crate::access::Ability::WriteData;
+        assert_eq!(may(&stand.kit, &cfg, &card, &party, write), crate::access::Verdict::Yes, "стенд: запись стороне выдана");
+
+        // Слово карточки СТЁРТО — ровно то состояние, в котором у двух ответчиков расходятся умолчания.
+        let mut silent = cfg.clone();
+        silent.current_mut().write = String::new();
+        assert_eq!(
+            may(&stand.kit, &silent, &card, &party, write),
+            crate::access::Verdict::NotAllowed(write),
+            "молчание карточки стороне запрещает — и граница обязана это увидеть"
+        );
+        assert_eq!(
+            may(&stand.kit, &silent, &card, &mine, write),
+            crate::access::Verdict::Yes,
+            "а своим агентам то же молчание разрешает: умолчания у двух ответчиков противоположны нарочно"
+        );
     }
 
     /// **Ребро — ЕДИНСТВЕННЫЙ источник права стороне: запись книги допуска сама по себе не даёт ничего** (мерило задачи 6.2, шаг 6).

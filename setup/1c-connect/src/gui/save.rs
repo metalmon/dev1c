@@ -316,7 +316,7 @@ pub fn save_tray_keys(ui: &mut Ui, keys: &[(&str, &str)]) -> Result<(), String> 
 /// (`cfg::connection_block`) в конец уже прочитанного текста, не трогая ни
 /// байта ни одного соседнего блока.
 ///
-/// **Круг починки 1, Critical ревью.** Печать из памяти (`disk_count == 0`)
+/// **Круг починки 1, Critical ревью.** Печать из памяти (блоков на диске нет)
 /// угрожает чужому паролю ровно там, где его бережёт `write_checked`: если
 /// пароль какого-то соединения не расшифровался на этой машине
 /// (`load_unchecked`, `ui.cfg.undecryptable`), в памяти он лежит ПУСТОЙ
@@ -344,12 +344,20 @@ pub fn add_connection(ui: &mut Ui, answer: &str) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: файл не прочитан — {e}", path.display())),
     };
-    let disk_count = common::toml_render::count(&text, cfg::CONNECTION);
+    // **Неисполненный запрет в файле отменяет и ЭТУ печать — тем же одним отказом, что и «Сохранить»** (ревью 6.3). Ветвь полной
+    // печати ниже стирает строку человека так же молча, как стирало сохранение; починить одну дорогу из двух — наш старейший
+    // разряд, и правило места теперь одно: кто печатает настройки целиком, зовёт этот отказ (`cfg::refuse_to_print_over_the_file`).
+    cfg::refuse_to_print_over_the_file(&text)?;
+
+    // **Блоки и имена — из НАСТОЯЩЕГО разбора, а не построчным добытчиком** (ревью 6.3). Добытчик сличает заголовок буквально: на
+    // `[[ connection ]]` в пробелах и под BOM он считал блоков ноль — и ветвь полной печати ниже бралась на файле, где карточки
+    // ЕСТЬ, то есть переписывала его целиком с модели. Та же слепота давала и занятое имя новой карточке. Разбор на этой дороге
+    // теперь один, и он честный.
+    let disk_names = cfg::disk_card_names_of(&text)?;
     // Занятость имени — по объединению памяти и диска: находка Important 2
     // круга починки 1 задачи 4 (`rename`), применённая здесь к имени, которое
     // выбирает сама программа, а не человек.
     let mut taken: Vec<&str> = ui.cfg.connections.iter().map(|c| c.name.as_str()).collect();
-    let disk_names: Vec<String> = (0..disk_count).filter_map(|n| common::toml_render::get_in(&text, cfg::CONNECTION, n, "name")).collect();
     for n in &disk_names {
         if !taken.contains(&n.as_str()) {
             taken.push(n.as_str());
@@ -398,7 +406,7 @@ pub fn add_connection(ui: &mut Ui, answer: &str) -> Result<String, String> {
     after.validate_list().map_err(|e| cfg::said_in_window(&format!("{e:#}")))?;
 
     let store = store_for(&ui.kit)?;
-    let written = if disk_count == 0 {
+    let written = if disk_names.is_empty() {
         // Critical ревью круга починки 1: печать из памяти перезаписала бы
         // чужой непрочитанный шифртекст пустой строкой (см. докстроку выше)
         // — отказ словами раньше, чем `render` вообще позван.
@@ -678,8 +686,13 @@ pub fn save_host(cx: &mut App, mut host: Connection) -> Result<(), String> {
     // уже нет. Поэтому на отказе — перечитывание: пусть окно покажет то, что ЕСТЬ, даже если это не то, что он нажимал.
     let written = cfg::write_checked(&ui.kit, &mut cfg, &store);
     if written.is_err() {
-        if let Ok(from_disk) = cfg::Cfg::load_unchecked(&cx.global::<Ui>().kit) {
-            super::adopt_cfg(cx, from_disk);
+        // **Ветвь «не прочлось» не молчит, и это фейл-клоузд** (ревью 6.3). Прежде здесь стоял `if let Ok(…)`, и отказ ЧТЕНИЯ
+        // проглатывался: файл после неудачной записи мог перестать читаться вовсе, окно оставалось со снимком, которого на диске
+        // нет, а замок не защёлкивался — обслуживание шло по настройкам, которых никто не может прочесть. Не прочли — говорим
+        // причину и гасим обслуживание тем же одним местом, где это и делается (`link::gate_is_now`).
+        match cfg::Cfg::load_unchecked(&cx.global::<Ui>().kit) {
+            Ok(from_disk) => super::adopt_cfg(cx, from_disk),
+            Err(e) => super::link::jam_the_gate(cx, &cfg::said_in_window(&format!("{e:#}"))),
         }
         // **И замок пересчитывается ТУТ ЖЕ, на отказе** (ревью 6.3). Перечитанные настройки могут нести условие, которого прежний
         // снимок не знал: запрет записи, дописанный рукой в работающую программу, — ровно тот случай, ради которого запись и

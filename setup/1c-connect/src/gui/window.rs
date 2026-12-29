@@ -299,14 +299,23 @@ fn name_and_hide_from_taskbar(window: &Window) {
 /// прежних параметрах молча, о них человеку уже сказали при запуске.
 fn reread_and_recheck(cx: &mut App) {
     let ui = cx.global_mut::<Ui>();
-    if let Ok(mut cfg) = Cfg::load_unchecked(&ui.kit) {
-        // Круг исправления задачи 1 плана «тонкий срез ценности»: перечитывание
-        // строит свою копию `Cfg` — не общую с `gui::launch`'ой начальной и не
-        // с «Сохранить» (`gui::save::save_host`).
-        ops_host::settle_chosen_ports(&mut cfg, &ui.kit);
-        // Не только в окно, но и в живой сеанс — иначе агент остался бы на
-        // старой базе (`gui::adopt_cfg`).
-        super::adopt_cfg(cx, cfg);
+    // **Ветвь «не прочлось» не молчит, и это фейл-клоузд** (ревью 6.3; довод целиком у `gui::link::jam_the_gate`). Прежде здесь
+    // стоял `if let Ok(…)`: файл, переставший читаться, оставлял окно со снимком, которого на диске нет, а холодный замок — ему
+    // считать не по чему — не защёлкивался, и обслуживание шло дальше по настройкам, которых никто не может прочесть.
+    match Cfg::load_unchecked(&ui.kit) {
+        Ok(mut cfg) => {
+            // Круг исправления задачи 1 плана «тонкий срез ценности»: перечитывание
+            // строит свою копию `Cfg` — не общую с `gui::launch`'ой начальной и не
+            // с «Сохранить» (`gui::save::save_host`).
+            ops_host::settle_chosen_ports(&mut cfg, &ui.kit);
+            // Не только в окно, но и в живой сеанс — иначе агент остался бы на
+            // старой базе (`gui::adopt_cfg`).
+            super::adopt_cfg(cx, cfg);
+        }
+        Err(e) => {
+            let why = crate::cfg::said_in_window(&format!("{e:#}"));
+            super::link::jam_the_gate(cx, &why);
+        }
     }
     run_readiness(cx);
 }

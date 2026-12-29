@@ -1207,11 +1207,9 @@ fn dial_for(kit: &Kit, peer: &crate::peer::Peer, code: &str, card: Option<&str>)
 /// Слова берутся у ЗАЧИСЛЕНИЯ и нигде не сочиняются: отказ уже произнесён той стороной (`Refuse::text`), и второй словарь исходов — ровно то, против чего эта ветка и воюет. Своё здесь одно — имя карточки впереди, тем же видом, каким о ней говорит журнал окна.
 pub fn dialled_words(card: &str, o: &crate::enroll::Outcome) -> Result<String, String> {
     match o {
-        // Обе пары говорят человеку одно и то же: подключено, и вот с каким доступом. Разница между ними — чья база, а это про
-        // устройство связи, а не про то, чем кончился звонок.
-        crate::enroll::Outcome::Enrolled(base) | crate::enroll::Outcome::EnrolledHere(base) => {
-            Ok(format!("«{card}»: подключено, {}", crate::peer::access_word(base.write)))
-        }
+        // Человеку говорится одно: подключено, и вот с каким доступом. Второго исхода зачисления — «база у нас» — больше нет:
+        // у звонящего базы не бывает (задача 6.4).
+        crate::enroll::Outcome::Enrolled(base) => Ok(format!("«{card}»: подключено, {}", crate::peer::access_word(base.write))),
         crate::enroll::Outcome::Already(base) => Ok(format!("«{card}»: подключено, {}", crate::peer::access_word(base.write))),
         crate::enroll::Outcome::NotEnrolled(no) => Err(format!("«{card}»: {}", no.text)),
     }
@@ -3293,7 +3291,9 @@ mod tests {
         // Складывать код у себя ей больше не надо: звонящий предъявляет его прямо в дозвоне (задача 6.4).
         wait_until_reachable(&base);
         let called = ask_at(&agents.name, Ask::Dial { code: grant.code.clone(), card: Some("Ромашка".into()) });
-        let Ok(Answer::Dialled(_)) = &called else { panic!("разговор обязан состояться — он о зачислении, а не о праве: {called:?}") };
+        let Ok(Answer::Dialled(_)) = &called else {
+            panic!("разговор обязан состояться — он о зачислении, а не о праве: {called:?}")
+        };
 
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
         for name in ["Ромашка", "Торговля"] {

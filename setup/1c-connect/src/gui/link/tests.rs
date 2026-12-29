@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// значило бы повторить одно и то же шестнадцать раз. Тесты САМОГО
 /// зачисления зовут `super::row` и `super::list` со своими фактами.
 fn row(c: &Connection, current: bool, l: Option<&State>) -> Row {
-    super::row(&crate::cfg::Cfg::default(), c, current, l, &Enroll::default())
+    super::row(c, current, l, &Enroll::default())
 }
 
 fn list(cfg: &Cfg, link: &dyn Fn(&str) -> Option<State>) -> Vec<Entry> {
@@ -873,13 +873,9 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
 fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
     let c = Connection { mode: "tunnel".into(), ..Default::default() };
     let declined = Enroll { declined: true, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &declined).state, "отклонено");
+    assert_eq!(super::row(&c, false, None, &declined).state, "отклонено");
     let again = Enroll { declined: true, waiting: true, ..Default::default() };
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, None, &again).state,
-        "ждёт разрешения",
-        "новая заявка важнее прошлого исхода"
-    );
+    assert_eq!(super::row(&c, false, None, &again).state, "ждёт разрешения", "новая заявка важнее прошлого исхода");
 }
 
 /// Зачисленная, но сейчас не подключённая сторона — это «не подключено», а
@@ -891,7 +887,7 @@ fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
 fn being_enrolled_is_not_a_word_on_the_row() {
     let c = Connection { mode: "tunnel".into(), ..Default::default() };
     let enrolled = Enroll { enrolled: 3, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &enrolled).state, "не подключено");
+    assert_eq!(super::row(&c, false, None, &enrolled).state, "не подключено");
 }
 
 /// Жизнь карточки — это её управляющий поток, а не транспорт рабочего места.
@@ -906,10 +902,10 @@ fn each_card_shows_the_life_of_its_own_stream() {
     let c = Connection { mode: "tunnel".into(), ..Default::default() };
     let with = |f: Flow| Enroll { flow: Some(f), ..Default::default() };
 
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Calling)).state, "подключается");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Up)).state, "подключено");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Broken)).state, "разорвано");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Retrying)).state, "подключается снова");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Calling)).state, "подключается");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Up)).state, "подключено");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Broken)).state, "разорвано");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Retrying)).state, "подключается снова");
 }
 
 /// Поток карточки важнее транспорта: там, где он есть, он и есть правда о
@@ -924,18 +920,10 @@ fn the_cards_own_stream_outranks_the_machines_transport() {
     let up = State::Up { since: Instant::now() };
 
     let broken_stream = Enroll { flow: Some(Flow::Broken), ..Default::default() };
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, Some(&up), &broken_stream).state,
-        "разорвано",
-        "поток карточки важнее поднятого транспорта"
-    );
+    assert_eq!(super::row(&c, false, Some(&up), &broken_stream).state, "разорвано", "поток карточки важнее поднятого транспорта");
 
     let no_stream = Enroll::default();
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, Some(&up), &no_stream).state,
-        "подключено",
-        "потока нет — слово берёт транспорт"
-    );
+    assert_eq!(super::row(&c, false, Some(&up), &no_stream).state, "подключено", "потока нет — слово берёт транспорт");
 }
 
 /// Висящая заявка перебивает даже живой поток: от неё ждут ДЕЙСТВИЯ
@@ -945,7 +933,7 @@ fn the_cards_own_stream_outranks_the_machines_transport() {
 fn a_waiting_request_still_wins_over_a_live_stream() {
     let c = Connection { mode: "tunnel".into(), ..Default::default() };
     let both = Enroll { waiting: true, flow: Some(Flow::Up), ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &both).state, "ждёт разрешения");
+    assert_eq!(super::row(&c, false, None, &both).state, "ждёт разрешения");
 }
 
 /// Локальной карточке зачислять некого — её пара слов не слушает `Enroll`
@@ -955,8 +943,8 @@ fn a_waiting_request_still_wins_over_a_live_stream() {
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
     let c = Connection { mode: "local".into(), ..Default::default() };
     let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, enrolled: 2, flow: Some(Flow::Up) };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &noisy).state, "выключено");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
+    assert_eq!(super::row(&c, false, None, &noisy).state, "выключено");
+    assert_eq!(super::row(&c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
     assert!(!super::waits_for_answer(None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
 
     // **Единственное, что локальная карточка у `Enroll` всё-таки слушает, — СТУК** (круг правок 2 задачи 5 работы 7.12; правка
@@ -969,9 +957,9 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
     // Пока «висит ли стук» отвечали два выражения, второй род молча проваливался под слово «включено» — находка ревью 10.12, и
     // ровно тот случай, ради которого ритуал одобрения на этой дороге и заведён.
     for knocking in [Enroll { agent_waiting: true, ..Enroll::default() }, Enroll { waiting: true, ..Enroll::default() }] {
-        assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &knocking).state, "ждёт разрешения", "{knocking:?}");
+        assert_eq!(super::row(&c, false, None, &knocking).state, "ждёт разрешения", "{knocking:?}");
         assert_eq!(
-            super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
+            super::row(&c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
             "ждёт разрешения",
             "и при поднятых слушателях тоже: ответа ждут от человека, а не от программы ({knocking:?})"
         );

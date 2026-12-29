@@ -2469,8 +2469,8 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
         ui.kit.state(),
         crate::access::base_for_test(ui.kit.state(), &id),
         // Тем же ответчиком, каким набор у кода складывает ПРОДУКТ (`codes`): набор у кода — это набор, который получит вошедший,
-        // то есть СТОРОНА, и спрашивать о нём «можно ли мне» значило бы мерить не то, что соберёт переходник.
-        crate::access::allowed_by(ui.cfg.party_may_write(c), &c.project),
+        // то есть СТОРОНА, и спрашивать о нём «можно ли мне» значило бы мерить не то, что достанется ей.
+        crate::access::to_a_party(&c.project),
         &ticket.secret,
         ticket.until,
     )

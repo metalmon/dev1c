@@ -785,7 +785,7 @@ pub fn local_access(ui: &Ui, e: &EnrollmentData, c: &Connection, listening: Opti
 pub fn card_code(ui: &Ui, d: &LinkData, e: &EnrollmentData, c: &Connection, now: SystemTime) -> Option<Code> {
     let code = live_code(ui, e, &c.name, now);
     let agents = agents_now(ui, d, e, c, now);
-    accepting_block(&ui.cfg, c, code.as_deref(), e.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents)?.code
+    accepting_block(c, code.as_deref(), e.book.as_ref().map(|b| b.of(&c.id())).as_deref(), &agents)?.code
 }
 
 /// Главная кнопка «Связи»: ровно один предмет (решение владельца 3.11) —
@@ -1403,16 +1403,14 @@ pub struct PartyRow {
     /// записи в базу»). Без этой строки сторона, которой разрешена запись в базу, выглядела на экране в точности как та, которой разрешено
     /// только читать, — человек не мог увидеть, кому он что дал, то есть не мог и заметить ошибку.
     ///
-    /// **Право ДЕЙСТВУЮЩЕЕ, и сторон в нём ТРИ** (`access_label`). Прежде здесь стоял `Party::write` — замороженный в миг зачисления итог,
-    /// и карточка писала «Чтение и запись» про сторону, которой мост уже отказывал. Починка этого ушла в другую крайность: право стало
-    /// считаться от одной `Cfg::may_write`, то есть от потолка ЭТОЙ машины и слова карточки, а потолок ТОЙ машины из карточки исчез вовсе —
-    /// и «итог с указанием, какая сторона ограничила» знал две стороны из трёх. Теперь третья спрашивается у книги (`Party::peer_write`,
-    /// там и довод, почему там она ОДНА и живая).
+    /// **Право ДЕЙСТВУЮЩЕЕ, и считает его один ответчик** (`peer::access_label`, там и вся история мер над этим вопросом). Прежде
+    /// здесь стоял замороженный в миг зачисления итог, и карточка писала «Чтение и запись» про сторону, которой мост уже отказывал;
+    /// потом итог складывался из трёх живых половин, и соседнее поле строки считало ту же правду вторым выражением.
+    ///
+    /// **Второго поля рядом больше нет.** Оно было «тем же фактом значением» — то есть второй мерой на один вопрос, и ровно так
+    /// однажды и разошлось: слова говорили «запись запрещена», значение говорило «да», и более широкое пережило более узкое.
+    /// Красить строку по нему было некому, читали его одни пробы, а спрашивать правду строки у самой строки они умеют и так.
     pub access: &'static str,
-    /// Тот же факт значением — ДЕЙСТВУЮЩИЙ итог всех трёх мер. Остаётся рядом
-    /// со словом: слово для глаза, факт для теста и для того, кто захочет
-    /// красить строку.
-    pub write: bool,
 }
 
 /// Подпись кнопки отзыва — спека интерфейса пишет её целиком, и слово
@@ -1808,7 +1806,6 @@ pub use crate::peer::access_label;
 /// `code` — живой код ДЛЯ ВТОРОЙ МАШИНЫ (`live_code`), `agents` — всё, что известно про агентов (`Agents`). Какой из двух кодов
 /// станет в поле, решается здесь и только здесь (`EnrollmentData::code_for_agent` — там довод, почему это признак, а не часы).
 pub fn accepting_block(
-    cfg: &cfg::Cfg,
     c: &Connection,
     code: Option<&str>,
     parties: Option<&[crate::enrolled::Party]>,
@@ -1893,16 +1890,10 @@ pub fn accepting_block(
             // `maybe_says`: назвался — его слова в кавычках, не назвался — строки нет вовсе (решение владельца 10.12: про
             // компьютер местного клиента нам не известно ничего).
             says_name: crate::enroll::who_says_of_a_node(&p.says_name),
-            // Слова, а не галочка, и мер у права записи ДВЕ: своя — что карточка выдала СТОРОНЕ, чужая — из книги (см.
-            // `PartyRow::access`). Своё здесь живое, чужое — то, что та машина объявила последним подключением, и обновляет его тот
-            // же возврат (`enroll::accept_side`).
-            //
-            // **Оба поля строки считаются ОДНИМ предикатом, и это починка** (худшая находка ревью `fe00e27`). Прежде `access`
-            // спрашивал о стороне, а `write` рядом с ним — о себе: при молчащей карточке строка противоречила самой себе — слова
-            // говорили «запись запрещена», галочка говорила «да», — и более широкое пережило более узкое. Один вопрос — один
-            // предикат; вопрос тут про СТОРОНУ, значит `party_may_write`.
-            access: access_label(cfg, c, p.peer_write),
-            write: cfg.party_may_write(c) && p.peer_write,
+            // Слова, а не галочка, и считает их ОДИН ответчик на оба списка зачисленных — этот и набранный (`peer::access_label`,
+            // там довод и предел). Второго поля рядом нет нарочно: оно утверждало ту же правду вторым выражением, и один раз они
+            // уже разошлись — довод у самого поля `access`.
+            access: access_label(c),
         })
         .collect();
     // Какой из двух кодов в поле: тот, вид которого человек назвал последним действием (`EnrollmentData::code_for_agent`). Нет названного —
@@ -2851,9 +2842,8 @@ pub fn row_marks(r: &link::Row) -> String {
         // снятым понятием «текущая».
         out.push("подключена");
     }
-    if r.write {
-        out.push("запись в базу");
-    }
+    // Отметки о праве записи здесь больше нет: она говорила о том, что машина позволяет своим агентам, а спросить об этом окну
+    // стало нечем — довод целиком у `link::row`, где она и считалась.
     out.join(" · ")
 }
 
@@ -4147,10 +4137,9 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
         moved_toolset: None,
         moved_profile: None,
         moved_tools: None,
-        // Поля в окне нет: запрет записи своей базе карточка несёт сама, и ни
-        // одна кнопка окна его сегодня не правит (`Cfg::may_write`,
-        // `Cfg::party_may_write` — там же и срок поля).
-        write: String::new(),
+        // Ключ записи уехал (`Connection::moved_write`): поля в окне у него не было никогда, а теперь нет и самого поля — права
+        // выдаются агентам профилем, и форма о записи не говорит ничего.
+        moved_write: None,
         db_user: v("db_user", &f.db_user),
         db_password: v("db_password", &f.db_password),
         // Человек вписывает адрес, каким открывает базу в браузере, —
@@ -5084,7 +5073,7 @@ impl Panel {
                 // `accepting_block` говорит про такой случай своими словами.
                 let parties = e.book.as_ref().map(|b| b.of(&c.id()));
                 let agents = agents_now(ui, conn(cx), e, &c, now);
-                accepting_block(&ui.cfg, &c, code.as_deref(), parties.as_deref(), &agents)
+                accepting_block(&c, code.as_deref(), parties.as_deref(), &agents)
             })
             .flatten();
         let dialling = with_permissions
@@ -5903,7 +5892,7 @@ impl Render for Work {
                 // Отметка «подключена» — тем же сравнением УКАЗАТЕЛЕЙ, что у
                 // `link::list` (не по имени): две карточки с одним именем,
                 // правленные руками, не обязаны обе нести эту отметку.
-                let row = link::row(&cfg, c, std::ptr::eq(c, cfg.current()), l.as_ref(), &enroll);
+                let row = link::row(c, std::ptr::eq(c, cfg.current()), l.as_ref(), &enroll);
                 let is_on = l.is_some_and(|s| s.is_on());
 
                 let mut leaf = Leaf::new(SharedString::from(format!("leaf-{i}")), name.clone())
@@ -9276,7 +9265,7 @@ mod tests {",
             let c = ui.cfg.current().clone();
             let b = main_button(&ui, &d, &EnrollmentData::default(), "", Dirty::No);
             let e = enroll_facts(&ui, &d, &EnrollmentData::default(), &c.name);
-            let state = link::row(&ui.cfg, &c, true, Some(&d.link), &e).state;
+            let state = link::row(&c, true, Some(&d.link), &e).state;
             if b.label.is_empty() {
                 assert_eq!(b.act, None, "кнопки нет — и действия нет");
                 continue;
@@ -9688,15 +9677,15 @@ mod tests {",
     }
 
     /// Правая часть строки — одной строкой через « · »: окно 380 точек, и
-    /// тремя плашками рядом с именем это не встаёт. Про запись — «запись в
-    /// базу», а не одиноким «запись»: Global Constraints запрещают называть
-    /// одним словом базу и папку.
+    /// тремя плашками рядом с именем это не встаёт.
+    ///
+    /// **Отметки о праве записи в строке больше НЕТ** (задача 6.3): она
+    /// считалась словом карточки, слово снято, а право своим агентам живёт в
+    /// книге рёбер, которой окну не видно. Проба утверждает это прямо —
+    /// иначе отметка вернулась бы «заодно», считаемая уже от чего попало.
     #[test]
     fn a_row_says_its_state_and_its_marks_in_one_line() {
-        let mut cfg = cfg_with(&["Ромашка", "Василёк"]);
-        // Отметка «запись в базу» — ДЕЙСТВУЮЩЕЕ право. Сторон у него по эту сторону осталась одна: карточка. Вторая мера,
-        // которую прежде задавали здесь второй строкой, умерла задачей 4б-4b.
-        cfg.connections[0].write = "read_write".into();
+        let cfg = cfg_with(&["Ромашка", "Василёк"]);
         let Some(Body::Row(r, _, _)) = link_body(&cfg, &no_states, "").into_iter().next() else {
             panic!("первым элементом тела обязана быть строка соединения")
         };
@@ -9704,20 +9693,7 @@ mod tests {",
         // на соединение пока нет, `no_states` честно отдаёт `None`, и это
         // «состояния не знаем», а не «тикет выдан» (задача 16 плана
         // `2026-11-03-interface`, см. докстроку `link::row`).
-        assert_eq!(row_marks(&r), "не подключено · подключена · запись в базу");
-        cfg.connections[0].write = "read_only".into();
-        let Some(Body::Row(r, _, _)) = link_body(&cfg, &no_states, "").into_iter().next() else {
-            panic!("первым элементом тела обязана быть строка соединения")
-        };
-        assert_eq!(row_marks(&r), "не подключено · подключена", "запрет писать — не отметка, а умолчание");
-
-        // И нераспознанное слово карточки снимает отметку так же, как явный `read_only`: отказ по умолчанию, а не догадка
-        // (`CardWrite::Forbidden` на всём, кроме точного слова).
-        cfg.connections[0].write = "читать-писать".into();
-        let Some(Body::Row(r, _, _)) = link_body(&cfg, &no_states, "").into_iter().next() else {
-            panic!("первым элементом тела обязана быть строка соединения")
-        };
-        assert_eq!(row_marks(&r), "не подключено · подключена", "нераспознанное слово — запрет, а не разрешение");
+        assert_eq!(row_marks(&r), "не подключено · подключена");
     }
 
     /// Important 2 ревью всей ветки: подсказка главной кнопки принимающей
@@ -9980,8 +9956,7 @@ mod tests {",
     /// проверяется рядом — иначе правка, снявшая выдачу, прошла бы молча.
     #[test]
     fn only_the_pair_b_agents_card_pastes_a_grant() {
-        let cfg = crate::cfg::Cfg::default();
-        let block = |c: &Connection| accepting_block(&cfg, c, None, Some(&[]), &Agents::default());
+        let block = |c: &Connection| accepting_block(c, None, Some(&[]), &Agents::default());
 
         let pair_b_agents = Connection { base_here: false, ..accepting_card() };
         let with_grant = block(&pair_b_agents).expect("принимающая карточка несёт блок кода");
@@ -10069,13 +10044,8 @@ mod tests {",
                 base: None,
             },
         ];
-        // Карточке задано разрешение: без него ДЕЙСТВУЮЩЕЕ право вышло бы
-        // запретом, и слова о записи ниже проверяли бы не то (`Cfg::may_write`
-        // — запрет любой стороны сильнее разрешения другой). Второй меры у
-        // стенда больше нет: её не стало вовсе (задача 4б-4b).
-        let cfg = crate::cfg::Cfg::default();
-        let card = Connection { write: "read_write".into(), ..accepting_card() };
-        let b = accepting_block(&cfg, &card, Some("КОД-СТРОКА"), Some(&parties), &Agents::default())
+        let card = accepting_card();
+        let b = accepting_block(&card, Some("КОД-СТРОКА"), Some(&parties), &Agents::default())
             .expect("принимающая карточка обязана нести блок");
         assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "и поле называет ВИД кода: он для второй машины");
         // Пояснения у кода нет: код лежит в поле, и говорить про него словами незачем (закон окна).
@@ -10106,19 +10076,12 @@ mod tests {",
         // сторона с правом записи выглядела в точности как та, которой
         // разрешено только читать, — человек не мог увидеть, кому что дал.
         //
-        // Две стороны здесь РАЗНЫЕ, и различает их третья мера — потолок ТОЙ
-        // машины. Этот тест однажды уже перестал их различать: право стали
-        // считать от одной `Cfg::may_write`, обе строки сошлись на «Чтение и
-        // запись», а `peer_write: false` у второй стороны стало мёртвой
-        // фикстурой — ожидание подогнали под поломку вместо того, чтобы
-        // спросить, почему оно покраснело.
-        assert_eq!(b.parties[0].access, "Чтение и запись", "её компьютер запись разрешил, и наш тоже");
-        assert!(b.parties[0].write);
-        assert_eq!(
-            b.parties[1].access, "Только чтение: на том компьютере запись в базу запрещена",
-            "эта сторона запретила запись у СЕБЯ — и карточка обязана назвать именно её, а не нашу"
-        );
-        assert!(!b.parties[1].write, "итог берёт обе меры, и запрет той стороны сильнее нашего разрешения");
+        // **Обе стороны говорят теперь ОДНО, и ограничившая названа ЭТА** (задача 6.3). Прежде их различала третья мера — потолок
+        // ТОЙ машины, — и `peer_write` в фикстуре выше стоял разным нарочно. Записи стороне не выдают вовсе: сузить уже
+        // невыданное чужое объявление не может, а назвать его причиной значило бы послать человека чинить чужой компьютер.
+        for (n, p) in b.parties.iter().enumerate() {
+            assert_eq!(p.access, "Только чтение: запись в эту базу не выдана", "сторона {n}: названа та сторона, которая не выдала");
+        }
 
         // Спека 5 ревью: подпись кнопки отзыва целиком — слово
         // «разрешение» говорит, ЧТО именно отзывают.
@@ -10163,7 +10126,6 @@ mod tests {",
                 let ui = cx.global::<Ui>();
                 let current = ui.cfg.current().clone();
                 let other = ui.cfg.by_name("Лютик").expect("вторая карточка в списке").clone();
-                let cfg = ui.cfg.clone();
                 // Ключ приезжает в окно той же дорогой, какой его туда кладёт живая программа, — снимком (`reread_agent_key`): на
                 // отрисовке его не спрашивают вовсе, там диск под межпроцессным замком.
                 let now = SystemTime::now();
@@ -10200,7 +10162,7 @@ mod tests {",
                 // Блок карточки ПЕРЕНОСИТ решение ответчика, а не решает заново.
                 let decided = local_access(ui, e, &current, Some(PORT), now);
                 let agents = Agents { local: decided.clone(), ..Default::default() };
-                let block = accepting_block(&cfg, &current, None, Some(&[]), &agents).expect("у карточки с базой здесь блок есть");
+                let block = accepting_block(&current, None, Some(&[]), &agents).expect("у карточки с базой здесь блок есть");
                 assert_eq!(block.local, decided, "блок несёт то, что решил ответчик, и своей меры «показывать ли» не заводит");
 
                 // Поля и виджеты спрашивают ОДНУ карточку, и наполняет поля сама отрисовка. Живьём это не проверить — щелчки и кадры
@@ -10518,15 +10480,17 @@ mod tests {",
     /// ограничила»).
     ///
     /// Падал так (Important повторного ревью всей ветки): слова брались из
-    /// `Party::write` — снимка книги допуска. Человек щёлкал «Только чтение»,
-    /// строка списка и мост уже запрещали запись, а карточка про ту же
-    /// сторону по-прежнему писала «Чтение и запись».
+    /// снимка книги допуска, замороженного в миг зачисления. Человек щёлкал
+    /// «Только чтение», строка списка и мост уже запрещали запись, а карточка
+    /// про ту же сторону по-прежнему писала «Чтение и запись».
+    ///
+    /// **Слово теперь ОДНО, и это проверяется прямо** (задача 6.3): право
+    /// стороне даёт один набор, записанный кодом доступа, и записи в нём нет
+    /// ни при каких настройках. Чужое объявление сузить невыданное не может —
+    /// значит и назвать его ограничившей стороной нельзя.
     #[test]
     fn the_card_shows_the_right_that_holds_now_and_names_who_limited_it() {
-        // Чужой потолок приходит из книги; своё слово спрашивается у настроек
-        // в тот же миг, когда ответ нужен. Сторон ДВЕ: машинная умерла вместе
-        // с полем (задача 4б-4b).
-        let said = |cfg: &crate::cfg::Cfg, c: &Connection, peer_write: bool| {
+        let said = |c: &Connection, peer_write: bool| {
             let party = vec![crate::enrolled::Party {
                 side: crate::wire::Side::WithAgents,
                 key: a_key(7),
@@ -10534,22 +10498,19 @@ mod tests {",
                 peer_write,
                 base: None,
             }];
-            accepting_block(cfg, c, None, Some(&party), &Agents::default()).expect("блок есть").parties[0].access
+            accepting_block(c, None, Some(&party), &Agents::default()).expect("блок есть").parties[0].access
         };
 
-        let cfg = crate::cfg::Cfg::default();
-        let allowed = Connection { write: "read_write".into(), ..accepting_card() };
-        let forbidden = Connection { write: "read_only".into(), ..accepting_card() };
-
-        assert_eq!(said(&cfg, &allowed, true), "Чтение и запись", "разрешили обе — запись есть");
-        assert_eq!(said(&cfg, &forbidden, true), "Только чтение: запись в эту базу запрещена на этом компьютере");
-        // Чужая сторона названа своим словом: здесь человеку править нечего
-        // вовсе, и послать его в карточку значило бы послать его чинить то,
-        // что не сломано.
-        assert_eq!(said(&cfg, &allowed, false), "Только чтение: на том компьютере запись в базу запрещена");
-        // Закрыты обе — названа СВОЯ карточка: своё чинится первым, а чужой
-        // потолок не чинится здесь никак.
-        assert_eq!(said(&cfg, &forbidden, false), "Только чтение: запись в эту базу запрещена на этом компьютере");
+        let card = accepting_card();
+        // Чужое объявление перебирается в обе стороны нарочно: слово обязано не зависеть от него вовсе. Зависело бы — человек
+        // пошёл бы чинить чужой компьютер вместо выдачи права на своём.
+        for peer_write in [true, false] {
+            assert_eq!(
+                said(&card, peer_write),
+                "Только чтение: запись в эту базу не выдана",
+                "объявление той машины ({peer_write}) не меняет итога: сужать невыданное нечем"
+            );
+        }
     }
 
     /// Непрочитанная книга допуска — это НЕ «вы ещё никому не разрешили
@@ -10559,11 +10520,10 @@ mod tests {",
     /// `enroll::BOOK_UNREADABLE`).
     #[test]
     fn an_unread_book_is_not_an_empty_one() {
-        let cfg = crate::cfg::Cfg::default();
-        let unread = accepting_block(&cfg, &accepting_card(), None, None, &Agents::default()).expect("блок есть");
+        let unread = accepting_block(&accepting_card(), None, None, &Agents::default()).expect("блок есть");
         assert_eq!(unread.enrolled, BOOK_UNREAD_NOTE);
         assert!(unread.parties.is_empty(), "показывать нечего — но и говорить «никого» нельзя");
-        let empty = accepting_block(&cfg, &accepting_card(), None, Some(&[]), &Agents::default()).expect("блок есть");
+        let empty = accepting_block(&accepting_card(), None, Some(&[]), &Agents::default()).expect("блок есть");
         // Пусто — и подписи нет вовсе: «вы ещё никому не разрешили» было состоянием словами на пустом месте.
         assert_eq!(empty.enrolled, "");
         assert_ne!(unread.enrolled, empty.enrolled, "два разных случая — два разных ответа человеку");
@@ -10583,7 +10543,7 @@ mod tests {",
     #[test]
     fn a_card_whose_base_is_elsewhere_issues_a_code_too() {
         let there = Connection { base_here: false, ..accepting_card() };
-        let b = accepting_block(&crate::cfg::Cfg::default(), &there, Some("КОД-СТРОКА"), Some(&[]), &Agents::default()).expect("блок есть");
+        let b = accepting_block(&there, Some("КОД-СТРОКА"), Some(&[]), &Agents::default()).expect("блок есть");
         assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "выданный код карточка предлагает передать");
         assert_eq!(b.code_note, None, "и объяснять, почему кода не будет, больше нечего");
 
@@ -10626,7 +10586,7 @@ mod tests {",
         // неё здесь (застрявшее слово роли читается как «подключаюсь сам», `Combo::of`), значит блок разрешений у неё есть — там
         // живут агенты, — а кода в блоке нет и сказано почему. До задачи 5 работы 7.12 блока не было вовсе, и `ROLE_UNKNOWN_NOTE`
         // в карточке не показывался ни в одном состоянии.
-        let b = accepting_block(&ui.cfg, ui.cfg.current(), Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        let b = accepting_block(ui.cfg.current(), Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
         assert_eq!(b.code, None, "кода для второй машины такой карточке не дают: неизвестно даже, что она делает");
         assert_eq!(b.code_note, Some(ROLE_UNKNOWN_NOTE), "и причина названа там, где человек ищет код");
         ui.cfg.current_mut().role = "accept".into();
@@ -10680,8 +10640,7 @@ mod tests {",
     /// что у `base_fields_note`), и не врёт, будто код есть.
     #[test]
     fn a_card_without_a_code_yet_says_how_to_get_one() {
-        let b = accepting_block(&crate::cfg::Cfg::default(), &accepting_card(), None, Some(&[]), &Agents::default())
-            .expect("блок есть и без кода");
+        let b = accepting_block(&accepting_card(), None, Some(&[]), &Agents::default()).expect("блок есть и без кода");
         assert_eq!(b.code, None);
         assert_eq!(b.code_note, None, "кода ещё нет — и слов об этом тоже: кнопка подвала называет себя сама");
         assert_eq!(b.enrolled, "");
@@ -10700,16 +10659,15 @@ mod tests {",
     /// нет»: первое было бы прежним утверждением, которое как раз и прятало от человека весь круг знакомства с агентом.
     #[test]
     fn a_code_for_the_other_machine_goes_to_whoever_can_hand_it_over() {
-        let cfg = crate::cfg::Cfg::default();
         // Зовущая с базой ЗДЕСЬ — пара B со стороны владельца: код у неё есть, и перевыпуск тоже.
         let owner_dials = Connection { mode: "tunnel".into(), role: "dial".into(), ..Default::default() };
-        let hers = accepting_block(&cfg, &owner_dials, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        let hers = accepting_block(&owner_dials, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
         assert!(hers.code.is_some(), "владелец базы выдаёт код, даже когда звонит сам: без него стороне неоткуда взять право");
         assert_eq!(hers.code_note, None, "и причины «кода не будет» у неё нет вовсе");
         assert!(!hers.pastes_grant, "грамоту он выдаёт, а не вставляет");
         // «Всё на одной машине»: второй стороны нет вовсе — ни кода, ни перевыпуска.
         let alone = Connection { mode: "local".into(), role: "accept".into(), ..Default::default() };
-        let b = accepting_block(&cfg, &alone, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        let b = accepting_block(&alone, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
         assert_eq!(b.code, None, "на одной машине кода для второй машины не рисуют");
         assert_eq!(b.reissue, None, "и перевыпускать ей нечего");
         // Слова говорятся ТОЛЬКО там, где у карточки нет поля вставки (Important 3 ревью): у зовущей они стояли бы прямо над тем
@@ -10724,7 +10682,7 @@ mod tests {",
         // А база на ТОМ компьютере у зовущей карточки — ни кода, ни агентов, ни блока: пускать к чужой базе нельзя никого
         // (решение владельца «только владелец базы пускает»), и предлагать тут нечего.
         let there = Connection { mode: "tunnel".into(), role: "dial".into(), base_here: false, ..Default::default() };
-        assert!(accepting_block(&cfg, &there, Some("КОД"), Some(&[]), &Agents::default()).is_none());
+        assert!(accepting_block(&there, Some("КОД"), Some(&[]), &Agents::default()).is_none());
     }
 
     /// Задача 5 работы 7.12, шаг 0: **пустить агента можно только к СВОЕЙ базе** (решение владельца 7.12, дословно: «только
@@ -10792,7 +10750,7 @@ mod tests {",
         let short = crate::enroll::short_key(&key.to_string());
         let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
         let agents = Agents { waiting: Some(key), ..Default::default() };
-        let b = accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &agents).expect("блок есть");
+        let b = accepting_block(&alone, None, Some(&[]), &agents).expect("блок есть");
         let [AgentRow::Waiting { key: shown, text }] = &b.agents[..] else {
             panic!("ждущий агент обязан дать строку в окне: {:?}", b.agents)
         };
@@ -10875,7 +10833,7 @@ mod tests {",
         assert!(e.agent_waiting, "стук агента обязан дойти до строки списка");
         assert!(!e.waiting, "и это ДРУГОЙ признак: карточки у заявки агента нет вовсе");
         // Строка списка: слово и место.
-        assert_eq!(link::row(&ui.cfg, ui.cfg.current(), true, None, &e).state, "ждёт разрешения");
+        assert_eq!(link::row(ui.cfg.current(), true, None, &e).state, "ждёт разрешения");
         assert!(link::waits_for_answer(None, &e), "и строка идёт первой");
         // Экран вопроса: он и есть ответ, и он один (`asking_now`).
         let (r, others, _) = asking_now(&ui, &en).expect("вопрос обязан встать на экран");
@@ -10886,7 +10844,7 @@ mod tests {",
 
         // **Второго «Разрешить» в карточке НЕТ** (закон окна 2): строка ждущего читается, кнопки у неё нет.
         let agents = Agents { waiting: Some(key), ..Default::default() };
-        let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
+        let block = accepting_block(ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
         assert!(matches!(block.agents[..], [AgentRow::Waiting { .. }]), "строка стука в карточке на месте: {:?}", block.agents);
         assert!(!block.agents[0].has_button(), "а кнопки у неё быть не должно: действие живёт в подвале");
 
@@ -10932,7 +10890,7 @@ mod tests {",
             live: vec![busy],
             ..Default::default()
         };
-        let b = accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &agents).expect("блок есть");
+        let b = accepting_block(&alone, None, Some(&[]), &agents).expect("блок есть");
         let [AgentRow::Allowed { who: first, text: quiet }, AgentRow::Allowed { who: second, text: working }] = &b.agents[..] else {
             panic!("две строки разрешённых агентов: {:?}", b.agents)
         };
@@ -10979,7 +10937,7 @@ mod tests {",
                 crate::gui::reread_agent_key(cx, now);
                 let ui = cx.global::<Ui>();
                 let agents = agents_now(ui, &d, crate::gui::enrollment(cx), ui.cfg.current(), now);
-                let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
+                let block = accepting_block(ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
                 let [row] = &block.agents[..] else {
                     panic!("одна строка одобренного клиента: {:?}", block.agents)
                 };
@@ -11064,7 +11022,7 @@ mod tests {",
                 crate::gui::reread_agent_key(cx, now);
                 let ui = cx.global::<Ui>();
                 let agents = agents_now(ui, &d, crate::gui::enrollment(cx), ui.cfg.current(), now);
-                let block = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
+                let block = accepting_block(ui.cfg.current(), None, Some(&[]), &agents).expect("блок есть");
                 let [row] = &block.agents[..] else {
                     panic!("одна строка одобренного клиента: {:?}", block.agents)
                 };
@@ -11083,27 +11041,26 @@ mod tests {",
     #[test]
     fn the_code_field_names_which_of_the_two_codes_it_shows() {
         let card = accepting_card();
-        let cfg = cfg::Cfg::default();
         let agent = Agents { code: Some("endpointАДРЕС".into()), ..Default::default() };
         let asked_agent = Agents { code_last: true, ..agent.clone() };
 
         // Назвали код машины последним — он и в поле, и подпись про него.
-        let machine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &agent).expect("блок есть").code;
+        let machine = accepting_block(&card, Some("КОД-МАШИНЫ"), Some(&[]), &agent).expect("блок есть").code;
         assert_eq!(machine, Some(Code::Machine("КОД-МАШИНЫ".into())));
         // «Код подключения» — замечание владельца 8.12 («тоже нихрена не понятно. „Код подключения“ может?»): вид назван своим
         // делом, а не адресатом.
         assert_eq!(machine.as_ref().map(Code::label), Some("Код подключения"));
 
         // Назвали код агента — в поле он, и подпись сменилась вместе со значением: разъехаться им негде, вид держит сам тип.
-        let mine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &asked_agent).expect("блок есть").code;
+        let mine = accepting_block(&card, Some("КОД-МАШИНЫ"), Some(&[]), &asked_agent).expect("блок есть").code;
         assert_eq!(mine, Some(Code::Agent("endpointАДРЕС".into())));
         assert_eq!(mine.as_ref().map(Code::label), Some("Код для агента"));
 
         // Второго кода нет — показывается тот, что есть, какой бы вид ни называли последним: пустое поле рядом с живым кодом было
         // бы третьим состоянием, которого у поля не бывает.
-        let only_agent = accepting_block(&cfg, &card, None, Some(&[]), &agent).expect("блок есть").code;
+        let only_agent = accepting_block(&card, None, Some(&[]), &agent).expect("блок есть").code;
         assert_eq!(only_agent, Some(Code::Agent("endpointАДРЕС".into())));
-        let only_machine = accepting_block(&cfg, &card, Some("КОД-МАШИНЫ"), Some(&[]), &Agents { code_last: true, ..Default::default() })
+        let only_machine = accepting_block(&card, Some("КОД-МАШИНЫ"), Some(&[]), &Agents { code_last: true, ..Default::default() })
             .expect("блок есть")
             .code;
         assert_eq!(only_machine, Some(Code::Machine("КОД-МАШИНЫ".into())));
@@ -11111,7 +11068,7 @@ mod tests {",
         // **Перевыпуск не уходит вместе со сменой вида в поле** (Important 1 ревью). Карточка выдаёт код, код жив — значит
         // перевыпустить его есть чем, какой бы вид ни стоял в поле. Прежде кнопка считалась от показанного `Code`, и «Пустить
         // агента» уносило её с собой: в подвале при живом коде пусто, и перевыпустить его становилось нечем до перезапуска.
-        let shown = |a: &Agents, code| accepting_block(&cfg, &card, code, Some(&[]), a).expect("блок есть");
+        let shown = |a: &Agents, code| accepting_block(&card, code, Some(&[]), a).expect("блок есть");
         assert_eq!(shown(&agent, Some("КОД-МАШИНЫ")).reissue, Some("Выдать новый код"), "код машины в поле — подпись без вида");
         let under_agent = shown(&asked_agent, Some("КОД-МАШИНЫ")).reissue;
         assert_eq!(under_agent, Some("Выдать новый код подключения"), "в поле код агента — кнопка обязана назвать вид");
@@ -11128,7 +11085,7 @@ mod tests {",
         // А карточке, у которой база на ТОМ компьютере, код агента не показывают даже когда дверь стоит ради соседней карточки:
         // пускать агента она не вправе, и показать ему код значило бы пригласить в чужую базу.
         let there = Connection { base_here: false, ..accepting_card() };
-        let b = accepting_block(&cfg, &there, None, Some(&[]), &asked_agent).expect("блок есть");
+        let b = accepting_block(&there, None, Some(&[]), &asked_agent).expect("блок есть");
         assert_eq!(b.code, None, "кода агента у чужой базы не бывает");
         assert!(b.agents.is_empty(), "и агентских строк тоже: разрешать ей некого");
     }
@@ -11142,12 +11099,7 @@ mod tests {",
     fn the_single_machine_card_has_a_place_for_agents() {
         let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
         assert_eq!(cfg::Combo::of(&alone), cfg::Combo::Alone, "тест про сочетание 1, а оно получилось другим");
-        let groups = card_view(
-            &alone,
-            cfg::shown_fields(&alone),
-            accepting_block(&cfg::Cfg::default(), &alone, None, Some(&[]), &Agents::default()),
-            None,
-        );
+        let groups = card_view(&alone, cfg::shown_fields(&alone), accepting_block(&alone, None, Some(&[]), &Agents::default()), None);
         assert!(
             groups.iter().any(|g| matches!(g, Group::Accepting(_))),
             "группе разрешений в карточке «всё на одной машине» быть обязано: больше агента показать негде"
@@ -11351,7 +11303,7 @@ mod tests {",
 
                 // И карточка больше не велит передавать то, чего нет.
                 let ui = cx.global::<Ui>();
-                let b = accepting_block(&ui.cfg, ui.cfg.current(), None, Some(&[]), &Agents::default()).expect("блок есть");
+                let b = accepting_block(ui.cfg.current(), None, Some(&[]), &Agents::default()).expect("блок есть");
                 assert!(b.code.is_none());
                 assert_eq!(b.code_note, None, "«кода пока нет» человек видит по пустому полю и по кнопке, которая так и называется");
             },

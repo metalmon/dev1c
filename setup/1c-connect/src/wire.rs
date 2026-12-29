@@ -769,6 +769,48 @@ pub struct BaseFields {
     pub write: bool,
 }
 
+/// **Секрет на проводе — тип, который НЕ УМЕЕТ печататься** (находка ревью 6.2б: корень инварианта).
+///
+/// Правило дерева про секреты в журнале было и раньше, но держалось оно вниманием зовущих: имя пришедшего кадра берут у `named`, а
+/// не у `{:?}`, «иначе `Msg::Enroll` напечатает секрет» (`enroll::out_of_turn`). Внимание — не мера: `{said:?}` уже стоял двумя
+/// строками в пробах, а ближайший живой прогон просит присылать журналы целиком. Теперь невыразимость стоит у самого значения:
+/// печатать секрет нечем, какой бы `{:?}` или `{:#?}` на него ни навели, и это распространяется на всякое новое поле этого типа.
+///
+/// **На провод он уезжает голой строкой** (`serde(transparent)`): форма кадра не менялась ни на байт, и старые комплекты читают его
+/// как прежде.
+///
+/// `PartialEq` здесь обычное: сравнение секретов постоянным временем — дело того, кто их сверяет (`enrolled::constant_time_eq` у
+/// отпечатков), а этот тип только возит строку от кадра до разбора.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<не печатается>")
+    }
+}
+
+impl Secret {
+    /// Строка секрета — тому, кто его РАЗБИРАЕТ (`enroll::decode_secret`). Наружу ничего другого этот тип не отдаёт: ни `Display`,
+    /// ни `Debug` у него нет, и чтобы секрет попал в текст, его придётся достать отсюда руками — то есть нарочно.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(s: String) -> Secret {
+        Secret(s)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(s: &str) -> Secret {
+        Secret(s.to_string())
+    }
+}
+
 /// Управляющие сообщения. Имена на проводе латиницей, как в таблице спеки.
 ///
 /// Тег внутри объекта (`{"msg":"hello",…}`), а не снаружи: так кадр читается
@@ -800,7 +842,7 @@ pub enum Msg {
     HelloOk { proto: u32, bases: Vec<BaseBrief>, ceiling: Ceiling },
     /// Пришёл с тикетом, прошу зачислить.
     Enroll {
-        ticket_secret: String,
+        ticket_secret: Secret,
         says_name: SaysName,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<BaseFields>,
@@ -824,7 +866,7 @@ pub enum Msg {
         /// **В журнал этот кадр не пишется НИКОГДА** — тем же правилом и по той же причине, что `Enroll`: `Debug` напечатал бы
         /// секрет целиком, и потому имя пришедшего кадра берут у `named`, а не у `{:?}` (`enroll::out_of_turn`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ticket_secret: Option<String>,
+        ticket_secret: Option<Secret>,
     },
     /// Человек отказал. Это исход, а не ошибка; зовущая сама не повторяет.
     EnrollNo(Refuse),
@@ -1199,6 +1241,33 @@ mod tests {
         ]
     }
 
+    /// **Секрет не печатается НИ ОДНИМ видом печати — ни коротким, ни развёрнутым** (находка ревью 6.2б: корень инварианта).
+    ///
+    /// Чем куплено: правило «кадр с секретом в журнал не пишется никогда» держалось вниманием зовущих — имя пришедшего кадра брали
+    /// у `named`, а не у `{:?}` (`enroll::out_of_turn`, там и сказано: «иначе `Msg::Enroll` напечатает секрет»). Внимание — не мера:
+    /// `{said:?}` уже стоял в пробах, и первым же человеческим действием по задаче 6.2б стала просьба прислать журналы целиком.
+    /// Теперь печатать нечем самому значению (`wire::Secret`), и это распространяется на оба кадра разом.
+    ///
+    /// Проверяются ОБА вида форматирования: `{:#?}` в этом дереве пишут редко, но именно он уходит в текст паники целиком, а
+    /// невыразимость, закрытая наполовину, — не невыразимость.
+    ///
+    /// И форма кадра при этом прежняя: секрет уезжает на провод голой строкой (`serde(transparent)`), иначе старые комплекты
+    /// перестали бы читать заявку.
+    #[test]
+    fn a_secret_on_the_wire_never_shows_up_in_any_debug() {
+        let secret = "deadbeefdeadbeef";
+        let enroll = Msg::Enroll { ticket_secret: secret.into(), says_name: "Ромашка".into(), base: None };
+        let ok = Msg::EnrollOk { base: None, ticket_secret: Some(secret.into()) };
+        for msg in [&enroll, &ok] {
+            for printed in [format!("{msg:?}"), format!("{msg:#?}")] {
+                assert!(!printed.contains(secret), "секрет кадра не печатается ни одним видом: {printed}");
+            }
+        }
+        // А на проводе он прежний — голой строкой, не объектом: форма кадра не менялась ни на байт.
+        let json = serde_json::to_value(&enroll).expect("заявка печатается в json");
+        assert_eq!(json["ticket_secret"], secret, "на провод секрет уезжает как был: {json}");
+    }
+
     #[tokio::test]
     async fn a_frame_survives_the_round_trip() {
         for msg in every_message() {
@@ -1546,7 +1615,7 @@ mod tests {
         // Длина берётся полем, которое НЕ чистится по пределу: текст отказа
         // теперь тип и мегабайта в себе не держит (`SaysWhy`), а секрет тикета
         // — обычная строка, и собственная ошибка в ней возможна.
-        let huge = Msg::Enroll { ticket_secret: "a".repeat(LIMIT + 1), says_name: "Ромашка".into(), base: None };
+        let huge = Msg::Enroll { ticket_secret: "a".repeat(LIMIT + 1).into(), says_name: "Ромашка".into(), base: None };
         let mut wire: Vec<u8> = Vec::new();
         let no = Frame::write(&mut wire, &huge).await.unwrap_err();
         assert_eq!(no.code, code::OVERFLOW);

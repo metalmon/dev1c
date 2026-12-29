@@ -1878,7 +1878,7 @@ where
     };
 
     // Шаг третий: проверка МОЛЧА. Человека здесь нет и быть не должно.
-    let Some(secret) = decode_secret(&ticket_secret) else {
+    let Some(secret) = decode_secret(ticket_secret.as_str()) else {
         return said_and_not_enrolled(w, Refuse::new(code::TICKET_FOREIGN, FOREIGN_TEXT)).await;
     };
     // **Спрашивается КНИГА ДОСТУПА, и спрашивается НЕПОРТЯЩЕ** (задача 3: код — недородившееся
@@ -2073,7 +2073,7 @@ where
                 // пока человек думает.
                 Side::WithBase => given(card.id()),
             };
-            write_msg(w, &Msg::EnrollOk { base: said, ticket_secret: grant }).await?;
+            write_msg(w, &Msg::EnrollOk { base: said, ticket_secret: grant.map(crate::wire::Secret::from) }).await?;
             Ok(Outcome::Enrolled(base))
         }
         Decision::Deny => {
@@ -2198,9 +2198,11 @@ where
     let mine = base;
     let enroll = Msg::Enroll {
         // Секрет уезжает hex-ом — тем же видом, в каком он лежал в коде
-        // тикета. Сам `Msg::Enroll` в журнал не пишется НИКОГДА: его `Debug`
-        // напечатал бы секрет целиком.
-        ticket_secret: hex::encode(&*ticket.secret),
+        // тикета. Напечатать его `Debug` кадра больше НЕ МОЖЕТ: поле несёт
+        // `wire::Secret`, у которого печати нет вовсе (там весь довод;
+        // прежде это держалось вниманием зовущих, и ревью 6.2б показало,
+        // что внимание — не мера).
+        ticket_secret: hex::encode(&*ticket.secret).into(),
         says_name: says_name.into(),
         // Поля базы едут от той стороны, у которой база: в паре A это принимающая, и сказать нам нечего (`None`); в паре B база
         // здесь, и её поля — единственное, откуда та сторона их узнает (`Cards::pile`, ветка `WithBase`).
@@ -2242,7 +2244,9 @@ where
             theirs,
             // **Грамота едет наверх как есть, а гасит её зовущий** (задача 6.2б): у этой функции нет ни каталога состояния, ни
             // книги — она только разговор. Гашение живёт там же, где и выдача прав в паре A, и зовом тем же (`access::redeem`).
-            given: ticket_secret,
+            // Секрет уходит наверх строкой: `Ended` — наш собственный исход, и печать его закрыта своим рукописным `Debug`
+            // (тот же довод и та же мера, что у `wire::Secret`, только с другой стороны — у типа кадра).
+            given: ticket_secret.map(|s| s.as_str().to_string()),
         }),
         // Исход, а не ошибка: сами не повторяем.
         Msg::EnrollNo(no) => Ok(Ended { outcome: Outcome::NotEnrolled(no), theirs, given: None }),
@@ -2521,9 +2525,10 @@ const ALREADY_ANSWERED: &str = "Эта заявка уже получила от
 /// **Обе ветви, где эти слова уходят на провод, сегодня недостижимы** — карточку на принимающей половине называет сам код, а в
 /// паре B гасит грамоту зовущий и говорит о ней своим журналом. Слова всё равно свои: недостижимость — довод, опирающийся на
 /// ОТСУТСТВИЕ, и живёт он ровно до того, кто это отсутствие заполнит.
-const OTHER_CARD_TEXT: &str = "Код выдан по другому соединению на том компьютере.\nДоступ по нему не выдан: гасится код только \
-                               там, куда его выдали.\nПредъявите его по тому соединению, для которого он выдан, либо попросите \
-                               новый.";
+/// Слова — из словаря замысла, и «соединения» в них нет: это слово умершей модели, запрещённое даже в сообщениях о беде файла
+/// (заголовок `access.rs`). Соседи того же файла говорят «карточка» (`NO_CARD_TEXT`, `NOT_ENROLLED_TEXT`), и этот говорит так же.
+const OTHER_CARD_TEXT: &str = "Код выдан для другой карточки того компьютера.\nДоступ по нему не выдан: код гасится только там, \
+                               куда он выдан.\nПредъявите его по той карточке, для которой он выдан, либо попросите новый.";
 
 const FOREIGN_TEXT: &str = "Код не от этой базы.\nОн не читается как код, выданный этой программой.\nПопросите новый код у того, кто вас \
                             подключает.";
@@ -2687,13 +2692,6 @@ mod tests {
         d
     }
 
-    /// Адрес узла для звонка внутри процесса — петля и свой порт.
-    ///
-    /// Довод тот же, что у одноимённого помощника в `node.rs`: iroh кладёт
-    /// петлю в адрес узла только когда других интерфейсов нет вовсе, а на
-    /// рабочей машине звонок пошёл бы на свой же адрес в локальной сети, то
-    /// есть через брандмауэр. Это проверяло бы настройки Windows, а не наш
-    /// разговор.
     /// **Грамота не светится в `{:?}` исхода — ни в журнале, ни в тексте паники** (находка ревью 6.2б).
     ///
     /// Чем опасен случай: грамота — секрет, впускающий в чужую базу, и ближайшее же человеческое действие по этой задаче просит
@@ -2723,6 +2721,13 @@ mod tests {
         None
     }
 
+    /// Адрес узла для звонка внутри процесса — петля и свой порт.
+    ///
+    /// Довод тот же, что у одноимённого помощника в `node.rs`: iroh кладёт
+    /// петлю в адрес узла только когда других интерфейсов нет вовсе, а на
+    /// рабочей машине звонок пошёл бы на свой же адрес в локальной сети, то
+    /// есть через брандмауэр. Это проверяло бы настройки Windows, а не наш
+    /// разговор.
     fn by_loopback(node: &Node) -> EndpointAddr {
         let port = node
             .endpoint()
@@ -3538,7 +3543,8 @@ mod tests {
         // Доводим разговор до `enroll_wait` — и бросаем трубку.
         Frame::write(&mut w, &hello_from("Разработчик")).await.unwrap();
         assert!(matches!(Frame::read(&mut r).await, Ok(Msg::HelloOk { .. })), "принимающая обязана была ответить hello_ok");
-        let enroll = Msg::Enroll { ticket_secret: hex::encode(&*ticket.secret), says_name: "Разработчик".into(), base: None };
+        let enroll =
+            Msg::Enroll { ticket_secret: hex::encode(&*ticket.secret).into(), says_name: "Разработчик".into(), base: None };
         Frame::write(&mut w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut r).await, Ok(Msg::EnrollWait)), "пока человек думает, обязан прийти enroll_wait");
         drop(r);
@@ -4018,7 +4024,8 @@ mod tests {
         assert!(bases.is_empty(), "зачислений по этой карточке ещё нет: {bases:?}");
         assert_eq!(*ceiling, Ceiling::Full, "своё слово о потолке принимающая объявляет — в паре B складывать будет звонящий");
 
-        let enroll = Msg::Enroll { ticket_secret: code, says_name: "Заказчик".into(), base: Some(their_base("theirs", true)) };
+        let enroll =
+            Msg::Enroll { ticket_secret: code.into(), says_name: "Заказчик".into(), base: Some(their_base("theirs", true)) };
         Frame::write(&mut their_w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut their_r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
         let answered = Frame::read(&mut their_r).await;
@@ -4066,7 +4073,7 @@ mod tests {
         Frame::write(&mut talk.w, &hello).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::HelloOk { .. })), "обязан прийти hello_ok");
         // Заявка без базы — то, что присылает сборка, не знающая пары B.
-        let enroll = Msg::Enroll { ticket_secret: secret_hex.clone(), says_name: "Заказчик".into(), base: None };
+        let enroll = Msg::Enroll { ticket_secret: secret_hex.clone().into(), says_name: "Заказчик".into(), base: None };
         Frame::write(&mut talk.w, &enroll).await.unwrap();
         let heard = tokio::time::timeout(WAIT, Frame::read(&mut talk.r)).await.expect("отказ не пришёл в срок");
         let Ok(Msg::Refuse(no)) = &heard else { panic!("ждали отказ словами: {heard:?}") };
@@ -4119,7 +4126,7 @@ mod tests {
             assert!(bases.is_empty(), "{name}: чужая куча в список баз не попадает: {bases:?}");
             let enroll =
                 Msg::Enroll {
-                    ticket_secret: code.unwrap(), says_name: "Та сторона".into(), base: Some(their_base("theirs", true))
+                    ticket_secret: code.unwrap().into(), says_name: "Та сторона".into(), base: Some(their_base("theirs", true))
                 };
             Frame::write(&mut talk.w, &enroll).await.unwrap();
             let heard = tokio::time::timeout(WAIT, Frame::read(&mut talk.r)).await.expect("отказ не пришёл в срок");
@@ -4169,7 +4176,7 @@ mod tests {
         };
         Frame::write(&mut talk.w, &hello).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::HelloOk { .. })), "обязан прийти hello_ok");
-        let enroll = Msg::Enroll { ticket_secret: secret_hex, says_name: "Разработчик".into(), base: None };
+        let enroll = Msg::Enroll { ticket_secret: secret_hex.into(), says_name: "Разработчик".into(), base: None };
         Frame::write(&mut talk.w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
         let answered = Frame::read(&mut talk.r).await;
@@ -4234,7 +4241,7 @@ mod tests {
 
         Frame::write(&mut talk.w, &hello_from("Разработчик")).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::HelloOk { .. })), "обязан прийти hello_ok");
-        let enroll = Msg::Enroll { ticket_secret: secret_hex, says_name: "Разработчик".into(), base: None };
+        let enroll = Msg::Enroll { ticket_secret: secret_hex.into(), says_name: "Разработчик".into(), base: None };
         Frame::write(&mut talk.w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
         assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::EnrollOk { .. })), "человек разрешил, обязан прийти enroll_ok");
@@ -4459,7 +4466,8 @@ mod tests {
                 let heard = Frame::read(&mut talk.r).await;
                 let Ok(Msg::HelloOk { bases, .. }) = &heard else { panic!("ждали hello_ok: {heard:?}") };
                 assert!(bases.is_empty(), "отложенная карточка в список баз не попадает: {bases:?}");
-                let enroll = Msg::Enroll { ticket_secret: secret.clone().unwrap(), says_name: "Разработчик".into(), base: None };
+                let enroll =
+                    Msg::Enroll { ticket_secret: secret.clone().unwrap().into(), says_name: "Разработчик".into(), base: None };
                 Frame::write(&mut talk.w, &enroll).await.unwrap();
             }
             let heard = tokio::time::timeout(WAIT, Frame::read(&mut talk.r)).await.expect("отказ не пришёл в срок");
@@ -4835,7 +4843,7 @@ mod tests {
 
         Frame::write(&mut their_w, &hello_from("Разработчик")).await.unwrap();
         assert!(matches!(Frame::read(&mut their_r).await, Ok(Msg::HelloOk { .. })));
-        let enroll = Msg::Enroll { ticket_secret: secret_hex.clone(), says_name: "Разработчик".into(), base: None };
+        let enroll = Msg::Enroll { ticket_secret: secret_hex.clone().into(), says_name: "Разработчик".into(), base: None };
         Frame::write(&mut their_w, &enroll).await.unwrap();
         assert!(matches!(Frame::read(&mut their_r).await, Ok(Msg::EnrollWait)), "первый разговор дошёл до человека");
 
@@ -4864,7 +4872,7 @@ mod tests {
         });
         Frame::write(&mut their_w2, &hello_from("Он же")).await.unwrap();
         assert!(matches!(Frame::read(&mut their_r2).await, Ok(Msg::HelloOk { .. })));
-        let enroll2 = Msg::Enroll { ticket_secret: secret_hex, says_name: "Он же".into(), base: None };
+        let enroll2 = Msg::Enroll { ticket_secret: secret_hex.into(), says_name: "Он же".into(), base: None };
         Frame::write(&mut their_w2, &enroll2).await.unwrap();
         let answered = Frame::read(&mut their_r2).await;
         let Ok(Msg::Refuse(no)) = &answered else {

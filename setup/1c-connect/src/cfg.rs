@@ -827,11 +827,7 @@ impl TryFrom<CfgFile> for Cfg {
         //
         // Что сказать человеку — ДЕЙСТВИЕ, а не диагноз: убрать строку и, если принимать не надо, поставить базу на другом
         // компьютере. Разбор значения — у `role_refused_incoming`, там и замер прежнего смысла.
-        if let Some(name) = connections
-            .iter()
-            .find(|c| c.gone_role.as_ref().is_some_and(role_refused_incoming))
-            .map(|c| c.name.clone())
-        {
+        if let Some(name) = connections.iter().find(|c| c.gone_role.as_ref().is_some_and(role_refused_incoming)).map(|c| c.name.clone()) {
             return Err(format!(
                 "{FILE}: у карточки «{name}» остался ключ `role` — им вы говорили, что эта карточка подключений НЕ принимает. \
                  Программа больше его не читает: кто кому звонит, она определяет сама — звонит тот компьютер, на котором работают \

@@ -1373,9 +1373,30 @@ async fn one_round(
                 say(tx, common::Event::Warn(format!("«{}»: та сторона прислала вместо кода что-то другое", card.name)));
             }
             if let (true, Some(secret)) = (by_code, &secret) {
-                match crate::access::redeem(kit.state(), secret, "", channel.peer(), crate::wire::Side::WithAgents, SystemTime::now()) {
+                // **Карточка едет в гашение доводом, и это ворота всего действия** (задача 6.2б, находка ревью разряда HIGH):
+                // звоним мы по НАЗВАННОЙ карточке, а код `redeem` ищет по отпечатку где угодно в книге. Без этого довода грамота,
+                // выданная по соседней карточке, гасилась бы здесь — и ребро рождалось бы к ЕЁ базе, то есть человек вставил бы код
+                // в одно место, а доступ появился бы к другому. Сверяет это `redeem` под своим замком и до всякой правки.
+                let whose = &card.id;
+                match crate::access::redeem(
+                    kit.state(),
+                    whose,
+                    secret,
+                    "",
+                    channel.peer(),
+                    crate::wire::Side::WithAgents,
+                    SystemTime::now(),
+                ) {
                     // Гашение состоялось — строку больше не предъявляют, и у нас её держать незачем: код одноразовый.
                     Ok(crate::access::Awaiting::Base(_)) => {}
+                    Ok(crate::access::Awaiting::OtherCard) => say(
+                        tx,
+                        common::Event::Warn(format!(
+                            "«{}»: та сторона предъявила код, выданный по другой карточке — доступ по нему не выдан. Вставьте его \
+                             там, куда он выдан, либо выдайте новый код здесь",
+                            card.name
+                        )),
+                    ),
                     Ok(crate::access::Awaiting::Expired) => say(
                         tx,
                         common::Event::Warn(format!("«{}»: код, который вы выдали той стороне, просрочен — выдайте новый", card.name)),
@@ -2202,8 +2223,20 @@ async fn answering(
         let (send, recv) = control.halves();
         // **Грамоту владельцу базы спрашивает карточка, и спрашивает её запас вставленных строк** (задача 6.2б): в паре B код
         // выдаёт тот, у кого база, вводит его человек здесь, а предъявляет его разговор — своей рукой этой стороне дозваниваться
-        // нечем. Срок строки меряет сам запас (`Given::secret_of` → `Ticket::alive`), и второй меры срока здесь не заводится.
-        let grant = |card: &crate::cfg::CardId| given.secret_of(card, SystemTime::now());
+        // нечем. Срок строки меряет сам запас (`Given::to` → `Ticket::alive`), и второй меры срока здесь не заводится.
+        //
+        // **Отдаётся она только ТОМУ, кто её выдал** (находка ревью разряда MEDIUM): грамота впускает в чужую базу, и всякий, кто
+        // дозвонился по этой карточке, унёс бы её себе. Сверка — по отпечатку узла, тому же, по которому этому собеседнику и
+        // звонят. Случай «грамота не от него» человеку ГОВОРИТСЯ: молча отданный `None` он прочитал бы как «доступ почему-то не
+        // появился», и чинил бы не то.
+        let grant = |card: &crate::cfg::CardId| match given.to(card, peer, SystemTime::now()) {
+            crate::codes::Grant::Ours(secret) => Some(secret),
+            crate::codes::Grant::Theirs => {
+                say(&tx, common::Event::Warn(crate::codes::GRANT_FROM_ANOTHER.to_string()));
+                None
+            }
+            crate::codes::Grant::None => None,
+        };
         enroll::accept_side_with(first, send, recv, peer, &mut book, &cards, &ours, ask, grant).await
     };
     // **Объявление той стороны снимается с исхода и дальше едет голым** — сказатель тот же один, что у зовущей половины

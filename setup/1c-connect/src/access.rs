@@ -1641,6 +1641,16 @@ pub enum Awaiting {
     Expired,
     /// Такого кода книга не знает: не выдавался, уже введён либо снят вместе с карточкой.
     Unknown,
+    /// **Код настоящий и жив, но выдан он по ДРУГОЙ карточке этой машины** (задача 6.2б, находка ревью разряда HIGH).
+    ///
+    /// Чем куплено: `redeem` ищет ждущую строку по отпечатку кода ГДЕ УГОДНО в книге, а звонят всегда по названной карточке. Без
+    /// этого ответа грамота, выданная на одну базу, гасилась бы во время разговора о другой — и ребро рождалось бы к первой. Ворота
+    /// и действие разошлись бы: человек вставил код в одно место, доступ выдан к другому.
+    ///
+    /// Ответ отдельный, а не `Unknown`, потому что случаи разные у ЧЕЛОВЕКА: «этого кода тут не выдавали» он чинит просьбой о новом,
+    /// а «код не от этой карточки» — тем, что вставит его туда, куда выдавали. Номер базы наружу не едет: называть человеку чужую
+    /// базу номером нечем и незачем.
+    OtherCard,
 }
 
 /// Что нашлось по секрету — внутренний вид `Awaiting`, с местом строки для ввода кода. Наружу место не ездит: оно верно только под
@@ -1965,8 +1975,10 @@ pub fn awaiting(state_dir: &Path, secret: &[u8; 32], now: SystemTime) -> Result<
 /// отдельно от того, кто его пишет.
 ///
 /// Самоназвание и ключ приходят доводом: их знает только разговор, и чистит их тип (`wire::SaysName`) до того, как они сюда дойдут.
+#[allow(clippy::too_many_arguments)]
 pub fn redeem(
     state_dir: &Path,
+    card: &crate::cfg::CardId,
     secret: &[u8; 32],
     says_name: &str,
     key: EndpointId,
@@ -1975,13 +1987,29 @@ pub fn redeem(
 ) -> Result<Awaiting, String> {
     let secret = *secret;
     let says_name = says_name.to_string();
-    mutate(&state_dir.join(FILE), move |file| match locate(file, &secret, now) {
-        Found::At(at, base) if side == crate::wire::Side::WithBase => {
+    let card = card.clone();
+    mutate(&state_dir.join(FILE), move |file| {
+        // **Ворота и действие — ОДНО: код гасится только там, где его база и есть база НАЗВАННОЙ карточки** (задача 6.2б, находка
+        // ревью разряда HIGH; довод целиком у `Awaiting::OtherCard`). Сверка идёт ПОД ТЕМ ЖЕ замком и ДО всякой правки: спроси
+        // зовущий об этом после возврата — ребро к тому мигу уже записано, и отказываться было бы поздно.
+        //
+        // Карточки нет в книге вовсе (записи базы ей не заводили) — тот же ответ: гасить код по карточке, у которой базы нет,
+        // значит выдавать доступ туда, куда не звонили.
+        let ours = file.base.iter().find(|row| row.card == card).map(|row| row.id);
+        let (at, base) = match locate(file, &secret, now) {
+            Found::At(at, base) => (at, base),
+            Found::Expired => return Awaiting::Expired,
+            Found::Unknown => return Awaiting::Unknown,
+        };
+        if ours != Some(base) {
+            return Awaiting::OtherCard;
+        }
+        if side == crate::wire::Side::WithBase {
             // База у НЕЁ: к моей базе эта заявка отношения не имеет, ребра ей не положено, а код израсходован — разговор состоялся.
             file.edge.remove(at);
-            Awaiting::Base(base)
+            return Awaiting::Base(base);
         }
-        Found::At(at, base) => {
+        {
             // Набор берётся у самой строки кода до её замены: второго места, где он записан, нет.
             let allowed = match &file.edge[at] {
                 EdgeRow::Awaited { allowed, .. } => allowed.clone(),
@@ -2014,8 +2042,6 @@ pub fn redeem(
             });
             Awaiting::Base(base)
         }
-        Found::Expired => Awaiting::Expired,
-        Found::Unknown => Awaiting::Unknown,
     })
 }
 
@@ -2294,7 +2320,7 @@ mod tests {
         let base = base_for_test(dir, &c.id());
         let secret = *key.as_bytes();
         issue_code(dir, base, allowed, &secret, SystemTime::now() + std::time::Duration::from_secs(3600)).expect("код стенда выдан");
-        redeem(dir, &secret, "", key, crate::wire::Side::WithAgents, SystemTime::now()).expect("код стенда введён");
+        redeem(dir, &c.id(), &secret, "", key, crate::wire::Side::WithAgents, SystemTime::now()).expect("код стенда введён");
     }
 
     /// Ключ из семени, а не случайный: книге нужен чей-то отпечаток, а какой именно — этим пробам безразлично.
@@ -4110,7 +4136,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         let them = a_key(61);
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода"),
+            redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода"),
             Awaiting::Base(base),
             "ввод называет базу, как и прежде"
         );
@@ -4156,7 +4182,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         // А коду выдано УЖЕ выданного: одно чтение данных и ничего более.
         let secret = a_secret(9);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
-        redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
+        redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
 
         // Книга допуска о ней тоже знает — ровно так и бывает сегодня, пока старый носитель жив: обе записи на одну сторону.
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("книга допуска");
@@ -4195,7 +4221,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
 
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithBase, SystemTime::now()).expect("ввод кода"),
+            redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithBase, SystemTime::now()).expect("ввод кода"),
             Awaiting::Base(base),
             "код опознан и израсходован: разговор состоялся"
         );
@@ -4233,7 +4259,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let them = a_key(67);
         let secret = a_secret(15);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
-        redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
+        redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
         pause_party(&dir, base, them).expect("владелец приостановил доступ");
 
         let paused = live(&dir, &cfg, None, None);
@@ -4246,7 +4272,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         // А новый код — рука владельца: он выдал его заново этой же машине, и ребро рождается с набором нового кода.
         let again = a_secret(16);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &again, still_good()).expect("второй код");
-        redeem(&dir, &again, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод второго кода");
+        redeem(&dir, &card, &again, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод второго кода");
         let back = live(&dir, &cfg, None, None);
         assert_eq!(
             back.can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
@@ -4277,13 +4303,13 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         let first = a_secret(12);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &first, still_good()).expect("первый код");
-        redeem(&dir, &first, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("первый ввод");
+        redeem(&dir, &card, &first, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("первый ввод");
 
         // Перевыдача с ДРУГИМ составом — ровно то, зачем человек жмёт «Выдать новый код».
         let second = a_secret(13);
         let wider = Abilities::from([Ability::ReadData, Ability::WriteData]);
         issue_code(&dir, base, wider.clone(), &second, still_good()).expect("второй код");
-        redeem(&dir, &second, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("второй ввод");
+        redeem(&dir, &card, &second, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("второй ввод");
 
         let book = AccessBook::granted(&dir).expect("после второго ввода книга обязана ЧИТАТЬСЯ, а не отвергаться целиком");
         let parties = book.edges().iter().filter(|e| matches!(e, Edge::Mine { holder: Holder::Party { .. }, .. })).count();
@@ -4315,7 +4341,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let them = a_key(64);
         let secret = a_secret(11);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
-        redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
+        redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
         assert_eq!(
             AccessBook::granted(&dir).expect("книга").can(&Identity::Key(them), base, Ability::ReadData, &Ability::every()),
             Verdict::Yes,
@@ -4359,7 +4385,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let them = a_key(66);
         let secret = a_secret(14);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &secret, still_good()).expect("выдача кода");
-        redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
+        redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
         let mut enrolled = crate::enrolled::Book::open(&dir).expect("книга допуска");
         enrolled.enroll(&card, them, "ноутбук", true, crate::wire::Side::WithAgents, None).expect("вторая власть на месте");
 
@@ -4386,7 +4412,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let second = a_key(69);
         let fresh = a_secret(17);
         issue_code(&dir, base, Abilities::from([Ability::ReadData]), &fresh, still_good()).expect("код второй стороне");
-        redeem(&dir, &fresh, "вторая", second, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод");
+        redeem(&dir, &card, &fresh, "вторая", second, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод");
         enrolled.enroll(&card, second, "вторая", true, crate::wire::Side::WithAgents, None).expect("и запись допуска");
         revoke_party_everywhere(&dir, &mut enrolled, None, &card, second).expect("отзыв одним зовом");
         assert_eq!(
@@ -4414,7 +4440,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let secret = a_secret(8);
         issue_code(&dir, base, allowed.clone(), &secret, still_good()).expect("выдача кода");
         let them = a_key(62);
-        redeem(&dir, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
+        redeem(&dir, &card, &secret, "ноутбук", them, crate::wire::Side::WithAgents, SystemTime::now()).expect("ввод кода");
 
         pause_party(&dir, base, them).expect("приостановка");
         let paused = AccessBook::granted(&dir).expect("книга после приостановки");
@@ -4550,12 +4576,12 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
 
         let base = base_for_test(&dir, &"buh".into());
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", a_key(70), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
+            redeem(&dir, &"buh".into(), &secret, "ноутбук", a_key(70), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
             Awaiting::Base(base),
             "первый ввод обязан назвать базу"
         );
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", a_key(70), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
+            redeem(&dir, &"buh".into(), &secret, "ноутбук", a_key(70), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
             Awaiting::Unknown,
             "второй — тот же ответ, что на небывалый код"
         );
@@ -4576,7 +4602,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base));
         assert_eq!(awaiting(&dir, &secret, SystemTime::now()).unwrap(), Awaiting::Base(base), "повторная проверка — тот же ответ");
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", a_key(71), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
+            redeem(&dir, &"buh".into(), &secret, "ноутбук", a_key(71), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
             Awaiting::Base(base),
             "а ввод гасит"
         );
@@ -4628,7 +4654,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         let later = good_until + Duration::from_secs(1);
         assert_eq!(awaiting(&dir, &secret, later).unwrap(), Awaiting::Expired);
         assert_eq!(
-            redeem(&dir, &secret, "ноутбук", a_key(72), crate::wire::Side::WithAgents, later).unwrap(),
+            redeem(&dir, &"buh".into(), &secret, "ноутбук", a_key(72), crate::wire::Side::WithAgents, later).unwrap(),
             Awaiting::Expired,
             "и ввод по нему не впускает"
         );
@@ -4642,7 +4668,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         issue(&dir, "buh", &real, still_good());
 
         assert_eq!(
-            redeem(&dir, &a_secret(10), "ноутбук", a_key(73), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
+            redeem(&dir, &"buh".into(), &a_secret(10), "ноутбук", a_key(73), crate::wire::Side::WithAgents, SystemTime::now()).unwrap(),
             Awaiting::Unknown
         );
         assert_eq!(
@@ -4797,7 +4823,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
             let issued = crate::codes::issue(&kit, &cfg, None, &codes, "Бухгалтерия", true).expect("код выдан");
             let ticket = crate::ticket::Ticket::from_code(&issued.code).expect("код разобран обратно");
             // А вручает набор ввод кода — тем же одним актом, каким сторона рождается в продукте.
-            redeem(dir.path(), &ticket.secret, "Ромашка", a_key(3), crate::wire::Side::WithAgents, SystemTime::now())
+            redeem(dir.path(), &cfg.current().id(), &ticket.secret, "Ромашка", a_key(3), crate::wire::Side::WithAgents, SystemTime::now())
                 .expect("ввод кода");
             AccessBook::granted(dir.path())
                 .expect("книга рёбер стенда")

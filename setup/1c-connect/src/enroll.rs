@@ -1893,6 +1893,11 @@ where
         },
         Ok(Awaiting::Expired) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_EXPIRED, EXPIRED_TEXT)).await,
         Ok(Awaiting::Unknown) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_SPENT, UNKNOWN_TEXT)).await,
+        // **Непортящая проверка карточки не называет и ответить этим не может** (задача 6.2б): она ищет код по отпечатку, а карточку
+        // по нему же и находит строкой ниже — сверять ей не с чем. Ответ этот рождает только гашение (`access::redeem`), и
+        // недостижимая ветвь стоит здесь потому, что `_` в этом разборе запрещён: новый ответ книги обязан уронить сборку тут, а не
+        // проехать молча.
+        Ok(Awaiting::OtherCard) => return said_and_not_enrolled(w, Refuse::new(code::TICKET_FOREIGN, FOREIGN_TEXT)).await,
         // Третий случай, и он НЕ про код: книгу не удалось прочитать. Той
         // стороне — короткие слова без путей, нам — `Err`, чтобы журнал
         // покраснел: советовать человеку просить новый код, когда беда в
@@ -2005,8 +2010,12 @@ where
             // **Ввод кода РОЖДАЕТ ребро стороны** (задача 6.2): недородившееся ребро становится ребром этого ключа и уносит с
             // собой тот набор прав, с которым код был выдан. Прежде здесь гасился код, а сторону вписывал соседний носитель
             // следующим вызовом — две записи, и между ними щель.
-            let gone = match crate::access::redeem(book.state(), &secret, says_name.as_str(), peer, side, SystemTime::now()) {
+            // Карточка приезжает в гашение доводом, и это та самая, по которой код и нашёлся (`cards.by_base` выше): сверку
+            // «код от этой карточки» `redeem` делает под своим замком заново (задача 6.2б, находка ревью). Здесь она сойтись
+            // обязана всегда — карточку назвал сам код, — и несошедшаяся значит, что книгу между двумя чтениями переписали.
+            let gone = match crate::access::redeem(book.state(), card.id(), &secret, says_name.as_str(), peer, side, SystemTime::now()) {
                 Ok(Awaiting::Base(_)) => None,
+                Ok(Awaiting::OtherCard) => Some(Refuse::new(code::TICKET_FOREIGN, FOREIGN_TEXT)),
                 // Срок мог выйти ровно здесь: между проверкой и этой строкой стоит решение
                 // человека, а оно длится минуты (`DECISION`).
                 Ok(Awaiting::Expired) => Some(Refuse::new(code::TICKET_EXPIRED, EXPIRED_TEXT)),
@@ -3271,6 +3280,7 @@ mod tests {
                 let code = ticket.to_code();
                 crate::access::redeem(
                     book.state(),
+                    &"b1".into(),
                     &secret_of(&code),
                     "ноутбук",
                     iroh::SecretKey::from_bytes(&[74; 32]).public(),

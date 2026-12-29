@@ -2486,6 +2486,22 @@ mod tests {
         the_circle(agents, base, said)
     }
 
+    /// Дописать стенду ВТОРУЮ карточку с базой здесь. Нужна она ровно одной пробе — той, что меряет грамоту, выданную по СОСЕДНЕЙ
+    /// карточке: без двух баз у владельца расхождение «ворота и действие» невыразимо.
+    ///
+    /// Дописывать можно и после подъёма стенда: настройки перечитываются на КАЖДЫЙ разговор и на каждый вопрос двери
+    /// (`peer::Machine::read`, `door::settings`), своего снимка ни у одного из них нет.
+    fn a_second_card(stand: &Stand, name: &str) {
+        let mut cfg = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда");
+        let mut second = cfg.current().clone();
+        second.name = name.into();
+        second.base_path = stand._dir.path().join(format!("{name}.1CD")).display().to_string();
+        cfg.connections.push(second);
+        let store = crate::secrets::Store::file(&stand._dir.path().join("secrets"));
+        let text = cfg.render(&store).expect("настройки напечатались");
+        std::fs::write(stand.kit.state_path(crate::cfg::FILE), text).expect("настройки записались");
+    }
+
     /// Стороны, которым что-то выдано по базе этого стенда, — отпечатками. Опрос, а не один взгляд: ребро ложится в файл ПОСЛЕ
     /// того, как дверь ответила звонящему (`peer::one_round` — `told.tell` стоит раньше гашения), и одна проверка застала бы миг до
     /// записи. Вызовам это не щель: учёт живого разговора, без которого допуска нет, заводится ещё позже.
@@ -3320,6 +3336,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(whose.contains(&them), "сторона пары B записана ребром, рождённым гашением кода владельца: {whose:?}");
+    }
+
+    /// **Грамота, выданная по ОДНОЙ карточке, не гасится звонком по ДРУГОЙ** (задача 6.2б, находка ревью разряда HIGH).
+    ///
+    /// Чем опасен случай: `access::redeem` ищет ждущую строку по отпечатку кода ГДЕ УГОДНО в книге, а звонят всегда по названной
+    /// карточке. Без сверки грамота, выданная на базу «Торговля», гасилась бы во время разговора о «Ромашке» — и ребро рождалось бы
+    /// к «Торговле». Ворота и действие расходятся: человек вставил код в одно место, а доступ выдан к другому.
+    ///
+    /// **Круг показывает беду ЧЕЛОВЕКА, а не правильность `redeem`:** владелец выдаёт код по соседней карточке, та сторона
+    /// вставляет его, звонок идёт по первой — и проверяется, что доступа не появилось НИ К ОДНОЙ базе, а код остался цел. Цел он
+    /// обязан быть по тому же правилу: не сошлось — не трогать, иначе человек потерял бы грамоту, ничего не получив.
+    #[test]
+    fn a_grant_for_one_card_is_not_redeemed_by_a_call_on_another() {
+        let agents = a_stand("grant-other-agents", "accept", false);
+        let base = a_stand("grant-other-base", "dial", true);
+        a_second_card(&base, "Торговля");
+
+        // Владелец выдаёт код по СОСЕДНЕЙ карточке — той, по которой звонить не будет.
+        let issued = ask_at(&base.name, Ask::Code { card: Some("Торговля".into()) });
+        let Ok(Answer::Code(Ok(grant))) = issued else {
+            panic!("код по соседней карточке обязан выдаться: {issued:?}")
+        };
+        let theirs = crate::cfg::Cfg::load_unchecked(&agents.kit).expect("настройки стороны").current().id();
+        agents.peer.code_given(&theirs, &grant.code).expect("та сторона вставила код");
+
+        // А звонит по «Ромашке». Разговор состоится — он о зачислении, а не о праве.
+        let outcome = the_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг пары B состоялся: {outcome:?}");
+
+        let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        for name in ["Ромашка", "Торговля"] {
+            let card = crate::cfg::CardId::from_name(name);
+            for _ in 0..12 {
+                let whose = parties_of(&base, &card);
+                assert!(!whose.contains(&them), "«{name}»: ребро выдано по коду, предъявленному в разговоре о другой карточке: {whose:?}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        // И код не израсходован: не сошлось — не трогать. Иначе человек остался бы без грамоты и без доступа разом.
+        let ticket = crate::ticket::Ticket::from_code(&grant.code).expect("код разобран обратно");
+        let still = crate::access::awaiting(base.kit.state(), &ticket.secret, std::time::SystemTime::now());
+        assert!(matches!(still, Ok(crate::access::Awaiting::Base(_))), "код остался цел и ждёт своей карточки: {still:?}");
     }
 
     /// **Звонок БЕЗ грамоты прав не выдаёт — ни одного** (задача 6.2б, обратная половина соседней пробы).

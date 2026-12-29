@@ -805,11 +805,12 @@ impl TryFrom<CfgFile> for Cfg {
         //
         // Отказ живёт в `read_notes`, а не в `Err`, нарочно: командной строке находки разбора — отказ (`Cfg::load`), а ОКНО их
         // терпит и произносит (`load_unchecked`). Запри и окно — человеку негде будет прочитать, что именно чинить.
-        let forbidding: Vec<String> = std::iter::once((String::new(), f.write.as_deref()))
-            .chain(connections.iter().map(|c| (c.name.clone(), c.moved_write.as_ref().and_then(toml::Value::as_str))))
-            // Нестроковое значение сюда не доходит: такой ключ не читается всё равно, а гадать за человека, что он имел в виду
-            // таблицей вместо строки, незачем — своей находки ему тут не нужно.
-            .filter(|(_, value)| value.is_some_and(write_forbids))
+        // Корневое значение приводится к тому же виду, каким приезжает слово карточки: правило одно на оба места, и сличать их
+        // двумя выражениями значило бы завести вторую меру там, где фраза человеку одна.
+        let in_root = f.write.as_ref().map(|said| toml::Value::String(said.clone()));
+        let forbidding: Vec<String> = std::iter::once((String::new(), in_root.as_ref()))
+            .chain(connections.iter().map(|c| (c.name.clone(), c.moved_write.as_ref())))
+            .filter(|(_, value)| value.is_some_and(|v| write_forbids(v)))
             .map(|(name, _)| if name.is_empty() { format!("в корне {FILE}") } else { format!("у карточки «{name}»") })
             .collect();
         if !forbidding.is_empty() {
@@ -909,12 +910,10 @@ impl TryFrom<CfgFile> for Cfg {
         }
         // Безвредный остаток: ключ есть, но запрета не несёт. Несущий запрет сюда не попадает — о нём говорит находка разбора выше,
         // а не «можете убрать». Спрашиваются оба места ОДНИМ выражением, тем же, каким о них говорит находка.
-        let gone_write = f
-            .write
-            .as_deref()
-            .into_iter()
-            .chain(connections.iter().filter_map(|c| c.moved_write.as_ref().and_then(toml::Value::as_str)))
-            .any(|w| !write_forbids(w));
+        let gone_write = in_root
+            .iter()
+            .chain(connections.iter().filter_map(|c| c.moved_write.as_ref()))
+            .any(|v| !write_forbids(v));
         Ok(Cfg {
             current,
             connections,
@@ -2785,9 +2784,20 @@ pub fn blocking_undecryptable(cfg: &Cfg) -> Vec<Undecryptable> {
 ///
 /// Запрет — всё, кроме точного `read_write` и пустого: под прежним типом так и было (`read_only`, опечатка, мусор — всё «нельзя»),
 /// и различать их теперь задним числом значило бы догадываться за человека.
-fn write_forbids(value: &str) -> bool {
-    let w = value.trim();
-    w != "read_write" && !w.is_empty()
+///
+/// **Нестроковое значение — ЗАПРЕТ, а не «не понял, значит можно»** (MEDIUM ревью 6.3; довод взят у снятого ныне чтения файла
+/// записи, где он стоял дословно). `write = 1`, `write = true`, таблица вместо строки: человек написал что-то, чего мы не понимаем,
+/// и единственный безопасный вывод — что писать нельзя. **Касается это КАРТОЧКИ**, где значение приезжает `toml::Value` и любой его
+/// вид законен для разбора; в корне нестроковое значение до этой меры не доходит вовсе — там поле строковое, и такой файл
+/// отвергает сам разборщик, то есть фейл-клоузд случается раньше и строже.
+fn write_forbids(value: &toml::Value) -> bool {
+    match value.as_str() {
+        Some(said) => {
+            let w = said.trim();
+            w != "read_write" && !w.is_empty()
+        }
+        None => true,
+    }
 }
 
 /// Что файл НА ДИСКЕ говорит записи — ВСЕ её вопросы к файлу, из ОДНОГО разбора.
@@ -4620,6 +4630,32 @@ EOF
                 "слово о записи не доезжает ни до модели, ни обратно в файл: {printed}"
             );
         }
+    }
+
+    /// **Нестроковое слово о записи у КАРТОЧКИ — запрет, а не «не понял, значит можно».**
+    ///
+    /// Чем опасен случай (MEDIUM ревью 6.3). Уехавший ключ карточки приезжает `toml::Value`, то есть законен в любом виде: `write =
+    /// 1`, `write = true`, таблица. Спроси мера только строку — все они прошли бы мимо находки молча, и человек, написавший что-то
+    /// непонятное вместо запрета, получил бы разрешённую запись без единого слова. Фейл-опен ровно той породы, которую этот план и
+    /// сносит.
+    ///
+    /// **Корень в пробе НЕ перебирается, и это замер, а не пропуск:** там поле строковое, и нестроковое значение отвергает сам
+    /// разборщик toml — отказ случается раньше и строже находки. Проверяется это последней клеткой.
+    #[test]
+    fn a_non_string_word_about_writing_is_a_prohibition() {
+        for said in ["1", "true", "[\"read_only\"]"] {
+            let text = format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = {said}\n");
+            let c: Cfg = toml::from_str(&text).expect("файл разбирается: непонятное значение — не повод не открыть окно");
+            assert_eq!(c.read_notes.len(), 1, "«{said}»: о непонятном значении говорят словами: {:?}", c.read_notes);
+            assert!(!c.gone_write, "«{said}»: это находка, а не сведение «можете убрать»");
+        }
+        // Таблица вместо строки — тот же запрет: разбор её принимает, а понять мы её не можем.
+        let table: Cfg = toml::from_str("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\n\n[connection.write]\nx = 1\n")
+            .expect("таблица в блоке — законный toml");
+        assert_eq!(table.read_notes.len(), 1, "таблица вместо слова — находка: {:?}", table.read_notes);
+        // А в КОРНЕ нестроковое до находки не доходит: поле строковое, и такой файл не читается вовсе.
+        let e = toml::from_str::<Cfg>("write = 1\ncurrent = \"Ромашка\"\n").expect_err("корневое нестроковое — отказ разбора");
+        assert!(format!("{e}").contains("write"), "отказ называет ключ: {e}");
     }
 
     /// Буквально из брифа задачи 3: текущее соединение берётся ИЗ СПИСКА, а

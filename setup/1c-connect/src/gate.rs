@@ -376,6 +376,12 @@ mod tests {
         let why = open(&forbidding).expect("пока запрет лежит в файле, включать нечего");
         assert!(why.contains("запрет записи"), "причина называет, что именно лежит: {why}");
 
+        // 1б. **Нестроковый запрет в КОРНЕ — то же самое, и это замер ревью 6.3:** под прежним строковым полем корня такой файл
+        // не читался вовсе, и обслуживание шло бы по нему после первого же «Сохранить», стеревшего строку.
+        let in_root = read("write = false\ncurrent = \"Buh\"\n\n".to_string() + &card("Buh", ""));
+        assert!(in_root.stale_prohibition, "вводная: нестроковое в корне — запрет, а не беда чтения");
+        assert!(open(&in_root).is_some(), "обслуживание на нём остановлено");
+
         // 2. Безвредный остаток — только сведение «можете убрать», замок открыт.
         let harmless = read(format!("current = \"Buh\"\n\n{}", card("Buh", "write = \"read_write\"")));
         assert!(harmless.gone_write && harmless.read_notes.is_empty(), "вводная: это сведение, а не находка");

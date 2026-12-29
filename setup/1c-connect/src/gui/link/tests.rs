@@ -322,6 +322,60 @@ fn autostart_does_not_enable_while_the_gate_holds() {
 /// меню значка, которого на машине без рабочего стола нет; «нет записи — выключено». Отдай ей власть над `serve`, и подкоманда там
 /// печатала бы «порты … Ctrl+C — отключиться», держала замок и не поднимала ни сеанса, ни публикации, ни моста — МОЛЧА, потому что
 /// `gate` пуст и строке взяться негде. Этот тест падает, если галочка снова начнёт править `serve`.
+/// **На вопрос «можно ли начать обслуживать» в программе ОДИН ответ, и проба держит его на КРУГЕ** (ruling ведущего, второй круг
+/// ревью 6.3).
+///
+/// Чем опасен случай. Решение об обслуживании принимают пять дорог: подкоманда `serve` в обеих сборках, автозапуск окна,
+/// переключатель в окне и пункт лотка. Спрашивай они порознь — разошлись бы на живом человеке, у которого в файле опечатка: одному
+/// отказали бы, другому нет. Все пять спрашивают ОДИН холодный замок (`gate::gate_now`), и проба идёт от ТЕКСТА файла до ответа
+/// обеих дорог, доступных без рабочего стола: самого замка и решения подкоманды `serve`.
+///
+/// Две клетки, и вторая — главная: **опечатка в имени карточки находкой является, а права не снимает**, и обслуживание за неё не
+/// отбирают ни на одной дороге. Первая — запрет записи: отбирают на обеих, и ОДНИМИ словами.
+#[test]
+fn one_answer_about_serving_on_every_road() {
+    use crate::gui::Start;
+    let base = crate::cfg::filled_for_test();
+    let card = |tail: &str| {
+        format!(
+            "[[connection]]\nname = \"Buh\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
+             \"Администратор\"\nproject = {:?}\n{tail}\n",
+            base.current().base_path,
+            base.current().project
+        )
+    };
+    let read = |text: String| toml::from_str::<crate::cfg::Cfg>(&text).expect("окно обязано открыться и на таком файле");
+    // Замок считается тем же выражением, что в продукте, но без похода на диск: всё, за чем надо на диск, у замка доводами.
+    let gate = |cfg: &crate::cfg::Cfg| {
+        crate::gate::cold_gate(
+            cfg,
+            true,
+            true,
+            &common::op::OpState::Done(String::new()),
+            Ok(std::path::Path::new("1cv8.exe")),
+            true,
+            &crate::licence::State::Valid,
+        )
+    };
+
+    // 1. Запрет записи — отбирают на ОБЕИХ дорогах, и слова у отказа одни.
+    let forbidding = read(format!("current = \"Buh\"\n\n{}", card("write = \"read_only\"")));
+    let locked = gate(&forbidding).expect("замок заперт: в файле лежит снятое право");
+    assert_eq!(
+        serving_at_start(Start::Serve, Some(&locked), true),
+        Err(locked.as_str()),
+        "подкоманда отказывает ТЕМИ ЖЕ словами, что показывает замок"
+    );
+    assert!(!autostart_enabled(Some(&locked), true), "и автозапуск не обслуживает, сколько бы галочек ни стояло");
+
+    // 2. **Опечатка в имени карточки — находка есть, а права она не снимает: не отбирают ни на одной дороге.**
+    let typo = read(format!("current = \"Ландыш\"\n\n{}", card("")));
+    assert_eq!(typo.read_notes.len(), 1, "вводная: находка о названном запасном выборе есть: {:?}", typo.read_notes);
+    assert_eq!(gate(&typo), None, "замок открыт: опечатка в имени не есть снятое право");
+    assert_eq!(serving_at_start(Start::Serve, None, false), Ok(true), "подкоманда обслуживает");
+    assert!(autostart_enabled(None, true), "и автозапуск с галочкой — тоже");
+}
+
 #[test]
 fn a_typed_serve_serves_whatever_the_autostart_checkbox_says() {
     use crate::gui::Start;

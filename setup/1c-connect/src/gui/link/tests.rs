@@ -664,7 +664,7 @@ fn row_folds_eight_contract_states_into_five_words() {
 /// только открыл, улетела первой строкой наверх списка.
 #[test]
 fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
-    let c = Connection { mode: "tunnel".into(), role: "accept".into(), ..Default::default() };
+    let c = Connection { mode: "tunnel".into(), ..Default::default() };
     assert_eq!(row(&c, true, Some(&State::Off)).state, "не подключено");
 }
 
@@ -674,7 +674,7 @@ fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
 /// протокольный стенд-ин, как был `Off`. Три состояния — три разных слова.
 #[test]
 fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
-    let c = Connection { mode: "tunnel".into(), role: "accept".into(), ..Default::default() };
+    let c = Connection { mode: "tunnel".into(), ..Default::default() };
     let off = row(&c, true, Some(&State::Off)).state;
     let connecting = row(&c, true, Some(&State::Connecting)).state;
     let retrying = row(&c, true, Some(&State::Retrying(String::new()))).state;
@@ -738,13 +738,13 @@ fn none(_: &str) -> Option<State> {
     None
 }
 
-/// Одна роль (все соединения принимают) — подписей не бывает: список
+/// Один род (все соединения принимают) — подписей не бывает: список
 /// короткий специально, он проверяет только отсутствие подписей.
 fn cfg_all_accept() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Лютик".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), mode: "tunnel".into(), ..Default::default() },
+            Connection { name: "Лютик".into(), mode: "tunnel".into(), ..Default::default() },
         ],
         ..Default::default()
     }
@@ -755,8 +755,8 @@ fn cfg_all_accept() -> Cfg {
 fn cfg_accept_dial_local() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), role: "dial".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), mode: "tunnel".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), mode: "tunnel".into(), base_here: false, ..Default::default() },
             Connection { name: "Эта машина".into(), mode: "local".into(), ..Default::default() },
         ],
         ..Default::default()
@@ -781,61 +781,16 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
     assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам", "Всё на одной машине"]);
 }
 
-/// Задача 7 плана «Карточка публикации и удаление»: карточка с неизвестной
-/// ролью в файле (правка руками, опечатка) — не «принимаю подключения» по
-/// умолчанию замыкания `category`, а своя, честная группа. `role()` у такой
-/// карточки отдаёт `Err`, и прежний код читал это как «не dial», то есть
-/// молча клал её в первую группу — экран обещал бы человеку то, чего в
-/// файле нет (находка ревью: `Connection::validate` эту карточку отказом не
-/// пропустит, а значит сюда она попадает только из непрочитанного заново
-/// списка — то же окно, что уже открыто, пока файл правят руками).
-#[test]
-fn a_card_with_an_unreadable_role_does_not_stand_under_the_accepting_caption() {
-    // Четвёртая подпись `list` — та же строка, что видит человек. Названа
-    // здесь один раз, чтобы правка слова не требовала трёх правок в тесте:
-    // стережётся ГРУППА, а не формулировка.
-    const UNKNOWN_CAPTION: &str = "Непонятно, как подключаются";
-    let cfg = Cfg {
-        connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Сервер".into(), mode: "tunnel".into(), role: "сервер".into(), ..Default::default() },
-        ],
-        ..Default::default()
-    };
-    let l = list(&cfg, &none);
-    let mut seen_unknown_caption = false;
-    let mut row_group: Option<&'static str> = None;
-    for e in &l {
-        match e {
-            Entry::Caption(c) => {
-                if *c == UNKNOWN_CAPTION {
-                    seen_unknown_caption = true;
-                }
-            }
-            Entry::Row(r) if r.name == "Сервер" => {
-                row_group = Some(if seen_unknown_caption { UNKNOWN_CAPTION } else { "до своей подписи" })
-            }
-            Entry::Row(_) => {}
-        }
-    }
-    assert_eq!(row_group, Some(UNKNOWN_CAPTION), "строка с нераспознанной ролью стоит не под своей подписью: {l:?}");
-    let captions: Vec<&str> = l
-        .iter()
-        .filter_map(|e| match e {
-            Entry::Caption(c) => Some(*c),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(captions, vec!["Принимаю подключения", UNKNOWN_CAPTION], "«Сервер» не должен считаться принимающим");
-}
+// **Проба про карточку с непонятным словом о том, кто кому звонит, снята вместе с четвёртой подписью списка** (задача 6.4):
+// настройки, в которой это слово можно написать, не существует, и группа «Непонятно, как подключаются» осталась бы пустой навсегда.
 
-/// Две карточки, по одной на accept и dial — ровно столько, чтобы подписи
+/// Две карточки, по одной на «принимаю» и «подключаюсь сам» — ровно столько, чтобы подписи
 /// были нужны (`show_captions`).
 fn cfg_accept_and_dial() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Василёк".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), role: "dial".into(), ..Default::default() },
+            Connection { name: "Василёк".into(), mode: "tunnel".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), mode: "tunnel".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -914,27 +869,23 @@ fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
 #[test]
 fn the_two_onboarding_answers_set_the_topology() {
     let a = onboarding_answers();
-    assert_eq!(a[0], ("Подключаюсь сам — у меня есть код", "dial"));
-    assert_eq!(a[1], ("Принимаю подключения — код выдаю я", "accept"));
+    assert_eq!(a[0], (LOCAL_ANSWER.0, LOCAL_ANSWER.1), "первым — «Всё на одной машине»");
+    assert_eq!(a[1].1, "tunnel", "вторым — «есть вторая сторона», и значение его — ось карточки");
 }
 
-/// **Вопрос «Это соединение» — ТРИ ответа, и порядок у них один на все места,
-/// где его задают** (находка владельца 8.12 на живом окне: «а у нас не должно
-/// быть ещё локальное подключение, всё на этой машине?»). Задают его двое —
-/// переключатель раскрытой карточки и меню «+ Новое соединение», — и до
-/// правки меню знало два ответа из трёх, а порядок жил только в отрисовке
-/// карточки.
+/// **Вопрос «Это соединение» задают двое — переключатель раскрытой карточки и меню «+ Новое соединение», — и перечень у него ОДИН**
+/// (находка владельца 8.12 на живом окне: «а у нас не должно быть ещё локальное подключение, всё на этой машине?»; до той правки
+/// меню знало не все ответы, а порядок жил только в отрисовке карточки).
 ///
-/// Слова здесь не переписываются: проверяется, что словарь отдаёт их из тех
-/// же источников (`LOCAL_ANSWER`, `onboarding_answers`), иначе копия слов
-/// разошлась бы с оригиналом молча.
+/// **Ответов было три, стало два, и второй перечень исчез вовсе** (задача 6.4): онбординг держал свои два — про то, кто кому
+/// звонит, — а спрашивать это больше нечего. Проба сторожит именно единственность: онбординг обязан отдавать ТО ЖЕ, что
+/// переключатель, иначе человек, ответивший на пустой «Связи», открыл бы карточку и не узнал своего ответа.
 #[test]
-fn the_topology_question_has_three_answers_in_one_order() {
+fn the_topology_question_has_one_list_of_answers() {
+    assert_eq!(topology_answers(), onboarding_answers(), "два места, один вопрос — и перечень обязан быть один");
     let a = topology_answers();
-    let [dial, accept] = onboarding_answers();
     assert_eq!(a[0], (LOCAL_ANSWER.0, LOCAL_ANSWER.1), "первым — «Всё на одной машине»");
-    assert_eq!(a[1], accept, "вторым — «Принимаю подключения»");
-    assert_eq!(a[2], dial, "третьим — «Подключаюсь сам»");
+    assert_ne!(a[1].0, a[0].0, "и второй ответ не повторяет первый словом");
 }
 
 /// Онбординг кончается СОСТОЯНИЕМ, а не флагом (спека: «Кончается онбординг

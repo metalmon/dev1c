@@ -2213,12 +2213,12 @@ mod tests {
 
     /// Поднять такое рабочее место. Повторяет `main::serve` по порядку и по составу: настройки на диск, узел, приёмник его событий
     /// (заявки — в общий список), дверь, исполнитель (`door::serves`).
-    fn a_stand(tag: &str, role: &str, base_here: bool) -> Stand {
+    /// Довода о роли у стенда больше нет (задача 6.4): кто кому звонит, выводится из места базы — звонит тот, у кого агенты.
+    fn a_stand(tag: &str, base_here: bool) -> Stand {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let card = crate::cfg::Connection {
             name: "Ромашка".into(),
-            role: role.into(),
             mode: "tunnel".into(),
             base_here,
             base_path: if base_here { dir.path().join("Бухгалтерия.1CD").display().to_string() } else { String::new() },
@@ -2423,14 +2423,16 @@ mod tests {
     ///
     /// Возвращает исход звонка — тот же, что и `the_circle`: вставка грамоты разговора не меняет, она меняет то, что после него
     /// остаётся в книге рёбер.
-    fn the_pair_b_circle(agents: &Stand, base: &Stand, said: Said) -> crate::enroll::Outcome {
-        let issued = ask_at(&base.name, Ask::Code { card: None });
-        let Ok(Answer::Code(Ok(grant))) = issued else {
-            panic!("владелец базы обязан уметь выдать код — на нём теперь держится право стороны: {issued:?}")
-        };
-        let card = crate::cfg::Cfg::load_unchecked(&agents.kit).expect("настройки стороны с агентами").current().id();
-        agents.peer.code_given(&card, &grant.code).expect("та сторона вставила выданный ей код");
-        the_circle(agents, base, said)
+    /// **Круг владельца базы: он выдаёт код, сторона с агентами его предъявляет** (задача 6.4).
+    ///
+    /// Прежде этот прибор делал лишний шаг: код владельца сторона с агентами СКЛАДЫВАЛА у себя (`code_given`), ждала звонка и
+    /// отдавала его обратно кадром зачисления — вторая дорога кода, заведённая под пару, где владелец базы звонит сам. Пары этой не
+    /// существует (замысел, раздел 5: звонит тот, у кого агенты), и дорога свелась к одной: код предъявляет звонящий.
+    ///
+    /// Прибор оставлен отдельным именем нарочно: стороны он принимает в ТОМ ЖЕ порядке, что и прежде — сперва агенты, — и пробы,
+    /// написанные вокруг него, читаются без перестановки доводов.
+    fn the_owners_circle(agents: &Stand, base: &Stand, said: Said) -> crate::enroll::Outcome {
+        the_circle(base, agents, said)
     }
 
     /// Дописать стенду ВТОРУЮ карточку с базой здесь. Нужна она ровно одной пробе — той, что меряет грамоту, выданную по СОСЕДНЕЙ
@@ -2461,8 +2463,8 @@ mod tests {
     /// агентами (`Combo::DialBaseThere`) — она и вставляет код.
     #[test]
     fn pair_a_completes_without_a_window_and_without_a_second_machine() {
-        let base = a_stand("pair-a-base", "accept", true);
-        let agents = a_stand("pair-a-agents", "dial", false);
+        let base = a_stand("pair-a-base", true);
+        let agents = a_stand("pair-a-agents", false);
         let outcome = the_circle(&base, &agents, Said::Allow);
         // Исход пары A — `Enrolled`: база у ТОЙ стороны, и её поля приехали в `enroll_ok`. Разойдись ветки — красным станет этот
         // тест или соседний, но не оба сразу.
@@ -2470,27 +2472,25 @@ mod tests {
         assert!(dialled_words("Ромашка", &outcome).expect("зачисление — успех").contains("подключено"));
     }
 
-    /// **Пара B тем же кругом: сторона с базой звонит, сторона с агентами разрешает.**
+    /// **Тот же круг, увиденный со стороны АГЕНТОВ: они звонят, владелец базы разрешает.**
     ///
     /// Этот круг и нашёл то, чего не нашли ни тесты, ни три ревью (замер 16.11): заявка доходила, человек её разрешал, зачисление
     /// на принимающей стороне состоялось — а зовущая половина читала `enroll_ok` без полей базы как беду чужого комплекта
-    /// («Обновите комплект на нём и подключитесь заново»). Присылать его без полей базы принимающая сторона в паре B обязана —
-    /// базы у неё нет; не знала об этом зовущая. Починено разбором по паре (`enroll::dial_side`, `cfg::Pair::of_caller`).
+    /// («Обновите комплект на нём и подключитесь заново»).
     ///
-    /// Пара A тем же кругом идёт соседним тестом: разойдись эти две ветки — и красным станет ровно одна.
+    /// **Пар больше не две, а одна** (задача 6.4): звонит тот, у кого агенты. Проба осталась потому, что стенд у неё свой — стороны
+    /// поднимаются в обратном порядке, — и разойдись сборка стендов с соседней, красной стала бы ровно одна.
     #[test]
-    fn pair_b_completes_without_a_window_and_without_a_second_machine() {
-        // Сторона с АГЕНТАМИ принимает и разрешает; базы у неё нет (`Combo::AcceptBaseThere`). Сторона с БАЗОЙ звонит сама
-        // (`Combo::DialBaseHere`) — это и есть пара B.
-        let agents = a_stand("pair-b-agents", "accept", false);
-        let base = a_stand("pair-b-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Allow);
-        // Исход пары B — `EnrolledHere`: база НАША, полей той стороны в ответе нет и быть не может. Прими здесь `Enrolled` — и
-        // тест перестал бы отличать пару B от пары A, то есть сторожил бы не то, ради чего заведён.
-        let crate::enroll::Outcome::EnrolledHere(ours) = &outcome else {
-            panic!("круг замкнулся зачислением В НАШУ базу, а не отказом и не чужой базой: {outcome:?}")
+    fn the_circle_completes_without_a_window_and_without_a_second_machine() {
+        // Сторона с АГЕНТАМИ звонит; базы у неё нет. Сторона с БАЗОЙ принимает и разрешает.
+        let agents = a_stand("pair-b-agents", false);
+        let base = a_stand("pair-b-base", true);
+        let outcome = the_circle(&base, &agents, Said::Allow);
+        // Исход — `Enrolled`: база у ПРИНИМАЮЩЕЙ, и её поля приехали звонящему в `enroll_ok`.
+        let crate::enroll::Outcome::Enrolled(ours) = &outcome else {
+            panic!("круг замкнулся зачислением, а не отказом: {outcome:?}")
         };
-        assert_eq!(ours.base_name.as_str(), "Бухгалтерия.1CD", "поля базы — наши собственные, те самые, что мы объявили");
+        assert_eq!(ours.base_name.as_str(), "Бухгалтерия.1CD", "поля базы — те самые, что объявил владелец");
         // **Право записи — то, ради чего у исхода два случая, а не `Option`** (замечание ревью круга правок 2: без этой строки
         // сторож был дырявый — верни `Option`/`None`, и тест остался бы зелёным). Права агентам ВЫДАНЫ обеим сторонам стенда, и
         // объявленное право обязано быть полным.
@@ -2531,7 +2531,7 @@ mod tests {
     #[test]
     fn a_typed_guest_refuses_to_let_an_agent_in_to_someone_elses_base() {
         // База на ТОМ компьютере — то же сочетание, которым окно пункт меню и не показывает.
-        let away = a_stand("guest-away", "accept", false);
+        let away = a_stand("guest-away", false);
         let Ok(Answer::Done(Err(why))) = ask_at(&away.name, Ask::Guest) else {
             panic!("пустить агента к чужой базе — это «не сделано», и названо оно словами")
         };
@@ -2541,7 +2541,7 @@ mod tests {
         // А у карточки со СВОЕЙ базой команда работает: приём открыт и код печатается. Ждать выхода главного узла в сеть
         // приходится по той же причине, что и соседнему тесту: приказ «пустить агента» разбирает поток узла, и до своего цикла
         // команд он доходит, отмерив `peer::ONLINE_WAIT`. Первой половине этого теста ждать нечего — она отказывает ДО двери.
-        let here = a_stand("guest-here", "accept", true);
+        let here = a_stand("guest-here", true);
         wait_until_reachable(&here);
         let Ok(Answer::Done(Ok(words))) = ask_at(&here.name, Ask::Guest) else {
             panic!("у карточки со своей базой агента пускают")
@@ -2555,9 +2555,9 @@ mod tests {
     /// Меряется на паре B — той самой, которой пойдёт живой прогон.
     #[test]
     fn a_refusal_reaches_the_caller_in_words() {
-        let agents = a_stand("decline-agents", "accept", false);
-        let base = a_stand("decline-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Deny);
+        let agents = a_stand("decline-agents", false);
+        let base = a_stand("decline-base", true);
+        let outcome = the_circle(&base, &agents, Said::Deny);
         let crate::enroll::Outcome::NotEnrolled(no) = &outcome else {
             panic!("человек отказал — зачисления быть не должно: {outcome:?}")
         };
@@ -2640,7 +2640,7 @@ mod tests {
     /// и внутри чужого рантайма первый же `Runtime::block_on` уронил бы прогон. Все меры этого модуля по той же причине обычные.
     #[test]
     fn revoking_one_peer_leaves_the_others_enrolled() {
-        let stand = a_stand("revoke-one", "accept", true);
+        let stand = a_stand("revoke-one", true);
         let (a, b) = (a_key(7), a_key(8));
         let card = two_enrolled(&stand, a, b);
 
@@ -2681,7 +2681,7 @@ mod tests {
     /// файле навсегда, потому что назвать её человеку нечем.
     #[test]
     fn a_party_left_by_a_broken_revoke_is_still_revocable() {
-        let stand = a_stand("revoke-half", "accept", true);
+        let stand = a_stand("revoke-half", true);
         let key = a_key(9);
         let card = two_enrolled(&stand, key, a_key(10));
         let state = stand.kit.state();
@@ -2712,7 +2712,7 @@ mod tests {
     /// одна), — и тем нужнее мера: на живом прогоне эта ветка не покажется ни разу, а подогнанный хвост её и ищет.
     #[test]
     fn revoking_by_a_tail_that_names_two_is_refused_not_guessed() {
-        let stand = a_stand("revoke-alike", "accept", true);
+        let stand = a_stand("revoke-alike", true);
         let (a, b) = crate::enroll::two_keys_that_end_alike();
         let card = two_enrolled(&stand, a, b);
 
@@ -2740,7 +2740,7 @@ mod tests {
     /// человек прочёл бы это про все свои разом, то есть про разрешения, которые у него есть.
     #[test]
     fn the_list_of_peers_says_who_may_connect_and_how_to_revoke() {
-        let stand = a_stand("peers", "accept", true);
+        let stand = a_stand("peers", true);
         let (a, b) = (a_key(5), a_key(6));
         two_enrolled(&stand, a, b);
 
@@ -2786,7 +2786,7 @@ mod tests {
     /// карточке агент не показывается (он не привязан к одной), и что отзыв по пустой карточке находит именно его.
     #[test]
     fn peers_shows_allowed_agents_and_revoke_takes_them_by_key_alone() {
-        let stand = a_stand("guest-peers", "accept", true);
+        let stand = a_stand("guest-peers", true);
         // Гостевая дверь поднимается в потоке узла ПОСЛЕ его собственного `online()` (до десяти секунд, `peer::ONLINE_WAIT`) —
         // та же причина, по которой соседние меры ждут узел этим же сторожем, а не спят на глазок.
         wait_until_reachable(&stand);
@@ -2847,7 +2847,7 @@ mod tests {
     /// (`enroll::revoke_allowed`) — её сторожит свой тест у окна.
     #[test]
     fn peers_and_revoke_reach_an_approved_local_client_too() {
-        let stand = a_stand("local-client-revoke", "accept", true);
+        let stand = a_stand("local-client-revoke", true);
         let card = settings(&stand.kit).expect("настройки стенда").current().id();
         let keys = crate::agentkey::shared(stand.kit.state()).expect("хранилище ключей стенда");
         let invitation = keys.issue(&card).expect("приглашение выдаётся").key;
@@ -2885,7 +2885,7 @@ mod tests {
     /// не бросить человека со словами без адреса, по которому стучаться.
     #[test]
     fn asking_the_door_to_let_an_agent_in_opens_reception_and_hands_back_the_code() {
-        let stand = a_stand("let-agent-in", "accept", true);
+        let stand = a_stand("let-agent-in", true);
         // Та же причина, что в соседнем тесте: гостевая дверь встаёт ПОСЛЕ `online()` главного узла.
         wait_until_reachable(&stand);
         let answer = ask_at(&stand.name, Ask::Guest);
@@ -3114,8 +3114,8 @@ mod tests {
 
     /// **Дверь спрашивает книгу, и больше никого.** В теле «можно ли» нет ни одного старого носителя права.
     ///
-    /// Чем опасен случай: старые носители живы и будут жить до задач 4–6 — `cfg::Connection` с его `mode`, `role`, `profile`,
-    /// `tools`, `write` и книга зачислений. Хранилищ кода среди них больше нет (задача 3: выданный код лежит недородившимся ребром
+    /// Чем опасен случай: старые носители ещё живы — `cfg::Connection` с его `mode` и книга зачислений. Слова о том, кто кому
+    /// звонит, среди них больше нет (задача 6.4): оно снято, и его имя стережёт тем самым механический сторож снятых имён. Хранилищ кода среди них больше нет (задача 3: выданный код лежит недородившимся ребром
     /// книги доступа, а `codes::Codes` стал буфером показа строки и ни на один вопрос не отвечает), но имена остаются в запрете:
     /// запрет сторожит, чтобы их сюда не вернули, а не только чтобы сегодня их тут не было. Пока старые носители на виду,
     /// дописать сюда «а ещё проверим роль» дешевле, чем править книгу, — и вернулись бы два ответчика на один вопрос, ровно то, что
@@ -3124,7 +3124,7 @@ mod tests {
     /// Сторож текстовый по тому же доводу, что у соседа выше, и комментарии из тела вычищаются ДО поиска — иначе он нашёл бы имя в
     /// прозе над кодом и сторожил бы пустое место.
     ///
-    /// Проба сделана: допиши в тело `may` обращение к `cfg.current().role` — тест краснеет.
+    /// Проба сделана: допиши в тело `may` обращение к `cfg.current().mode` — тест краснеет.
     #[test]
     fn the_door_asks_the_book_and_nothing_else() {
         let src = include_str!("door.rs");
@@ -3138,7 +3138,7 @@ mod tests {
         assert!(code.contains("from_live("), "книга собирается на это самое решение:\n{code}");
         assert!(code.contains(".can("), "и приговор спрашивается у неё:\n{code}");
         // Список запрещённого перебирает не только ПОЛЯ старых носителей, но и их ответчиков: перефразировать обращение к старому
-        // носителю легче лёгкого — `cfg.current().role` пишется и как `Combo::of(c)`, и как `base_is_here()`, — и сторож, знающий
+        // носителю легче лёгкого — `cfg.current().mode` пишется и как `Combo::of(c)`, и как `base_is_here()`, — и сторож, знающий
         // одни поля, обходится не умыслом, а привычкой (находка ревью задачи 2).
         //
         // Ни слагателя провода, ни обеих настроек записи рядом с базой в списке нет: они СНЯТЫ, и снятые имена стережёт механический
@@ -3146,7 +3146,9 @@ mod tests {
         // запрета на одно имя были бы второй мерой, и более слабая пережила бы сильную. Здесь остаётся то, что ЖИВО и чего этому
         // телу знать не положено.
         let dead = [
-            ".role",
+            // `.role` отсюда СНЯТО и уехало в механический сторож снятых имён (задача 6.4) — по правилу, записанному абзацем выше:
+            // два запрета на одно имя были бы второй мерой, и более слабая пережила бы сильную. Здесь остаётся то, что ЖИВО и чего
+            // этому телу знать не положено.
             ".mode",
             ".profile",
             ".tools",
@@ -3177,10 +3179,10 @@ mod tests {
     /// из книги, — то есть перестала бы отличать починку от дыры.
     #[test]
     fn pair_b_gives_the_party_access_without_any_enrolment_record() {
-        let agents = a_stand("pair-b-may-agents", "accept", false);
-        let base = a_stand("pair-b-may-base", "dial", true);
-        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
-        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
+        let agents = a_stand("pair-b-may-agents", false);
+        let base = a_stand("pair-b-may-base", true);
+        let outcome = the_owners_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::Enrolled(_)), "круг обязан замкнуться зачислением: {outcome:?}");
 
         let cfg = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы");
         let card = cfg.current().id();
@@ -3245,14 +3247,14 @@ mod tests {
     /// Теперь акт человека есть, и он тот же, что у всех, — ввод кода; доезжает он до машины с базой кадром `enroll_ok`, а гасит
     /// его тот же один `access::redeem`, что и в паре A.
     ///
-    /// Круг настоящий и полный (`the_pair_b_circle`): ребро обязано появиться от продуктовой дороги целиком, включая выдачу кода
+    /// Круг настоящий и полный (`the_owners_circle`): ребро обязано появиться от продуктовой дороги целиком, включая выдачу кода
     /// владельцем и вставку его той стороной.
     #[test]
     fn a_dialled_party_gets_its_edge_from_a_redeemed_code() {
-        let agents = a_stand("pair-b-edge-agents", "accept", false);
-        let base = a_stand("pair-b-edge-base", "dial", true);
-        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
-        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
+        let agents = a_stand("pair-b-edge-agents", false);
+        let base = a_stand("pair-b-edge-base", true);
+        let outcome = the_owners_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::Enrolled(_)), "круг обязан замкнуться зачислением: {outcome:?}");
 
         let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
@@ -3278,8 +3280,8 @@ mod tests {
     /// обязан быть по тому же правилу: не сошлось — не трогать, иначе человек потерял бы грамоту, ничего не получив.
     #[test]
     fn a_grant_for_one_card_is_not_redeemed_by_a_call_on_another() {
-        let agents = a_stand("grant-other-agents", "accept", false);
-        let base = a_stand("grant-other-base", "dial", true);
+        let agents = a_stand("grant-other-agents", false);
+        let base = a_stand("grant-other-base", true);
         a_second_card(&base, "Торговля");
 
         // Владелец выдаёт код по СОСЕДНЕЙ карточке — той, по которой звонить не будет.
@@ -3287,12 +3289,11 @@ mod tests {
         let Ok(Answer::Code(Ok(grant))) = issued else {
             panic!("код по соседней карточке обязан выдаться: {issued:?}")
         };
-        let theirs = crate::cfg::Cfg::load_unchecked(&agents.kit).expect("настройки стороны").current().id();
-        agents.peer.code_given(&theirs, &grant.code).expect("та сторона вставила код");
-
-        // А звонит по «Ромашке». Разговор состоится — он о зачислении, а не о праве.
-        let outcome = the_circle(&agents, &base, Said::Allow);
-        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг пары B состоялся: {outcome:?}");
+        // Сторона с агентами предъявляет этот код, а разговор идёт по «Ромашке» — ворота и действие и расходятся здесь.
+        // Складывать код у себя ей больше не надо: звонящий предъявляет его прямо в дозвоне (задача 6.4).
+        wait_until_reachable(&base);
+        let called = ask_at(&agents.name, Ask::Dial { code: grant.code.clone(), card: Some("Ромашка".into()) });
+        let Ok(Answer::Dialled(_)) = &called else { panic!("разговор обязан состояться — он о зачислении, а не о праве: {called:?}") };
 
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
         for name in ["Ромашка", "Торговля"] {
@@ -3309,29 +3310,10 @@ mod tests {
         assert!(matches!(still, Ok(crate::access::Awaiting::Base(_))), "код остался цел и ждёт своей карточки: {still:?}");
     }
 
-    /// **Звонок БЕЗ грамоты прав не выдаёт — ни одного** (задача 6.2б, обратная половина соседней пробы).
-    ///
-    /// Чем опасен случай: это та самая дыра, которую ревью нашло в первой починке шага 5. Разговор в паре B состоится и так —
-    /// зачисление идёт на той стороне, и исход `EnrolledHere` приедет; ребро при этом обязано НЕ появиться, потому что человек с
-    /// базой никакого кода никому не выдавал.
-    ///
-    /// Проба нарочно идёт тем же кругом, что соседняя, минус два шага человека: разница между ними — ровно акт выдачи и вставки.
-    #[test]
-    fn a_dial_without_a_code_grants_nothing() {
-        let agents = a_stand("pair-b-nogrant-agents", "accept", false);
-        let base = a_stand("pair-b-nogrant-base", "dial", true);
-        let outcome = the_circle(&agents, &base, Said::Allow);
-        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг пары B состоялся и без грамоты: {outcome:?}");
-
-        let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
-        let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
-        // Окном в несколько секунд, а не одним взглядом: с дырой ребро появлялось через миллисекунды после круга.
-        for _ in 0..30 {
-            let whose = parties_of(&base, &card);
-            assert!(!whose.contains(&them), "грамоты не было, а ребро появилось — значит права выдал сам дозвон: {whose:?}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    // **Проба «звонок без грамоты прав не выдаёт» снята вместе со своим кругом** (задача 6.4). Стояла она на паре, где разговор
+    // состоится БЕЗ всякого кода, потому что код ехал встречным путём; такой пары больше нет — звонящий предъявляет код в самом
+    // дозвоне, и круга без кода не бывает. Уцелевшая половина утверждения — «прав дозвон не выдаёт никогда» — держится соседней
+    // пробой ниже, возвратным кругом: там код тоже не предъявляется, и ребро обязано не появиться.
 
     /// **Перезвон не возвращает отозванную сторону: прав дозвон не выдаёт НИКОГДА** (задача 6.2, шаг 5, исправленная редакция).
     ///
@@ -3346,10 +3328,10 @@ mod tests {
     /// на недозвоне, то есть на пустоте.
     #[test]
     fn a_return_dial_does_not_bring_back_a_revoked_party() {
-        let agents = a_stand("pair-b-return-agents", "accept", false);
-        let base = a_stand("pair-b-return-base", "dial", true);
-        let outcome = the_pair_b_circle(&agents, &base, Said::Allow);
-        assert!(matches!(outcome, crate::enroll::Outcome::EnrolledHere(_)), "круг обязан замкнуться парой B: {outcome:?}");
+        let agents = a_stand("pair-b-return-agents", false);
+        let base = a_stand("pair-b-return-base", true);
+        let outcome = the_owners_circle(&agents, &base, Said::Allow);
+        assert!(matches!(outcome, crate::enroll::Outcome::Enrolled(_)), "круг обязан замкнуться зачислением: {outcome:?}");
 
         let card = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы").current().id();
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
@@ -3367,8 +3349,9 @@ mod tests {
         let Ok(Answer::Done(Ok(_))) = said else { panic!("отзыв обязан состояться: {said:?}") };
         assert!(!parties().contains(&them), "стенд: после отзыва ребра нет — иначе проба мерила бы не перезвон");
 
-        // Перезвон без кода — возвратный круг, тот самый, которым сторона возвращается после обрыва.
-        let again = ask_at(&base.name, Ask::Dial { code: String::new(), card: Some("Ромашка".into()) });
+        // Перезвон без кода — возвратный круг, тот самый, которым сторона возвращается после обрыва. Звонит та, у кого АГЕНТЫ:
+        // владельцу базы звонить не доводится (задача 6.4), а возвращается именно отозванная сторона — её возврат проба и мерит.
+        let again = ask_at(&agents.name, Ask::Dial { code: String::new(), card: Some("Ромашка".into()) });
         let Ok(Answer::Dialled(Ok(back))) = again else {
             panic!("возвратный круг обязан состояться: {again:?}")
         };
@@ -3393,7 +3376,7 @@ mod tests {
     /// Обе половины стоят в одной пробе нарочно: ответ «нет» в одиночку зеленел бы и на двери, которая не выдаёт записи никому.
     #[test]
     fn a_party_gets_no_write_while_my_own_agents_do() {
-        let stand = a_stand("party-vs-mine", "accept", true);
+        let stand = a_stand("party-vs-mine", true);
         let key = a_key(13);
         let cfg = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда");
         let card = cfg.current().id();
@@ -3426,7 +3409,7 @@ mod tests {
     /// случилось однажды.
     #[test]
     fn an_enrolment_record_alone_grants_a_party_nothing() {
-        let stand = a_stand("record-is-not-power", "accept", true);
+        let stand = a_stand("record-is-not-power", true);
         let key = a_key(11);
         let card = two_enrolled(&stand, key, a_key(12));
         let cfg = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда");

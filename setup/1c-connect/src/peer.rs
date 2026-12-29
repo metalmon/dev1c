@@ -2434,7 +2434,7 @@ impl Machine {
     /// локальной карточки не вправе решать за человека, у которого
     /// переключателя на экране нет.
     fn of(state_dir: &std::path::Path, cfg: &crate::cfg::Cfg) -> Machine {
-        let (mut accepting, mut base_elsewhere, mut not_accepting) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut accepting, mut not_accepting) = (Vec::new(), Vec::new());
         for c in &cfg.connections {
             let card = enroll::Card {
                 name: c.name.clone(),
@@ -2459,16 +2459,16 @@ impl Machine {
                 // не зависит от спрашивающего.
                 write: crate::access::to_a_party(&c.project).contains(&crate::access::Ability::WriteData),
             };
-            // ОДИН разбор на три кучи, и четвёртой дороги — «нигде» — у карточки нет: `else` здесь невыразим, а `push` обязателен в
+            // ОДИН разбор на две кучи, и третьей дороги — «нигде» — у карточки нет: `else` здесь невыразим, а `push` обязателен в
             // каждой ветке. Спрашивается СОЧЕТАНИЕ (`Combo`) — единственное место, где ответы карточки превращаются в «что это такое»;
             // прежде здесь стояла своя пара условий, то есть ещё один читатель той же оси.
             //
-            // Нераспознанная роль — в кучу «не принимает»: кода такой карточке не выдают (окно говорит об этом словами), и в зачисление
-            // она не идёт.
+            // **Куч было три, стало две** (задача 6.4). Третья — «база на другом компьютере, но подключения принимаю я» — была
+            // принимающей стороной пары B, и сочетания этого не существует: звонит тот, у кого агенты (замысел, раздел 5). Карточка
+            // с базой на той стороне теперь целиком в куче «не принимает»: она сама звонит, и зачислять к ней некого.
             match crate::cfg::Combo::of(c) {
                 crate::cfg::Combo::AcceptBaseHere => accepting.push(card),
-                crate::cfg::Combo::AcceptBaseThere => base_elsewhere.push(card),
-                _ => not_accepting.push(card),
+                crate::cfg::Combo::Alone | crate::cfg::Combo::DialBaseThere => not_accepting.push(card),
             }
         }
         // **По каждой карточке — своё самоограничение, выведенное из выданных прав** (задача 4б-4; смена смысла поля провода — у
@@ -2502,7 +2502,7 @@ impl Machine {
                 })
                 .collect(),
         );
-        Machine { cards: enroll::Cards::Read { accepting, base_elsewhere, not_accepting }, limits }
+        Machine { cards: enroll::Cards::Read { accepting, not_accepting }, limits }
     }
 
     /// Настройки не прочитались вовсе — и так об этом и говорится, своими словами в наш журнал и тремя строками той стороне
@@ -3510,27 +3510,26 @@ mod tests {
     /// которой выдали этот код, на том компьютере удалили» про карточку, которая
     /// лежит на диске.
     ///
-    /// Первая: отбор смотрел вид соединения и роль, а `base_here` не спрашивал
-    /// вовсе — карточка, чья база на ТОЙ стороне, объявляла себя базой на
-    /// проводе (уезжала в `hello_ok` своими полями, зачисляла к себе стороны и
-    /// обслуживала их), а человек с базой отпечатка не видел и ничего не
-    /// разрешал. Это случай второй спеки — пара B, и у неё свой законный путь
-    /// (куча `base_elsewhere`), а не этот.
+    /// Первая: отбор не спрашивал `base_here` вовсе — карточка, чья база на ТОЙ
+    /// стороне, объявляла себя базой на проводе (уезжала в `hello_ok` своими
+    /// полями, зачисляла к себе стороны и обслуживала их), а человек с базой
+    /// отпечатка не видел и ничего не разрешал.
     ///
     /// Вторая и третья: отбор принимающих стоял ФИЛЬТРОМ перед раскладкой, и
-    /// карточка, переключённая в «Подключаюсь сам» (`role = "dial"`) или в «Всё
-    /// на одной машине» (`mode = "local"`), выпадала молча — в том числе
-    /// карточка, по которой человек минуту назад выдал код. Зачисления по ней
-    /// при этом оставались в книге, но назвать их было нечем.
+    /// карточка, у которой база на другом компьютере, или «Всё на одной машине»
+    /// (`mode = "local"`), выпадала молча — в том числе карточка, по которой
+    /// человек минуту назад выдал код. Зачисления по ней при этом оставались в
+    /// книге, но назвать их было нечем.
     ///
-    /// Поэтому проверяются все три кучи целиком, а не одна: пропавшую карточку
-    /// видно только по тому, что её нет НИ В ОДНОЙ.
+    /// Поэтому проверяются ОБЕ кучи целиком, а не одна: пропавшую карточку
+    /// видно только по тому, что её нет НИ В ОДНОЙ. Куч было три — средняя,
+    /// принимающая сторона несуществующей пары, снята задачей 6.4.
     #[test]
     fn every_card_lands_in_a_pile_and_none_is_lost() {
-        let card = |name: &str, mode: &str, role: &str, base_here: &str| {
+        let card = |name: &str, mode: &str, base_here: &str| {
             format!(
                 "\n[[connection]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
-                 \"{mode}\"\nbase_path = \"\"\nbase_here = {base_here}\nrole = \"{role}\"\n"
+                 \"{mode}\"\nbase_path = \"\"\nbase_here = {base_here}\n"
             )
         };
         let dir = std::env::temp_dir().join(format!("peer-piles-{}", std::process::id()));
@@ -3539,32 +3538,29 @@ mod tests {
         std::fs::write(
             dir.join(crate::cfg::FILE),
             format!(
-                "current = \"Ромашка\"\n{}{}{}{}",
-                card("Ромашка", "tunnel", "accept", "true"),
-                // Принимающая карточка с базой на ДРУГОМ компьютере: сегодня все
-                // прочие заготовки идут с `base_here = true`, и дыра жила именно
-                // поэтому.
-                card("Василёк", "tunnel", "accept", "false"),
-                card("Пион", "tunnel", "dial", "true"),
-                card("Лютик", "local", "accept", "true")
+                "current = \"Ромашка\"\n{}{}{}",
+                card("Ромашка", "tunnel", "true"),
+                // Карточка с базой на ДРУГОМ компьютере: сегодня все прочие
+                // заготовки идут с `base_here = true`, и дыра жила именно поэтому.
+                card("Василёк", "tunnel", "false"),
+                card("Лютик", "local", "true")
             ),
         )
         .unwrap();
         let kit = super::Kit::at(dir.clone());
         let seen = super::Machine::read_with(&kit, &crate::secrets::Store::file(&dir));
-        let crate::enroll::Cards::Read { accepting, base_elsewhere, not_accepting } = &seen.cards else {
+        let crate::enroll::Cards::Read { accepting, not_accepting } = &seen.cards else {
             panic!("настройки на диске есть и читаются: {:?}", seen.cards)
         };
         let named = |cards: &[crate::enroll::Card]| cards.iter().map(|c| c.name.clone()).collect::<Vec<String>>();
-        assert_eq!(named(accepting), vec!["Ромашка".to_string()], "принимает только та, у которой база здесь и роль принимающая");
-        assert_eq!(named(base_elsewhere), vec!["Василёк".to_string()], "эта отложена, а не выброшена: по её коду есть что сказать");
+        assert_eq!(named(accepting), vec!["Ромашка".to_string()], "принимает та, у которой база здесь");
         assert_eq!(
             named(not_accepting),
-            vec!["Пион".to_string(), "Лютик".to_string()],
-            "и эти две тоже отложены: «Подключаюсь сам» и «Всё на одной машине» — не повод терять карточку молча"
+            vec!["Василёк".to_string(), "Лютик".to_string()],
+            "и эти две отложены: база на другом компьютере и «Всё на одной машине» — не повод терять карточку молча"
         );
-        let all = accepting.len() + base_elsewhere.len() + not_accepting.len();
-        assert_eq!(all, 4, "сколько карточек в файле, столько и в кучах: потерянную видно только так");
+        let all = accepting.len() + not_accepting.len();
+        assert_eq!(all, 3, "сколько карточек в файле, столько и в кучах: потерянную видно только так");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

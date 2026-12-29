@@ -552,40 +552,33 @@ mod tests {
     /// Переехал сюда 12.11 вместе с решением: прежде он сверял промежуточный `session::Transport`, то есть ПЕРВУЮ половину
     /// развилки, а то, во что сеанс пересобирал её дальше, не сверял никто. Теперь сверяется сам ответ.
     ///
-    /// Отказа здесь больше нет ни у одного из пяти сочетаний (задача 4 плана «Сопряжение переезжает в бек»): ручка канала есть
+    /// Отказа здесь больше нет ни у одного сочетания (задача 4 плана «Сопряжение переезжает в бек»): ручка канала есть
     /// всегда, потому что узел поднимает и окно, и `connect`/`serve`. «Ручки нет» перестало быть выразимым — вместе с `Option` у
     /// второго параметра и с `Result` у ответа.
     #[test]
     fn where_a_connection_is_led_follows_the_one_axis_that_says_where_the_base_is() {
         use crate::cfg::Combo::*;
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
-        for combo in [Alone, AcceptBaseHere, DialBaseHere] {
+        for combo in [Alone, AcceptBaseHere] {
             assert!(matches!(Toward::of(combo, channel.clone()), Toward::Child), "{combo:?}: база здесь — свой мост");
         }
-        for combo in [AcceptBaseThere, DialBaseThere] {
-            assert!(
-                matches!(Toward::of(combo, channel.clone()), Toward::Channel(_)),
-                "{combo:?}: база на другом компьютере — труба в канал"
-            );
-        }
+        assert!(matches!(Toward::of(DialBaseThere, channel.clone()), Toward::Channel(_)), "база на той стороне — труба в канал");
     }
 
     /// Та же ось, но спрошенная словом (`Bridge`) — и это ТОТ ЖЕ вопрос, который задаёт поток подкоманды `mcp`
     /// (`ops_host::run_mcp`). Сторож стоит на расхождении двух дорог: до 25.11 порт спрашивал ось, а поток не спрашивал её вовсе
     /// и поднимал своего ребёнка даже там, где базы нет, — агент читал «0 инструментов» (замер живого `pi` 25.11). Таблица
-    /// называет все пять сочетаний: новое шестое покраснеет здесь, а не у человека на второй машине.
+    /// называет ВСЕ сочетания, какие есть: новое покраснеет здесь, а не у человека на второй машине.
     #[test]
     fn both_roads_to_the_bridge_ask_one_question_where_the_base_is() {
         use crate::cfg::Combo::*;
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
-        for combo in [Alone, AcceptBaseHere, DialBaseHere] {
+        for combo in [Alone, AcceptBaseHere] {
             assert_eq!(Bridge::of(combo), Bridge::Here, "{combo:?}");
         }
-        for combo in [AcceptBaseThere, DialBaseThere] {
-            assert_eq!(Bridge::of(combo), Bridge::ThatSide, "{combo:?}");
-        }
+        assert_eq!(Bridge::of(DialBaseThere), Bridge::ThatSide, "база на другом компьютере");
         // И обе дороги читают ответ одинаково: `Toward` собран из `Bridge`, а не из второй копии условия.
-        for combo in [Alone, AcceptBaseHere, DialBaseHere, AcceptBaseThere, DialBaseThere] {
+        for combo in [Alone, AcceptBaseHere, DialBaseThere] {
             let same = match Toward::of(combo, channel.clone()) {
                 Toward::Child => Bridge::Here,
                 Toward::Channel(_) => Bridge::ThatSide,

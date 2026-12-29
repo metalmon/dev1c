@@ -1775,7 +1775,6 @@ mod tests {
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "local".into();
-        ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
         // Вердикт — параметром: он живёт в сущности готовности, а эта проба
@@ -1797,7 +1796,6 @@ mod tests {
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "tunnel".into();
-        ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
         assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up);
@@ -1838,7 +1836,6 @@ mod tests {
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
         ui.cfg.current_mut().mode = "local".into();
-        ui.cfg.current_mut().role = "accept".into();
         d.link = State::Up { since: now };
         d.gate = None;
 

@@ -1173,20 +1173,20 @@ fn adding_a_card_does_not_switch_the_current_base() {
 /// пустой НАРОЧНО: поля вписывают в ней и жмут «Сохранить», где и стоит
 /// полная проверка.
 ///
-/// Оба ответа онбординга (`link::onboarding_answers`) — и зовущий, и
-/// принимающий: роль на годность списка не влияет, но проверять надо то, что
+/// Ответ о второй стороне (`link::topology_answers`): проверять надо то, что
 /// человек реально нажмёт.
 #[test]
 fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
-    for role in ["accept", "dial"] {
+    {
+        let answer = "tunnel";
         let mut ui = Ui::for_test();
         ui.cfg.connections.clear();
         ui.cfg.current = String::new();
         assert!(!ui.kit.state_path(cfg::FILE).exists(), "свежий комплект: файла настроек нет вовсе");
 
-        let name = add_connection(&mut ui, role).unwrap();
+        let name = add_connection(&mut ui, answer).unwrap();
 
-        assert_eq!(ui.cfg.by_name(&name).expect("карточка в памяти").role, role);
+        assert_eq!(ui.cfg.by_name(&name).expect("карточка в памяти").mode, answer);
         let written = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).expect("и на диске");
         assert_eq!(common::toml_render::count(&written, cfg::CONNECTION), 1, "{written}");
         assert!(written.contains(&format!("name = {name:?}")), "{written}");
@@ -1256,32 +1256,21 @@ fn creating_a_card_still_obeys_the_rules_of_the_list() {
     });
 }
 
-/// Роль приходит параметром — кнопка списка ставит `"accept"`, онбординг
-/// (задача 11) передаст свою.
-#[test]
-fn the_role_parameter_lands_on_the_new_card() {
-    in_app(|cx| {
-        let name = add_connection(ui_of(cx), "dial").unwrap();
-        assert_eq!(ui_of(cx).cfg.by_name(&name).unwrap().role, "dial");
-    });
-}
-
-/// Ответ человека на вопрос «Это соединение» (`link::onboarding_answers`) —
-/// и зовущий, и принимающий — говорит, что конец не один: он задаёт ОБЕ оси
-/// заводимой карточки сразу, не только роль. До правки `add_connection`
-/// оставлял `mode` умолчанием `Connection::default()` — «local» — и первый же
+/// Ответ человека на вопрос «Это соединение» (`link::topology_answers`) говорит, что конец не один, — и ложится он на ось
+/// заводимой карточки. До правки `add_connection` оставлял `mode` умолчанием `Connection::default()` — «local» — и первый же
 /// экран после ответа противоречил ответу (замер на живом окне 9.11).
+///
+/// Проба о том, что на карточку ложится слово о том, кто кому звонит, снята вместе с самим словом (задача 6.4): ось у ответа
+/// осталась одна, и проверяет её эта.
 #[test]
 fn an_answer_about_connecting_creates_a_card_that_is_not_local() {
-    for role in ["accept", "dial"] {
-        let mut ui = Ui::for_test();
-        ui.cfg.connections.clear();
-        ui.cfg.current = String::new();
-        let name = add_connection(&mut ui, role).unwrap();
-        let card = ui.cfg.by_name(&name).expect("карточка добавлена");
-        assert_eq!(card.role, role);
-        assert_eq!(card.mode, "tunnel", "ответ про код — ответ не про одну машину: {role}");
-    }
+    let mut ui = Ui::for_test();
+    ui.cfg.connections.clear();
+    ui.cfg.current = String::new();
+    let name = add_connection(&mut ui, "tunnel").unwrap();
+    let card = ui.cfg.by_name(&name).expect("карточка добавлена");
+    assert_eq!(card.mode, "tunnel", "ответ про вторую сторону — ответ не про одну машину");
+    assert!(card.base_is_here(), "а где база, человек выбирает в самой карточке: умолчание — здесь");
 }
 
 /// **Третий ответ того же вопроса заводит карточку сам** — находка владельца
@@ -1289,13 +1278,9 @@ fn an_answer_about_connecting_creates_a_card_that_is_not_local() {
 /// на этой машине?». Меню «+ Новое соединение» предлагало два ответа из трёх,
 /// и карточку одной машины из окна нельзя было завести вовсе.
 ///
-/// Проверяется не только `mode`: роль у такой карточки не решает ничего
-/// (второй стороны нет), но словом она обязана быть РАЗОБРАННЫМ — иначе
-/// карточка встала бы в списке под подписью «Непонятно, как подключаются», а
-/// выдача кода отказала бы ей словами про нераспознанное слово
-/// (`Connection::role`, `codes::no_code_note`). И база у неё здесь: уход в
-/// «одну машину» из карточки ставит `base_here = true` тем же правилом
-/// (`panel::axis_plan`).
+/// Проверяется не только `mode`: база у такой карточки ЗДЕСЬ — уход в «одну
+/// машину» из карточки ставит `base_here = true` тем же правилом
+/// (`panel::axis_plan`), и обе оси ложатся одной записью.
 ///
 /// Ответ берётся из словаря (`link::topology_answers`), а не литералом: это
 /// ровно то, что человек нажмёт в меню.
@@ -1309,7 +1294,6 @@ fn the_single_machine_answer_creates_a_local_card() {
         let name = add_connection(ui_of(cx), answer).unwrap();
         let card = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена");
         assert_eq!(card.mode, "local", "человек ответил «всё на одной машине», а карточка вышла туннельной");
-        assert!(card.role().is_ok(), "роль локальной карточки не решает ничего, но разобраться обязана: {:?}", card.role());
         assert!(card.base_is_here(), "у карточки одной машины база здесь");
         let written = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).expect("и на диске");
         assert!(written.contains("mode = \"local\""), "{written}");
@@ -1605,7 +1589,7 @@ fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
 
 /// Отложенная мелочь задачи 6 прошлой ветки (`2026-11-03-interface`):
 /// карточка существует по имени, но её собственные поля не проходят
-/// `Connection::validate` (роль из тех, что опечатка руками в файле могла
+/// `Connection::validate` (слово из тех, что опечатка руками в файле могла
 /// внести, пока окно открыто) — переключение на такую карточку обязано
 /// отказать словами, а не сделать поломанную карточку текущей. Симметрично
 /// `a_broken_neighbour_does_not_refuse_the_current_card_but_refuses_when_it_becomes_current`
@@ -1618,7 +1602,7 @@ fn switching_to_an_invalid_card_is_refused_with_words() {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
-            role: "сервер".into(),
+            publication: "сервер".into(),
             ..current
         });
         with_params_file(ui_of(cx));
@@ -1757,38 +1741,17 @@ fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
     });
 }
 
-/// Задача 16 плана «Интерфейс»: переключатель «Это соединение» у карточки —
-/// `set_role` пишет ОДИН ключ (`role`) именованной карточки, тем же приёмом,
-/// что `set_profile`. Сосед («Ромашка») — лучшее доказательство, что правка
-/// не перерисовала файл целиком: его блок остаётся в тексте словом в слово.
-#[test]
-fn switching_the_role_writes_one_key_and_leaves_the_neighbours_alone() {
-    in_app(|cx| {
-        let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
-            name: "Ромашка".into(),
-            base_path: "C:\\Bases\\Ромашка".into(),
-            project: "C:\\proj\\Ромашка".into(),
-            ..current
-        });
-        with_params_file(ui_of(cx));
-        let path = ui_of(cx).kit.state_path(cfg::FILE);
+// **Проба про точечную запись слова о том, кто кому звонит, снята вместе со словом** (задача 6.4): тот же приём — один ключ у
+// именованной карточки, сосед словом в слово — держат пробы `set_mode` и `set_base_here` рядом.
 
-        set_role(cx, "Buh", "dial").unwrap();
-
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().role().unwrap(), "dial");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("Ромашка"), "сосед на месте");
-    });
-}
-
-/// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает смену роли или режима — и человек об этом слышит.
+/// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает смену топологии — и человек об этом слышит.
 ///
-/// Падало так: точечные писатели не касались `partners.toml` вовсе, и карточка, перещёлкнутая на «Принимаю подключения», звонила при
+/// Падало так: точечные писатели не касались `partners.toml` вовсе, и карточка, перещёлкнутая на «всё на одной машине», звонила при
 /// следующем запуске по записанному адресу — прямо против спеки контракта («Принимающая не звонит никогда, даже зная адрес»).
 #[test]
-fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
+fn switching_the_mode_forgets_where_the_card_was_calling() {
     in_app(|cx| {
-        ui_of(cx).cfg.current_mut().role = "dial".into();
+        ui_of(cx).cfg.current_mut().base_here = false;
         with_params_file(ui_of(cx));
         let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
         access_of(ui_of(cx), "Buh");
@@ -1798,10 +1761,10 @@ fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
             "фикстура: партнёр записан, карточке есть куда возвращаться"
         );
 
-        set_role(cx, "Buh", "accept").unwrap();
+        set_mode(cx, "Buh", "local").unwrap();
 
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
-        assert!(partners.of(&id).is_none(), "принимающая карточка звонить не вправе — записи о партнёре больше нет");
+        assert!(partners.of(&id).is_none(), "карточке без второй стороны звонить некуда — записи о партнёре больше нет");
         assert!(crate::gui::enrollment(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
         assert!(
             journal_lines(cx).iter().any(|l| l.text.contains("больше не помнит")),
@@ -1810,33 +1773,19 @@ fn switching_the_role_or_the_mode_forgets_where_the_card_was_calling() {
         );
         let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
         assert_eq!(book.of(&id).len(), 1, "а выданные человеком разрешения переключатель не трогает: их видно списком, и они не врут");
-
-        // То же у режима: карточка подключается уже не туда, где её помнят.
-        crate::enrolled::Partners::open(ui_of(cx).kit.state())
-            .unwrap()
-            .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
-            .unwrap();
-        set_mode(cx, "Buh", "local").unwrap();
-        let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
-        assert!(partners.of(&id).is_none(), "смена режима — та же потеря возврата, и тоже не молчком");
     });
 }
 
 /// Переключатель, поставленный туда, где он и стоял, ничего не теряет и ничего не говорит — даже когда в файле на этом месте ПУСТО.
 ///
-/// Падало так (Important повторного ревью всей ветки): забывание шло по СЫРОМУ полю. Роль во всём продукте читают через `role()`, где
-/// пустое значит «принимаю» (умолчание владельца 3.11), — значит карточка без ключа `role` плюс щелчок «Принимаю подключения» это тот же
-/// самый выбор. А по строкам «» и «accept» выглядели переменой: партнёр забывался, и человеку ГРОМКОЙ строкой говорилось, что возврат
-/// потерян, при том что он ничего не менял и терять было нечего. У режима тот же случай: вопрос у него один — всё на одной машине или нет,
-/// — и «» с «tunnel» для всех его читателей одно и то же.
+/// Падало так (Important повторного ревью всей ветки): забывание шло по СЫРОМУ полю. У режима вопрос один — всё на одной машине
+/// или нет, — и «» с «tunnel» для всех его читателей одно и то же. А по строкам они выглядели переменой: партнёр забывался, и
+/// человеку ГРОМКОЙ строкой говорилось, что возврат потерян, при том что он ничего не менял и терять было нечего.
 #[test]
 fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
-    for (field, from, to) in [("role", "", "accept"), ("mode", "", "tunnel")] {
+    for (field, from, to) in [("mode", "", "tunnel")] {
         in_app(|cx| {
-            match field {
-                "role" => ui_of(cx).cfg.current_mut().role = from.into(),
-                _ => ui_of(cx).cfg.current_mut().mode = from.into(),
-            }
+            ui_of(cx).cfg.current_mut().mode = from.into();
             with_params_file(ui_of(cx));
             let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
             crate::enrolled::Partners::open(ui_of(cx).kit.state())
@@ -1845,10 +1794,7 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
                 .unwrap();
             crate::gui::save::reread_partners(cx);
 
-            match field {
-                "role" => set_role(cx, "Buh", to).unwrap(),
-                _ => set_mode(cx, "Buh", to).unwrap(),
-            }
+            set_mode(cx, "Buh", to).unwrap();
 
             let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
             assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
@@ -1862,23 +1808,8 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
     }
 }
 
-/// Неизвестное значение роли — отказ словами ДО записи, тем же приёмом, что
-/// `set_profile` проверяет `toolset()` через пробный `Connection`.
-#[test]
-fn switching_to_an_unknown_role_is_refused_and_touches_nothing() {
-    in_app(|cx| {
-        with_params_file(ui_of(cx));
-        let path = ui_of(cx).kit.state_path(cfg::FILE);
-        let before = std::fs::read_to_string(&path).unwrap();
-
-        let e = set_role(cx, "Buh", "мусор").unwrap_err();
-
-        // Тот же снимок хвоста и по тому же доводу, что у профиля выше.
-        assert!(e.contains("не распознано, как подключается это соединение"), "{e}");
-        assert!(!e.contains("role") && !e.contains("accept"), "ни ключа toml, ни его значений: {e}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-    });
-}
+// **Проба про отказ на неизвестном значении роли снята вместе со словом** (задача 6.4): значения у него больше нет, отказывать не
+// на чем, а сам приём — отказ словами ДО записи — держит соседняя проба профиля.
 
 /// `set_base_here` пишет ОДИН ключ (`base_here`) именованной карточки, и
 /// состав полей (`panel::shown_fields`) обязан поменяться сразу — брифа
@@ -2016,18 +1947,16 @@ fn saying_the_base_is_here_always_works_because_it_is_what_opens_the_base_fields
 #[test]
 fn a_fresh_card_with_empty_fields_still_switches() {
     in_app(|cx| {
-        let fresh = add_connection(ui_of(cx), "accept").unwrap();
+        let fresh = add_connection(ui_of(cx), "tunnel").unwrap();
         assert!(ui_of(cx).cfg.by_name(&fresh).unwrap().validate().is_ok(), "пустые поля свежей карточки — не негодность");
 
         set_profile(cx, &fresh, "developer").unwrap();
         set_base_here(cx, &fresh, false).unwrap();
-        set_role(cx, &fresh, "dial").unwrap();
 
         let state = ui_of(cx).kit.state().to_path_buf();
         let card = ui_of(cx).cfg.by_name(&fresh).unwrap().id();
         assert_eq!(crate::access::granted_here(&state, &card).unwrap(), crate::access::Profile::Developer.abilities().unwrap());
         assert!(!ui_of(cx).cfg.by_name(&fresh).unwrap().base_here);
-        assert_eq!(ui_of(cx).cfg.by_name(&fresh).unwrap().role, "dial");
     });
 }
 
@@ -2384,8 +2313,8 @@ fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
         // становится текущей на пустом списке, и `Cfg::validate` отказывал про
         // `base_path`. Второй лечит `validate_list` (решение ведущего, вторая
         // волна) — заведение карточки спрашивает только правила списка.
-        let fresh = add_connection(ui_of(cx), "accept").unwrap();
-        assert_eq!(ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").role, "accept");
+        let fresh = add_connection(ui_of(cx), "tunnel").unwrap();
+        assert_eq!(ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").mode, "tunnel");
     });
 }
 
@@ -2756,12 +2685,13 @@ fn set_keys_writes_every_key_in_one_pass() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
 
-        set_keys(cx, "Buh", &[("role", "dial"), ("mode", "tunnel")]).unwrap();
+        // Пара ключей взята та, которой окно и пишет обе оси одной записью (`axis_plan`, ответ «всё на одной машине»).
+        set_keys(cx, "Buh", &[("mode", "local"), ("base_here", "true")]).unwrap();
 
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert!(text.contains("role = \"dial\"") && text.contains("mode = \"tunnel\""), "{text}");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().role, "dial");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "tunnel");
+        assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "local");
+        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here);
     });
 }
 
@@ -2842,7 +2772,6 @@ fn the_owners_card_records_the_developer_profile_while_the_folder_is_empty() {
     in_app(|cx| {
         {
             let c = ui_of(cx).cfg.current_mut();
-            c.role = "accept".into();
             c.base_here = false;
             c.mode = "tunnel".into();
             c.project = String::new();

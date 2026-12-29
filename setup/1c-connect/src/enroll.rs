@@ -187,8 +187,8 @@ impl Limits {
     /// сама (`Limits::of`) и этим говорит, что мерит именно их.
     #[cfg(test)]
     pub(crate) fn wide_for(cards: &Cards) -> Self {
-        let Cards::Read { accepting, base_elsewhere, not_accepting } = cards else { return Self::default() };
-        Self(accepting.iter().chain(base_elsewhere).chain(not_accepting).map(|c| (c.id().on_wire(), Ceiling::Full)).collect())
+        let Cards::Read { accepting, not_accepting } = cards else { return Self::default() };
+        Self(accepting.iter().chain(not_accepting).map(|c| (c.id().on_wire(), Ceiling::Full)).collect())
     }
 }
 
@@ -214,18 +214,15 @@ pub enum Cards {
     /// каждый раз корнем был не текст, а потерянная карточка. Теперь `Machine::of` раскладывает КАЖДУЮ, и о каждой куче есть что сказать
     /// словами.
     Read {
-        /// Карточки, которые ПРИНИМАЮТ: база здесь, роль принимающая, и нам есть что предъявить той стороне.
+        /// Карточки, которые ПРИНИМАЮТ: база здесь, и нам есть что предъявить той стороне.
         accepting: Vec<Card>,
-        /// Карточки, чья база — на ТОЙ стороне: случай второй спеки, он же ПАРА B, и это куча, из которой зачисление и берёт
-        /// карточку, когда звонящая сторона назвалась `Side::WithBase` (`Cards::pile`). Отложенной она зовётся по старой памяти —
-        /// отложена она была от принимающих, а не от работы.
-        ///
-        /// Сюда, а не в мусор, — иначе код, выданный для такой карточки, получал бы «карточку удалили»: та же ложь, что чинится
-        /// вариантом `Unreadable`, другой дорогой.
-        base_elsewhere: Vec<Card>,
-        /// Карточки, которые есть, но подключений не принимают: роль зовущая («Подключаюсь сам») либо всё на одной машине («Всё на одной
-        /// машине»). Человек мог переключить карточку ПОСЛЕ того, как выдал по ней код, — и тогда та сторона обязана прочитать, что
+        /// Карточки, которые есть, но подключений не принимают: база на другом компьютере («Подключаюсь сам») либо всё на одной
+        /// машине. Человек мог переключить карточку ПОСЛЕ того, как выдал по ней код, — и тогда та сторона обязана прочитать, что
         /// случилось на самом деле, а не про удалённую карточку.
+        ///
+        /// **Куч было три, и средняя снята** (задача 6.4). Звалась она «база на той стороне, но принимаю я» — принимающая сторона
+        /// пары B, — и сочетания этого не существует: звонит тот, у кого агенты (замысел, раздел 5). Карточка с базой на той
+        /// стороне теперь целиком здесь: она сама звонит, и зачислять к ней некого.
         not_accepting: Vec<Card>,
     },
     /// Настройки не прочитались. Внутри — НАШИ слова для НАШЕГО журнала (пути к файлу, причина разбора): той стороне они не уезжают никогда
@@ -239,7 +236,7 @@ impl Cards {
     /// Для тех, кому вторая половина безразлична, — а это все проверки, кроме одной. Иначе каждая из девяти писала бы пустой список второй
     /// раз, и смысл «тут отложенных нет» растворился бы в обвязке.
     pub fn here(accepting: Vec<Card>) -> Cards {
-        Cards::Read { accepting, base_elsewhere: Vec::new(), not_accepting: Vec::new() }
+        Cards::Read { accepting, not_accepting: Vec::new() }
     }
 
     /// Карточки, которые принимают, — для тех читателей, кому нужен только список, а отказывать словами не их дело (учёт живых разговоров,
@@ -285,30 +282,30 @@ impl Cards {
     /// ней выдали код, и о каждой куче есть что сказать словами (`aside`, `mismatch_of`). Проверь мы её только среди принимающих — та
     /// сторона прочитала бы «карточку удалили» там, где карточка лежит на диске: ту ложь на этой ветке чинили трижды.
     pub fn by_base(&self, book: &crate::access::AccessBook, base: crate::access::BaseId) -> Option<&crate::cfg::CardId> {
-        let Cards::Read { accepting, base_elsewhere, not_accepting } = self else { return None };
+        let Cards::Read { accepting, not_accepting } = self else { return None };
         let named = book.card_of(base)?;
-        accepting.iter().chain(base_elsewhere).chain(not_accepting).map(Card::id).find(|id| *id == named)
+        accepting.iter().chain(not_accepting).map(Card::id).find(|id| *id == named)
     }
 
     pub fn mine_named(&self, r: &crate::wire::CardRef) -> Option<&Card> {
-        let Cards::Read { accepting, base_elsewhere, not_accepting } = self else { return None };
-        accepting.iter().chain(base_elsewhere).chain(not_accepting).find(|c| &c.id().on_wire() == r)
+        let Cards::Read { accepting, not_accepting } = self else { return None };
+        accepting.iter().chain(not_accepting).find(|c| &c.id().on_wire() == r)
     }
 
-    /// Куча карточек, к которым этот разговор может зачислить, — по той стороне, какой она себя назвала в `hello`.
+    /// Куча карточек, к которым этот разговор может зачислить.
     ///
-    /// **Это и есть вся разница пар в зачислении.** `WithAgents` — у той стороны агенты, база здесь: зачисляем к карточкам, которые
-    /// принимают (пара A). `WithBase` — база у ТОЙ стороны, здесь агенты: зачисляем к карточкам, у которых база на другом компьютере
-    /// (пара B). Разрешение у такой карточки значит «этому ключу разрешено прислать сюда свою базу и получить от моих агентов вызовы
-    /// её инструментов» — пускают не к данным этой машины, их тут нет, а к агентам.
+    /// **Довода о стороне у неё больше нет, и пара в зачислении одна** (задача 6.4). Прежде куча выбиралась по тому, какой стороной
+    /// собеседник назвался в `hello`: назвавшийся `WithAgents` шёл к принимающим (пара A), назвавшийся `WithBase` — к карточкам с
+    /// базой на другом компьютере (пара B). Второй пары не существует: звонит тот, у кого агенты, и код рождает только владелец
+    /// базы (замысел, раздел 5) — значит звонящая всегда `WithAgents`, и выбирать было уже не из чего.
+    ///
+    /// Законность сочетания сторон при этом по-прежнему проверяется, и там же, где и была (`mismatch_of`): назвавшийся стороной с
+    /// базой обязан услышать ПРИЧИНУ, а не пустую кучу.
     ///
     /// `Err` — настройки не прочитались, и внутри НАШИ слова для нашего журнала: той стороне из них не уходит ничего.
-    pub fn pile(&self, side: Side) -> Result<&[Card], &str> {
+    pub fn pile(&self) -> Result<&[Card], &str> {
         match self {
-            Cards::Read { accepting, base_elsewhere, .. } => Ok(match side {
-                Side::WithAgents => accepting,
-                Side::WithBase => base_elsewhere,
-            }),
+            Cards::Read { accepting, .. } => Ok(accepting),
             Cards::Unreadable(ours) => Err(ours),
         }
     }
@@ -325,12 +322,13 @@ impl Cards {
         // Кому эта карточка годится — спрашивается у `pile`, и только у него: раскладка по кучам и есть ответ на «где её база», а
         // второе место счёта (признак у самой карточки) однажды с ним разойдётся. На этом и поймано: прибор теста кладёт карточку
         // в кучу «база на той стороне», оставив ей признак «база здесь», — две меры дали разные ответы.
-        let suits = [Side::WithBase, Side::WithAgents]
-            .into_iter()
-            .find(|s| self.pile(*s).map(|p| p.iter().any(|c| c.id() == id)).unwrap_or(false))?;
-        // Карточка годится стороне `suits` — значит НАША сторона ей противоположна. Дальше судит общая мера: совпали стороны —
-        // несовпадение, разошлись — законная пара и отказывать не о чем.
-        crate::cfg::Mismatch::of_sides(suits.other(), theirs)
+        //
+        // **Перебора по сторонам больше нет: куча одна** (задача 6.4). Карточка в ней — значит база ЗДЕСЬ, то есть наша сторона
+        // `WithBase`; карточки не в ней этот вопрос не задают вовсе.
+        self.pile().ok()?.iter().any(|c| c.id() == id).then_some(())?;
+        // Наша сторона — с базой. Дальше судит общая мера: совпали стороны — несовпадение, разошлись — законная пара и отказывать
+        // не о чем.
+        crate::cfg::Mismatch::of_sides(Side::WithBase, theirs)
     }
 
     fn aside(&self, id: &CardId) -> Option<&'static str> {
@@ -1713,7 +1711,7 @@ where
     // и ниже их ждал отказ «карточку удалили» — ложь про ту машину вместо
     // правды про эту, и ни строки себе (находка 2 живого прогона 9.11 — ровно
     // эта беда, только с мерой чтения).
-    let pile = match cards.pile(side) {
+    let pile = match cards.pile() {
         Ok(pile) => pile,
         Err(ours) => return ours_to_blame(w, Refuse::new(code::LOCK, SETTINGS_UNREADABLE), ours.to_string()).await,
     };
@@ -2230,17 +2228,16 @@ where
         // ОБЪЯВЛЕНИЕМ о себе (потолок из `hello_ok`), и два разных «её» под одним именем — ровно тот разряд путаницы, из-за
         // которого наше собственное разрешение и входило в приговор дважды.
         Msg::EnrollOk { base, ticket_secret } => Ok(Ended {
-            outcome: match (crate::cfg::Pair::of_caller(side), mine, base) {
-                // Пара B: договорились о НАШЕЙ базе, её поля мы же и объявили. Что бы та сторона ни прислала о базе, нашей она не
-                // знает и знать не может — берём своё.
-                (crate::cfg::Pair::B, Some(ours), _) => Outcome::EnrolledHere(ours),
-                // Пара A: база у принимающей, и её поля — единственное, откуда зовущая их узнаёт.
-                (crate::cfg::Pair::A, _, Some(far)) => Outcome::Enrolled(far),
-                // Пара A без полей базы — беда той стороны, и слова остаются ровно здесь. Пара B без НАШИХ полей сюда не доходит:
-                // назвавшись стороной с базой и не дав её полей, мы получили бы отказ `BASE_NOT_SAID` ещё до `enroll_wait`.
-                //
-                // Исход, а не сбой: повтор не починит чужой комплект, а молчаливый повтор спрячет причину (прогон 15.11).
-                _ => Outcome::NotEnrolled(Refuse::new(code::NO_BASE, NO_BASE_IN_OK)),
+            // **Пар больше не две, а одна, и разбора по паре здесь не осталось** (задача 6.4). Звонит тот, у кого агенты — это
+            // теперь свойство устройства, а не выбор человека (замысел, раздел 5), — значит у ЗВОНЯЩЕЙ базы нет никогда, и её
+            // собственные поля базы в этом разборе не участвовали бы ни в одной ветке. Прежняя ветвь «договорились о нашей базе,
+            // её поля мы же и объявили» была ветвью пары B, и сочетания, её порождавшего, не существует.
+            outcome: match base {
+                // База у принимающей, и её поля — единственное, откуда зовущая их узнаёт.
+                Some(far) => Outcome::Enrolled(far),
+                // Без полей базы — беда той стороны, и слова остаются ровно здесь. Исход, а не сбой: повтор не починит чужой
+                // комплект, а молчаливый повтор спрячет причину (прогон 15.11).
+                None => Outcome::NotEnrolled(Refuse::new(code::NO_BASE, NO_BASE_IN_OK)),
             },
             theirs,
             // **Грамота едет наверх как есть, а гасит её зовущий** (задача 6.2б): у этой функции нет ни каталога состояния, ни
@@ -3815,12 +3812,7 @@ mod tests {
         }
     }
 
-    /// Карточки, чья база на ДРУГОМ компьютере, — вторая куча зачисления.
-    fn there(card: Card) -> Cards {
-        Cards::Read { accepting: Vec::new(), base_elsewhere: vec![card], not_accepting: Vec::new() }
-    }
-
-    /// Поля базы, какими их присылает сторона, у которой база (пара B).
+    /// Поля базы, какими их присылает сторона, у которой база.
     fn their_base(id: &str, write: bool) -> BaseFields {
         BaseFields { base_id: id.into(), base_name: "База заказчика".into(), write }
     }
@@ -3834,7 +3826,8 @@ mod tests {
     fn a_card_without_a_base_is_never_found_as_one_to_serve_calls_from() {
         let mine = a_card("Ромашка", "mine", true);
         let theirs = a_card_without_a_base("Заказчик", "theirs");
-        let cards = Cards::Read { accepting: vec![mine], base_elsewhere: vec![theirs], not_accepting: Vec::new() };
+        // Карточка без базы лежит теперь в куче «подключений не принимают»: она сама звонит, и зачислять к ней некого (задача 6.4).
+        let cards = Cards::Read { accepting: vec![mine], not_accepting: vec![theirs] };
         let (here, there) = (crate::wire::CardRef::from("mine"), crate::wire::CardRef::from("theirs"));
 
         // Обе карточки — наши, и обе находятся общей дверью: она про имена, а не про обслуживание.
@@ -3848,23 +3841,24 @@ mod tests {
 
     /// **Разрешение годится только для той пары, для которой его дали** (находка проверки безопасности 11.11, вторая волна).
     ///
-    /// Падало так: человек разрешил в паре B («присылайте сюда свою базу»), потом переключил у карточки «Где база» на «Здесь». Ключ
-    /// возвращается, называет себя стороной с агентами — и прежнее разрешение, записанное о другом, пускает его к НАШЕЙ базе без
-    /// нового вопроса. Разрешение теперь помнит свою сторону (`enrolled::Enrolled::side`), и чужой паре оно не отвечает.
+    /// Падало так: человек разрешил стороне, у которой база была на ЕЁ компьютере, потом переключил у карточки «Где база» на
+    /// «Здесь». Ключ возвращается, называет себя стороной с агентами — и прежнее разрешение, записанное о другом, пускает его к
+    /// НАШЕЙ базе без нового вопроса. Разрешение помнит свою сторону (`enrolled::Enrolled::side`), и чужой оно не отвечает.
+    ///
+    /// **Предмет пробы ЖИВ и после схлопывания оси** (задача 6.4): переключатель «Где база» никуда не делся, значит и переключить
+    /// его человек может по-прежнему — а с ним меняется и наша сторона. Зеркальный случай (разрешение дано стороне с агентами, а
+    /// ключ возвращается стороной с базой) из пробы снят: его отказ приходит теперь РАНЬШЕ и от другого ответчика — назвавшись
+    /// стороной с базой карточке, у которой база здесь, собеседник получает несовпадение сторон (`Mismatch::BothHaveBase`), и
+    /// держит это сторож закона сторон. Две меры на один отказ тут и были бы дефектом.
     #[tokio::test]
-    async fn a_grant_of_one_pair_is_not_honoured_for_the_other() {
-        for (name, granted, comes) in
-            [("granted-b-comes-a", Side::WithBase, Side::WithAgents), ("granted-a-comes-b", Side::WithAgents, Side::WithBase)]
+    async fn a_grant_for_one_side_is_not_honoured_for_the_other() {
         {
+            let (name, granted, comes) = ("granted-there-comes-here", Side::WithBase, Side::WithAgents);
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
-                // Разрешение в книге есть — выдано для ОДНОЙ пары.
+                // Разрешение в книге есть — выдано для ОДНОЙ стороны.
                 book.enroll(&"b1".into(), peer, "Разработчик", true, granted, None).unwrap();
-                // Карточка лежит в той куче, которую назовёт пришедшая сторона: иначе отказ был бы про кучу, а не про разрешение.
-                let card = a_card("Ромашка", "b1", true);
-                match comes {
-                    Side::WithAgents => Cards::here(vec![card]),
-                    Side::WithBase => there(a_card_without_a_base("Ромашка", "b1")),
-                }
+                // Карточка лежит в куче принимающих: иначе отказ был бы про кучу, а не про разрешение.
+                Cards::here(vec![a_card("Ромашка", "b1", true)])
             })
             .await;
 
@@ -3965,151 +3959,30 @@ mod tests {
         assert!(matches!(out, Ok(Outcome::Already(_))), "{out:?}");
     }
 
-    /// **Пара B: зачисление к карточке, у которой базы нет.** Разрешение здесь значит не «пустите к моим данным» (их тут нет), а
-    /// «присылайте сюда свою базу — мои агенты будут звать её инструменты».
-    ///
-    /// Проверяется ровно то, что инвертировано: кучу карточек выбрало слово `side` из `hello`, поля базы человеку показаны ЧУЖИЕ (из
-    /// заявки — больше их взять негде), а `enroll_ok` своей базы не несёт вовсе, потому что её у нас нет.
+    // **Две пробы зачисления к карточке БЕЗ базы сняты вместе с парой, которой они были** (задача 6.4): «принимаю подключения, а
+    // база у вас» — сочетание, которого замысел не признаёт вовсе (раздел 5), и построить такую кучу карточек больше нечем.
+    // Снятое названо числом и поимённо в отчёте задачи: зачисление в такой паре и отказ в ней же без полей базы.
+
+    /// **Стороны не путаются.** Собеседник, назвавшийся той же стороной, что и мы, получает НАЗВАННУЮ причину, а не общий отказ
+    /// «подходящей карточки нет»: база либо у обоих, либо ни у кого.
     #[tokio::test]
-    async fn pair_b_enrolls_a_card_whose_base_is_on_the_other_machine() {
-        let code;
-        let shown = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let seen = shown.clone();
-        let d = dir("pair-b-enroll");
-        let node = Node::start(&d).await.unwrap();
-        let peer = node.id();
-        let mut book = Book::open(&d).unwrap();
-        {
-            let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            plant_code(book.state(), "mine", &ticket);
-            code = hex::encode(&*ticket.secret);
-        }
-        let cards = there(a_card("Заказчик", "mine", true));
-        let (ours, theirs) = tokio::io::duplex(1 << 16);
-        let (mut our_r, mut our_w) = tokio::io::split(ours);
-        let (mut their_r, mut their_w) = tokio::io::split(theirs);
-        let server = tokio::spawn(async move {
-            let out = accept_side(
-                &mut our_w,
-                &mut our_r,
-                peer,
-                &mut book,
-                &cards,
-                &Limits::wide_for(&cards),
-                |req| {
-                    let seen = seen.clone();
-                    async move {
-                        *seen.lock().unwrap() = Some(req);
-                        Decision::Allow
-                    }
-                },
-                no_grant,
-            )
-            .await
-            .map(|e| e.outcome);
-            (out, book)
-        });
-
-        let hello = Msg::Hello {
-            proto_min: PROTO,
-            proto_max: PROTO,
-            // Вот оно, слово, от которого зависит всё остальное.
-            side: Side::WithBase,
-            says_name: "Заказчик".into(),
-            ceiling: Ceiling::Full,
-            why: Why::Enroll,
-        };
-        Frame::write(&mut their_w, &hello).await.unwrap();
-        let heard = Frame::read(&mut their_r).await;
-        let Ok(Msg::HelloOk { bases, ceiling, .. }) = &heard else { panic!("ждали hello_ok: {heard:?}") };
-        assert!(bases.is_empty(), "зачислений по этой карточке ещё нет: {bases:?}");
-        assert_eq!(*ceiling, Ceiling::Full, "своё слово о потолке принимающая объявляет — в паре B складывать будет звонящий");
-
-        let enroll =
-            Msg::Enroll { ticket_secret: code.into(), says_name: "Заказчик".into(), base: Some(their_base("theirs", true)) };
-        Frame::write(&mut their_w, &enroll).await.unwrap();
-        assert!(matches!(Frame::read(&mut their_r).await, Ok(Msg::EnrollWait)), "обязан прийти enroll_wait");
-        let answered = Frame::read(&mut their_r).await;
-        match &answered {
-            Ok(Msg::EnrollOk { base: None, .. }) => {}
-            other => panic!("в паре B нашей базы в ответе нет вовсе: {other:?}"),
-        }
-
-        let (out, book) = tokio::time::timeout(WAIT, server).await.expect("принимающая сторона не уложилась в срок").unwrap();
-        node.close().await;
-        let request = shown.lock().unwrap().take().expect("человека спросили");
-        let About::Card { card_name, base, .. } = &request.about else {
-            panic!("заявка партнёра — к карточке: {:?}", request.about)
-        };
-        assert_eq!(card_name, "Заказчик", "названа НАША карточка — к ней пускают");
-        assert_eq!(base.base_name.as_str(), "База заказчика", "а база в вопросе — ЧУЖАЯ, из заявки");
-        assert_eq!(base.base_id, "theirs".into(), "и ключ базы тоже её");
-        let Ok(Outcome::Enrolled(base)) = &out else { panic!("зачисление состоялось: {out:?}") };
-        assert_eq!(base.base_id, crate::wire::CardRef::from("mine"), "исход несёт НАШУ карточку: по ней принимающая числит поток");
-        assert_eq!(book.of(&"mine".into()).len(), 1, "и книга записала разрешение по нашей карточке");
-    }
-
-    /// Пара B без полей базы в заявке — отказ СЛОВАМИ, и человека не беспокоят: показывать ему в диалоге нечего, а выдумывать базу
-    /// за ту сторону нельзя. Код при этом не гаснет: разговор не состоялся не по вине человека и не по решению той стороны.
-    #[tokio::test]
-    async fn pair_b_without_the_base_in_the_enroll_is_refused_in_words() {
-        let mut code = None;
-        let mut talk = Alone::with("pair-b-no-base", Decision::Allow, |book, peer, _state| {
-            let ticket = Ticket::issue(peer, None, vec![]).unwrap();
-            plant_code(book.state(), "mine", &ticket);
-            code = Some(hex::encode(&*ticket.secret));
-            there(a_card("Заказчик", "mine", true))
-        })
-        .await;
-        let secret_hex = code.unwrap();
-
-        let hello = Msg::Hello {
-            proto_min: PROTO,
-            proto_max: PROTO,
-            side: Side::WithBase,
-            says_name: "Заказчик".into(),
-            ceiling: Ceiling::Full,
-            why: Why::Enroll,
-        };
-        Frame::write(&mut talk.w, &hello).await.unwrap();
-        assert!(matches!(Frame::read(&mut talk.r).await, Ok(Msg::HelloOk { .. })), "обязан прийти hello_ok");
-        // Заявка без базы — то, что присылает сборка, не знающая пары B.
-        let enroll = Msg::Enroll { ticket_secret: secret_hex.clone().into(), says_name: "Заказчик".into(), base: None };
-        Frame::write(&mut talk.w, &enroll).await.unwrap();
-        let heard = tokio::time::timeout(WAIT, Frame::read(&mut talk.r)).await.expect("отказ не пришёл в срок");
-        let Ok(Msg::Refuse(no)) = &heard else { panic!("ждали отказ словами: {heard:?}") };
-        assert_eq!(no.code, code::MALFORMED, "{no:?}");
-        assert!(no.text.contains("не назвала свою базу"), "сказано, чего не хватило: {}", no.text);
-
-        let (out, book, asked) = talk.done().await;
-        assert_eq!(asked, 0, "человека не беспокоят: в диалоге нечего показать");
-        assert!(matches!(out, Ok(Outcome::NotEnrolled(_))), "это исход разговора, а не наша поломка: {out:?}");
-        assert!(waits(&book, &decode_secret(&secret_hex).unwrap()), "код сгорел ни за что");
-    }
-
-    /// **Пары не путаются.** Куча выбирается словом `side`, и выбор этот строгий: сторона с агентами, пришедшая к карточке без базы,
-    /// получает тот же отказ, что на выдуманную карточку, — и наоборот. Пара A этим не ломается: её ветка выбирается явным
-    /// `WithAgents`, а не остатком.
-    #[tokio::test]
-    async fn the_pile_follows_the_side_and_the_other_pair_is_not_offered() {
+    async fn the_side_is_checked_and_a_mismatch_is_named() {
         // Несовпадение названо своими словами: сторона собеседника совпала с нашей, значит база либо у обоих, либо ни у кого.
         let named = |side| match side {
             Side::WithBase => crate::cfg::Mismatch::BothHaveBase.text(),
             Side::WithAgents => crate::cfg::Mismatch::NeitherHasBase.text(),
         };
-        for (name, side, pile_has_base_here) in [("pair-mix-agents", Side::WithAgents, false), ("pair-mix-base", Side::WithBase, true)] {
+        // **Клетка осталась одна, и это следствие схлопывания оси** (задача 6.4): куч карточек больше не две, и единственная —
+        // «принимаю, база здесь». Собеседник, назвавшийся тоже стороной с базой, и получает названное несовпадение. Зеркальная
+        // клетка (наша куча без базы против стороны с агентами) была клеткой второй пары, а второй пары не существует.
+        {
+            let (name, side) = ("pair-mix-base", Side::WithBase);
             let mut code = None;
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
                 plant_code(book.state(), "mine", &ticket);
                 code = Some(hex::encode(&*ticket.secret));
-                let card = a_card("Ромашка", "mine", true);
-                // Карточка на машине ОДНА, и лежит она в куче, которой эта сторона не касается.
-                if pile_has_base_here {
-                    Cards::here(vec![card])
-                } else {
-                    there(card)
-                }
+                Cards::here(vec![a_card("Ромашка", "mine", true)])
             })
             .await;
 
@@ -4436,9 +4309,9 @@ mod tests {
     /// Оба вида потока на каждую кучу: заявка по живому коду и возврат по названной карточке.
     #[tokio::test]
     async fn a_card_put_aside_is_refused_in_its_own_words() {
-        // Отложенная карточка осталась одна: «подключений не принимают». Карточка с базой на другом компьютере отложенной быть
-        // перестала — к ней зачисляет пара B (`Cards::pile`, ветка `WithBase`).
-        let aside = |card: Card| Cards::Read { accepting: Vec::new(), base_elsewhere: Vec::new(), not_accepting: vec![card] };
+        // Отложенная куча одна: «подключений не принимают». Карточка с базой на другом компьютере лежит в ней же — она сама
+        // звонит, и зачислять к ней некого (задача 6.4).
+        let aside = |card: Card| Cards::Read { accepting: Vec::new(), not_accepting: vec![card] };
         for (name, enrolling, said) in
             [("no-parties-enroll", true, "подключений не принимают"), ("no-parties-return", false, "подключений не принимают")]
         {
@@ -4499,7 +4372,7 @@ mod tests {
         for (name, enrolled, said) in
             [("no-parties-stranger", false, "подключений не принимают"), ("no-parties-neighbour", true, "подключений не принимают")]
         {
-            let aside = |card: Card| Cards::Read { accepting: Vec::new(), base_elsewhere: Vec::new(), not_accepting: vec![card] };
+            let aside = |card: Card| Cards::Read { accepting: Vec::new(), not_accepting: vec![card] };
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 // Незачисленный к ЭТОЙ карточке — но зачисленный к соседней: книга непуста, и отказ не от того, что в ней нет ничего.
                 book.enroll(&if enrolled { "b1".into() } else { "b2".into() }, peer, "Разработчик", true, Side::WithAgents, None).unwrap();

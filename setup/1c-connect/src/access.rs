@@ -120,12 +120,9 @@ impl Profile {
     /// Следствие названо прямо, чтобы следующий не «дополнил» состав по удобству: **у бизнес-пользователя нет ни одного права на конфигурацию, у разработчика нет права на запись данных.** Оба сочетания выглядят недостачей и ею не являются — каждое куплено замером состава своего набора.
     pub fn abilities(self) -> Option<Abilities> {
         match self {
-            Profile::Developer => Some(Abilities::from([
-                Ability::ReadData,
-                Ability::ReadConfiguration,
-                Ability::AlterBase,
-                Ability::ProjectFiles,
-            ])),
+            Profile::Developer => {
+                Some(Abilities::from([Ability::ReadData, Ability::ReadConfiguration, Ability::AlterBase, Ability::ProjectFiles]))
+            }
             Profile::BusinessUser => Some(Abilities::from([Ability::ReadData, Ability::WriteData])),
             Profile::Custom => None,
         }
@@ -273,10 +270,7 @@ pub fn works_as_developer(allowed: &Abilities) -> bool {
 }
 
 pub fn profile_of(allowed: &Abilities) -> Profile {
-    [Profile::Developer, Profile::BusinessUser]
-        .into_iter()
-        .find(|p| p.abilities().as_ref() == Some(allowed))
-        .unwrap_or(Profile::Custom)
+    [Profile::Developer, Profile::BusinessUser].into_iter().find(|p| p.abilities().as_ref() == Some(allowed)).unwrap_or(Profile::Custom)
 }
 
 /// Информационная база на этом компьютере: поля запуска и каталог проекта.
@@ -462,11 +456,7 @@ impl Edge {
                 }
             },
             Edge::Theirs { owner, says_owner, their_base, says_base, .. } => {
-                format!(
-                    "доступ к базе «{says_base}» ({}) на компьютере «{says_owner}» (отпечаток {})",
-                    their_base.as_str(),
-                    short(owner)
-                )
+                format!("доступ к базе «{says_base}» ({}) на компьютере «{says_owner}» (отпечаток {})", their_base.as_str(), short(owner))
             }
         }
     }
@@ -810,7 +800,10 @@ impl AccessBook {
                 // Недостижимо: «не подключены» не ссылается ни на что, и `stands` отвечает о нём «да». Ветвь стоит потому, что `_` в этом модуле запрещён.
                 Working::None => "подключать агентов не к чему".to_string(),
                 Working::Mine(base) => {
-                    format!("агентам этого компьютера доступ к информационной базе №{} не предоставлен — подключить их к ней нельзя", base.0)
+                    format!(
+                        "агентам этого компьютера доступ к информационной базе №{} не предоставлен — подключить их к ней нельзя",
+                        base.0
+                    )
                 }
                 Working::Theirs(owner, base) => format!(
                     "доступ к базе «{}» на компьютере с отпечатком {} не предоставлен — подключить к ней агентов нельзя",
@@ -2902,8 +2895,16 @@ allowed = ["read_data", "write_data"]
             matches!(book.edges().first(), Some(Edge::Mine { holder: Holder::Awaited { .. }, .. })),
             "код обязан лежать именно вариантом держателя"
         );
-        assert_eq!(book.can(&Identity::Me, BaseId(1), Ability::ReadData, &Ability::every()), Verdict::NoAccess, "выданный код не даёт доступа мне");
-        assert_eq!(book.can(&Identity::Key(a_key(9)), BaseId(1), Ability::ReadData, &Ability::every()), Verdict::NoAccess, "и никому другому — до ввода");
+        assert_eq!(
+            book.can(&Identity::Me, BaseId(1), Ability::ReadData, &Ability::every()),
+            Verdict::NoAccess,
+            "выданный код не даёт доступа мне"
+        );
+        assert_eq!(
+            book.can(&Identity::Key(a_key(9)), BaseId(1), Ability::ReadData, &Ability::every()),
+            Verdict::NoAccess,
+            "и никому другому — до ввода"
+        );
     }
 
     /// Истёкший код не доживает до памяти: его выбрасывает чтение книги.
@@ -3141,7 +3142,10 @@ allowed = ["read_data"]
             Verdict::Yes,
             "у стороны набор лежит внутри состояния права"
         );
-        assert_eq!(book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles, &Ability::every()), Verdict::NotAllowed(Ability::ProjectFiles));
+        assert_eq!(
+            book.can(&Identity::Key(key), BaseId(1), Ability::ProjectFiles, &Ability::every()),
+            Verdict::NotAllowed(Ability::ProjectFiles)
+        );
         assert_eq!(
             book.can(&Identity::Key(a_key(6)), BaseId(1), Ability::ReadData, &Ability::every()),
             Verdict::NoAccess,
@@ -3252,7 +3256,11 @@ project = 'C:\proj\trade'
         };
         assert_eq!(*read_owner, owner);
         assert_eq!(says_owner, "станция");
-        assert_eq!(their_base.as_str(), "trade-7c21", "чужая база названа тем, чем её называет владелец, и в своё пространство имён не переводится");
+        assert_eq!(
+            their_base.as_str(),
+            "trade-7c21",
+            "чужая база названа тем, чем её называет владелец, и в своё пространство имён не переводится"
+        );
         assert_eq!(says_base, "Торговля");
         assert_eq!(allowed.len(), 2, "памятка о выданном");
         assert_eq!(used, &Abilities::from([Ability::ReadData]), "самоограничение держателя — набор отдельный, и он уже выданного");
@@ -3692,11 +3700,7 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         for a in Ability::EVERY {
             assert!(all.contains(&a), "{a:?} потерялось по дороге из списка в набор");
             match a {
-                Ability::ReadData
-                | Ability::WriteData
-                | Ability::ReadConfiguration
-                | Ability::AlterBase
-                | Ability::ProjectFiles => {}
+                Ability::ReadData | Ability::WriteData | Ability::ReadConfiguration | Ability::AlterBase | Ability::ProjectFiles => {}
             }
         }
     }

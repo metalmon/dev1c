@@ -2101,8 +2101,8 @@ mod tests {
 
         for lone in [crate::access::Ability::ProjectFiles, crate::access::Ability::ReadConfiguration, crate::access::Ability::AlterBase] {
             crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([lone])).expect("выдача прав");
-            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me())
-                .expect_err("чтения данных не выдано — поднимать нечего");
+            let refusal =
+                crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect_err("чтения данных не выдано — поднимать нечего");
             assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{lone:?}: {refusal}");
         }
 
@@ -2864,8 +2864,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_is_filtered_and_extended_through_the_bridge() {
-        let (replies, raw, _) =
-            talk(("BRIDGE_SCRIPT", "1"), rules(true, 0), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
+        let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), rules(true, 0), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
         assert_eq!(replies.len(), 1, "{raw}");
         let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         // `task_status` прибавился не оттого, что фильтр ослаб, а оттого, что имена теперь свои у продукта (`DEFAULT_TOOLS`, задача
@@ -2923,12 +2922,9 @@ mod tests {
             replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
         };
 
-        let (replies, raw, _) = talk(
-            ("BRIDGE_SCRIPT", "1"),
-            party_rules(crate::wire::Ceiling::Full),
-            &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#],
-        )
-        .await;
+        let (replies, raw, _) =
+            talk(("BRIDGE_SCRIPT", "1"), party_rules(crate::wire::Ceiling::Full), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#])
+                .await;
         assert!(names_now(&replies).contains(&"cf_load".to_string()), "сторона получает инструменты карточки: {raw}");
 
         let (replies, raw, _) = talk(
@@ -3150,8 +3146,7 @@ mod tests {
     /// говорит ровно то, чем это стало: прав агентам не выдано (`rules(false, …)`).
     #[tokio::test]
     async fn tools_list_drops_only_the_host_tools_list_under_the_read_only_ceiling() {
-        let (replies, raw, _) =
-            talk(("BRIDGE_SCRIPT", "1"), rules(false, 0), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
+        let (replies, raw, _) = talk(("BRIDGE_SCRIPT", "1"), rules(false, 0), &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]).await;
         assert_eq!(replies.len(), 1, "{raw}");
         let names: Vec<&str> = replies[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["project_status", "project_pull", "project_push"], "{raw}");
@@ -3301,8 +3296,7 @@ mod tests {
         // Отбой всегда, независимо от переключателя (решение заказчика).
         let call = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"cf_load","arguments":{}}}"#;
         for on in [false, true] {
-            let (replies, raw, _) =
-                talk(("BRIDGE_SCRIPT_RECORD", "1"), rules_with(true, 0, Arc::new(AtomicBool::new(on))), &[call]).await;
+            let (replies, raw, _) = talk(("BRIDGE_SCRIPT_RECORD", "1"), rules_with(true, 0, Arc::new(AtomicBool::new(on))), &[call]).await;
             assert!(replies.is_empty(), "вызову без id отвечать нечем (переключатель {on}): {raw}");
             assert!(!raw.contains("cf_load"), "ребёнок не должен был увидеть вызов (переключатель {on}): {raw}");
         }
@@ -3495,15 +3489,8 @@ mod tests {
         let live = Live::new(cfg.clone());
         let make_cmd = |_: &Cfg| Ok(child(("BRIDGE_SCRIPT_RECORD", "1")));
         let cmd0 = make_cmd(&cfg);
-        let rules = Rules::for_vrunner(
-            live,
-            std::path::PathBuf::new(),
-            Arc::new(make_cmd),
-            Arc::new(|| 0),
-            enabled.clone(),
-            granted_kit(),
-            me(),
-        );
+        let rules =
+            Rules::for_vrunner(live, std::path::PathBuf::new(), Arc::new(make_cmd), Arc::new(|| 0), enabled.clone(), granted_kit(), me());
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (tx, _rx) = tokio::sync::oneshot::channel();
         tokio::spawn(pipe_jsonrpc(theirs, cmd0, rules, no_log(), move |code, _by_us, err| {
@@ -4406,15 +4393,13 @@ mod tests {
         let message = v.pointer("/error/message").and_then(Value::as_str).expect("слова причины: {v}");
         assert_eq!(message, said, "агент обязан прочитать ту же причину, что человек в журнале");
 
-        let ours: Value =
-            serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Yes), &said).unwrap()).unwrap();
+        let ours: Value = serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Yes), &said).unwrap()).unwrap();
         let tools = ours.pointer("/result/tools").and_then(Value::as_array).expect("у 778N список: {ours}");
         assert!(!tools.is_empty(), "право есть — список не бывает пустым");
 
         // Приостановленной стороне не предлагают даже там, где предлагать больше нечего: отказ со СВОИМИ словами, а не «ребёнка
         // нет» — чинится тут право, а не процесс.
-        let no: Value =
-            serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Paused), &said).unwrap()).unwrap();
+        let no: Value = serde_json::from_slice(&degraded_reply(list, Some(crate::access::Verdict::Paused), &said).unwrap()).unwrap();
         assert!(no.get("result").is_none(), "обещать нечего: {no}");
         assert_eq!(no.pointer("/error/message").and_then(Value::as_str), Some(PAUSED_TEXT), "{no}");
     }

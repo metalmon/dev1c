@@ -3685,9 +3685,7 @@ fn card_pairs(c: &Connection, allowed: &crate::access::Abilities) -> Vec<CardPai
 /// пар решает только `card_pairs` — здесь нет второго условия ни для одной
 /// из них.
 pub fn card_rows(c: &Connection, allowed: &crate::access::Abilities) -> Rows {
-    card_pairs(c, allowed)
-        .into_iter()
-        .fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
+    card_pairs(c, allowed).into_iter().fold(Rows::new(), |rows, p| rows.row(Row::new(p.what).value(p.value).prose(p.prose).wrap(p.wrap)))
 }
 
 /// Есть ли у карточки папка, которую вообще можно открыть. Закон окна
@@ -3787,11 +3785,7 @@ fn edit_menu(c: &Connection) -> Menu {
 ///
 /// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
 /// докстроку импорта вверху).
-pub fn read_card(
-    c: &Connection,
-    allowed: &crate::access::Abilities,
-    on_edit: impl Fn(&mut Window, &mut App) + 'static,
-) -> okta_ui::Panel {
+pub fn read_card(c: &Connection, allowed: &crate::access::Abilities, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> okta_ui::Panel {
     okta_ui::Panel::new(c.name.clone()).crumb("Соединение").menu(card_menu(c, on_edit)).child(card_rows(c, allowed))
 }
 
@@ -5109,9 +5103,8 @@ impl Panel {
                                 let name = name.clone();
                                 // Оба названных профиля слово имеют — `None` бывает только у остатка, а его в списке нет.
                                 let word = profile.word().unwrap_or_default();
-                                let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                                    answer_card(cx, &name, Question::Profile, word)
-                                });
+                                let act: Act =
+                                    std::rc::Rc::new(move |_: &mut Window, cx: &mut App| answer_card(cx, &name, Question::Profile, word));
                                 (SharedString::from(profile.said()), act)
                             })
                             .collect(),

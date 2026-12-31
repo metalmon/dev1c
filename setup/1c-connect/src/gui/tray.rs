@@ -4,10 +4,10 @@
 //! из задачи-читателя в `mod.rs::handle`.
 
 use super::{
-    badge, confirm_database_change, confirm_database_change_with_text, confirm_connect_agents_text, conn, conn_update, descriptor_changed,
-    ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host, save_needs_confirm,
-    save_tray_key, save_tray_keys, start_session, stop_session, connect_agents, tab_for_unsaved_switch, theme, toggle_agent, toggle_link,
-    view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
+    badge, confirm_connect_agents_text, confirm_database_change, confirm_database_change_with_text, conn, conn_update, connect_agents,
+    descriptor_changed, ensure_publication_now, link, note_line, quit, republish_after_save, run_check, run_readiness, save_host,
+    save_needs_confirm, save_tray_key, save_tray_keys, start_session, stop_session, tab_for_unsaved_switch, theme, toggle_agent,
+    toggle_link, view_change, window, EnrollmentData, Ev, Kind, Line, LinkData, Tab, TrayState, Ui, TRAY_PNG,
 };
 use crate::cfg::Connection;
 use crate::editors;

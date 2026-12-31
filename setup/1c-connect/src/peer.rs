@@ -848,12 +848,14 @@ impl Live {
     /// (`forget`).
     fn remember(&self, peer: EndpointId, card: Option<CardId>, reins: Option<Reins>, theirs: Ceiling, we_dialled: bool) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        self.talks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(peer)
-            .or_default()
-            .push(Talk { id, card, reins, peer: theirs, we_dialled, life: Arc::new(()) });
+        self.talks.lock().unwrap_or_else(|e| e.into_inner()).entry(peer).or_default().push(Talk {
+            id,
+            card,
+            reins,
+            peer: theirs,
+            we_dialled,
+            life: Arc::new(()),
+        });
         id
     }
 
@@ -1848,10 +1850,7 @@ async fn serve_folder(
 fn may_have_project_files(kit: &Kit, cfg: &crate::cfg::Cfg, card: &CardId, admits: Admits) -> Result<bool, String> {
     // Объявление той стороны обмену не писано, и это решение живого прогона 7.12: её потолок — про данные в базе, а папка не база
     // (довод целиком у `sync_folder`). Поэтому согласие здесь полное, а сужает только то, что выдал владелец папки.
-    let asking = crate::access::Asking {
-        who: crate::access::Asker::Admitted(admits.proof),
-        agreed: crate::access::Ability::every(),
-    };
+    let asking = crate::access::Asking { who: crate::access::Asker::Admitted(admits.proof), agreed: crate::access::Ability::every() };
     // **Приговор спрашивается ОДИН раз и уезжает ЗНАЧЕНИЕМ** (HIGH ревью `fe00e27`). Из него выводится «готовы ли мы принимать
     // файлы» (`exchange::Side::take`), а это направление самое дорогое: приём, разрешение расхождений и УДАЛЕНИЕ моих файлов.
     // Написать там истину прямо значило бы поставить константу на дорогу права — тот же разряд, что `unwrap_or_default()` на ней
@@ -2677,7 +2676,8 @@ mod tests {
         let dialling_body = body_of("async fn one_round(", "\nasync fn answer_calls(");
         let answering_body = body_of("async fn answering(", "\nstruct Machine {");
 
-        for (whose, body) in [("зовущая половина", &dialling_body), ("принимающая половина", &answering_body)] {
+        for (whose, body) in [("зовущая половина", &dialling_body), ("принимающая половина", &answering_body)]
+        {
             assert!(body.contains("declared(&"), "{whose}: потолок обязан браться у одного сказателя:\n{body}");
             assert!(body.contains("live.remember("), "{whose}: и класться в учёт здесь же:\n{body}");
             for named in ["Ceiling::Full", "Ceiling::ReadOnly"] {
@@ -3113,8 +3113,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log: Sink = Arc::new(|_: Event| {});
         let ports = crate::cfg::Ports { mcp: 0, vrunner: 0, agent: 0 };
-        let serve =
-            Serve::shared(crate::session::Live::new(cfg.clone()), &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
+        let serve = Serve::shared(crate::session::Live::new(cfg.clone()), &Kit::at(&dir), log, ports, Arc::new(AtomicBool::new(true)));
         let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let serving = Serving::default();
         serving.put(Arc::new(serve), stop_rx);

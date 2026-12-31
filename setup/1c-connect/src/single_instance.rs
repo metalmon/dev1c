@@ -123,7 +123,7 @@ fn clean(s: &str) -> String {
 /// завелась.
 pub fn account() -> std::io::Result<String> {
     crate::holder::current_owner()
-        .ok_or_else(|| std::io::Error::other("не удалось узнать вашу учётную запись — замок и управляющая дверь без неё не заводятся"))
+        .ok_or_else(|| std::io::Error::other("не удалось узнать вашу учётную запись — замок и управляющий канал без неё не заводятся"))
 }
 
 #[cfg(windows)]
@@ -418,7 +418,7 @@ fn acquire_at(account: &str, kit: &Kit, ask_first_copy_to_show: bool) -> anyhow:
             // исход запуска, и рамка у него та же.
             anyhow::bail!("{why}")
         }
-        Err(e) => anyhow::bail!("не удалось взять замок (управляющая дверь {name}): {e}"),
+        Err(e) => anyhow::bail!("не удалось взять замок (управляющий канал {name}): {e}"),
     }
 }
 

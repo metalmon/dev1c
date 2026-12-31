@@ -706,7 +706,7 @@ impl Entry {
         let guests = match self.0.guests.list() {
             Ok(list) => !list.is_empty(),
             Err(e) => {
-                self.say(Event::Warn(format!("Список гостей не прочитался ({e}) — дверь оставлена как была")));
+                self.say(Event::Warn(format!("Список гостей не прочитался ({e}) — гостевой вход оставлен как был")));
                 self.standing_now()
             }
         };

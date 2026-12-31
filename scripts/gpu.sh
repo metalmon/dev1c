@@ -111,13 +111,27 @@ sync() {
   # исходный дефект. Проза при этом уже обещала проверку существования — третий
   # раз подряд в этом файле мои слова опережали мой код (находка ревью круга 2).
   #
-  # **Снос ОТКАЗЫВАЕТСЯ, пока на машине живёт сборка, и это не удобство, а
+  # **Снос ОТКАЗЫВАЕТСЯ, пока на машине живёт НАША сборка, и это не удобство, а
   # защита от того, что завёл сам снос.** Пока синхронизация только клала
   # поверх, два хозяина машины мешали друг другу, но не ломали; снос из-под
-  # чужого `cargo` удаляет его исходники на ходу — прогон падает «не удаётся
+  # своего же `cargo` удаляет его исходники на ходу — прогон падает «не удаётся
   # найти файл», и ищут причину в своих правках. Замерено 28.12.2026 ровно так:
   # сломанный прогон исполнителя задачи 5. Правило «одна cargo за раз» было про
   # `cargo`, а нужно оно про `sync`.
+  #
+  # **Сито сужено до СВОИХ сборок 1.01.2027, и вот замер.** Прежняя мера
+  # отказывала на ЛЮБОМ `cargo`/`rustc`, и этим машина, поделённая с соседним
+  # проектом, запирала нас наглухо: его серия `nextest` шла часами, а исполнитель
+  # задачи 6.5 ловил окна трёхсекундным опросом. Замерено в тот час: его `rustc`
+  # собирал `crates\zeroclaw-config\src\lib.rs`, каталога `crates` в `C:/dev1c`
+  # нет вовсе (`Test-Path` → False), наших ящиков в его сборке ноль. **Снос
+  # `C:/dev1c` чужой сборке повредить не может: у неё другой каталог.**
+  #
+  # Поэтому отказ теперь — по НАШИМ именам ящиков в командной строке `rustc` и
+  # по метке, которую `gpu.sh` кладёт себе на время своего же `cargo`. Чужая
+  # сборка синхронизацию не запирает: о ней говорится вслух, потому что она
+  # делит процессор и память, но решение за человеком. **Фейл-клоузд сохранён
+  # там, где он и нужен:** не разобрали командную строку — считаем своей.
   #
   # **Отказ печатает ВОЗРАСТ и съеденное время, потому что `cargo` там течёт.**
   # Замер исполнителя задачи 6 (29.12.2026): дважды сторож блокировался трупом —
@@ -138,13 +152,18 @@ sync() {
   # член списка — ветвь продолжила бы сносить путь, которого не привозят, молча
   # (та же находка). Сторож ниже на то и стоит: член, которого нет в `SHIPPED`,
   # роняет синхронизацию словами, а не превращает её в снос чужого.
+  # Имена НАШИХ ящиков и метка своей сборки — ими сито отличает свою работу от
+  # соседской. Не разобрали командную строку (`CommandLine` пуст — так бывает у
+  # процессов чужого пользователя) — считаем СВОЕЙ: фейл-клоузд там, где он нужен.
+  OUR_CRATES='onec-connect|dev1c-setup|1c_connect|one_c_connect'
+  MARK='.gpu-busy'
   WITH_CACHE='setup'
   printf '%s\n' $SHIPPED | grep -qx "$WITH_CACHE" || {
     echo "в $SHIPPED нет члена «$WITH_CACHE», а ветвь сноса кэша рассчитана на него: поправьте оба" >&2
     exit 1
   }
   others=$(printf '%s\n' $SHIPPED | grep -vx "$WITH_CACHE" | sed "s/.*/'&'/" | paste -sd, -)
-  psh "\$ErrorActionPreference = 'Stop'; \$busy = Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue; if (\$busy) { Write-Output 'на сборочной идёт сборка — синхронизация отменена: снос исходников из-под неё уронил бы её прогон.'; foreach (\$b in \$busy) { try { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': запущен ' + [int](((Get-Date) - \$b.StartTime).TotalMinutes) + ' мин назад, процессорного времени ' + [math]::Round(\$b.TotalProcessorTime.TotalSeconds, 2) + ' с') } catch { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': возраст и время недоступны (' + \$_.Exception.GetType().Name + ') — процесс чужой или уже завершился'); \$mute = \$true } }; if (\$mute) { Write-Output 'Хотя бы об одном процессе чисел нет — судить о нём отсюда нечем: посмотрите его на самой машине.' } else { Write-Output 'Много минут при почти нулевом процессорном времени — процесс повис, снимайте его. Время растёт — сборка идёт, дождитесь.' }; exit 1 }; try { if (Test-Path '$DIR/$WITH_CACHE') { Get-ChildItem '$DIR/$WITH_CACHE' -Force | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force }; foreach (\$p in $others) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
+  psh "\$ErrorActionPreference = 'Stop'; \$all = Get-CimInstance Win32_Process -Filter \\\"Name='cargo.exe' or Name='rustc.exe'\\\" -ErrorAction SilentlyContinue; \$ours = @(\$all | Where-Object { \$_.CommandLine -eq \$null -or \$_.CommandLine -match '$OUR_CRATES' }); \$alien = @(\$all).Count - \$ours.Count; if (Test-Path '$DIR/$MARK') { Write-Output 'на сборочной идёт НАША сборка (метка $MARK) — синхронизация отменена: снос исходников из-под неё уронил бы её прогон. Метка старше часа — её оставил убитый прогон, снимите файл.'; exit 1 }; if (\$alien -gt 0) { Write-Output ('рядом идёт ЧУЖАЯ сборка (' + \$alien + ' процессов) — ей наш снос не вредит, её каталог другой; будет медленнее, продолжаю.') }; \$busy = @(\$ours | ForEach-Object { Get-Process -Id \$_.ProcessId -ErrorAction SilentlyContinue }); if (\$busy) { Write-Output 'на сборочной идёт НАША сборка — синхронизация отменена: снос исходников из-под неё уронил бы её прогон.'; foreach (\$b in \$busy) { try { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': запущен ' + [int](((Get-Date) - \$b.StartTime).TotalMinutes) + ' мин назад, процессорного времени ' + [math]::Round(\$b.TotalProcessorTime.TotalSeconds, 2) + ' с') } catch { Write-Output ('  ' + \$b.Name + ' #' + \$b.Id + ': возраст и время недоступны (' + \$_.Exception.GetType().Name + ') — процесс чужой или уже завершился'); \$mute = \$true } }; if (\$mute) { Write-Output 'Хотя бы об одном процессе чисел нет — судить о нём отсюда нечем: посмотрите его на самой машине.' } else { Write-Output 'Много минут при почти нулевом процессорном времени — процесс повис, снимайте его. Время растёт — сборка идёт, дождитесь.' }; exit 1 }; try { if (Test-Path '$DIR/$WITH_CACHE') { Get-ChildItem '$DIR/$WITH_CACHE' -Force | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force }; foreach (\$p in $others) { \$t = Join-Path '$DIR' \$p; if (Test-Path \$t) { Remove-Item -Recurse -Force \$t } } } catch { Write-Output ('снос прежней копии на сборочной не удался: ' + \$_); exit 1 }"
   tar czf - --format=pax --exclude='setup/target' --exclude='.git' $SHIPPED \
     | psh "Set-Location '$DIR'; tar xzf -; exit \$LASTEXITCODE"
 }
@@ -166,7 +185,10 @@ case "$1" in
   cargo)
     sync
     shift
-    psh "Set-Location '$DIR/setup'; cargo $*; exit \$LASTEXITCODE"
+    # Метка своей сборки: пока она лежит, чужая синхронизация (другой агент, другое
+    # дерево) сносить исходники не станет. Снимается в любом исходе — `try/finally`,
+    # потому что без него убитый прогон запер бы машину навсегда.
+    psh "Set-Location '$DIR/setup'; New-Item -ItemType File -Force '$DIR/.gpu-busy' | Out-Null; try { cargo $*; exit \$LASTEXITCODE } finally { Remove-Item -Force -ErrorAction SilentlyContinue '$DIR/.gpu-busy' }"
     ;;
   *)
     echo "как пользоваться: $0 sync | run <команда> | cargo <аргументы> | pull <путь от setup/>" >&2

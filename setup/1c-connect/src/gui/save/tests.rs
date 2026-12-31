@@ -1729,70 +1729,34 @@ fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
 // **Пробы про точечную запись слова о том, кто кому звонит, и ключа «всё на одной машине» сняты вместе с самими ключами** (задача
 // 6.4): тот же приём — один ключ у именованной карточки — держит проба `set_base_here` рядом.
 
-/// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает переезд базы сюда — и человек об этом слышит.
+/// Переезд базы сюда партнёра НЕ забывает и ничего человеку о потере не говорит (Important 2 ревью 6.4).
 ///
-/// Падало так: точечные писатели не касались `partners.toml` вовсе, и карточка, перещёлкнутая на «всё на одной машине», звонила при
-/// следующем запуске по записанному адресу — прямо против спеки контракта («Принимающая не звонит никогда, даже зная адрес»). С 6.4
-/// «всё на одной машине» не ответ, а переключение то же: карточка, у которой база стала ЗДЕСЬ, звонить перестаёт.
+/// До 6.4 здесь стояла обратная проба: партнёр забывался громкой строкой «больше не помнит» — но забывал его только писатель
+/// НЕТЕКУЩЕЙ карточки (`set_keys`), а переезд базы у текущей (`tray::write_base_here` → `save_host`) партнёра не трогал, и при
+/// следующем запуске программа звонила принимающей карточкой. Закон «принимающая не звонит никогда» теперь спрашивается на
+/// единственной дороге звонков (`peer::target`, проба `a_card_with_the_base_here_dials_nobody_whatever_it_remembers`), а запись о
+/// партнёре — память о том, куда карточка звонила: вернул переключатель — вернулась и она. Вторая половина прежней пары проб
+/// («поставленный туда же ничего не теряет») этой покрыта: терять стало нечего на любом положении.
 #[test]
-fn switching_the_base_here_forgets_where_the_card_was_calling() {
+fn switching_the_base_here_keeps_the_partner_and_says_nothing() {
     in_app(|cx| {
         ui_of(cx).cfg.current_mut().base_here = false;
         with_params_file(ui_of(cx));
         let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
         access_of(ui_of(cx), "Buh");
         crate::gui::save::reread_partners(cx);
-        assert!(
-            crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id),
-            "фикстура: партнёр записан, карточке есть куда возвращаться"
-        );
+        assert!(crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id), "фикстура: партнёр записан");
 
         set_base_here(cx, "Buh", true).unwrap();
 
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
-        assert!(partners.of(&id).is_none(), "карточке с базой здесь звонить некуда — записи о партнёре больше нет");
-        assert!(crate::gui::enrollment(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
-        assert!(
-            journal_lines(cx).iter().any(|l| l.text.contains("больше не помнит")),
-            "потерю возврата человек слышит словами: {:?}",
-            journal_lines(cx)
-        );
+        assert!(partners.of(&id).is_some(), "память о партнёре не стирается: звонить или нет — вопрос дороги звонка, не настроек");
+        assert!(crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id), "и снимок окна его числит");
+        let lines = journal_lines(cx);
+        assert!(!lines.iter().any(|l| l.text.contains("больше не помнит")), "о потере, которой нет, не говорят: {lines:?}");
         let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
         assert_eq!(book.of(&id).len(), 1, "а выданные человеком разрешения переключатель не трогает: их видно списком, и они не врут");
     });
-}
-
-/// Переключатель, поставленный туда, где он и стоял, ничего не теряет и ничего не говорит — даже когда в файле на этом месте ПУСТО.
-///
-/// Падало так (Important повторного ревью всей ветки): забывание шло по СЫРОМУ полю. У режима вопрос один — всё на одной машине
-/// или нет, — и «» с «tunnel» для всех его читателей одно и то же. А по строкам они выглядели переменой: партнёр забывался, и
-/// человеку ГРОМКОЙ строкой говорилось, что возврат потерян, при том что он ничего не менял и терять было нечего.
-#[test]
-fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
-    // Ось одна (задача 6.4), и «то же место» у неё одно: база на том компьютере — и переключатель ставится туда же.
-    for (field, from, to) in [("base_here", false, false)] {
-        in_app(|cx| {
-            ui_of(cx).cfg.current_mut().base_here = from;
-            with_params_file(ui_of(cx));
-            let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
-            crate::enrolled::Partners::open(ui_of(cx).kit.state())
-                .unwrap()
-                .remember(&id, &crate::enrolled::Partner { key: iroh::SecretKey::generate().public(), relay: None, direct: vec![] })
-                .unwrap();
-            crate::gui::save::reread_partners(cx);
-
-            set_base_here(cx, "Buh", to).unwrap();
-
-            let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
-            assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
-            assert!(crate::gui::enrollment(cx).partners.iter().any(|(c, _)| c == &id), "«{field}»: и снимок окна его числит");
-            let lines = journal_lines(cx);
-            assert!(
-                !lines.iter().any(|l| l.text.contains("больше не помнит")),
-                "«{field}»: человеку не говорят о потере, которой не было: {lines:?}"
-            );
-        });
-    }
 }
 
 // **Проба про отказ на неизвестном значении роли снята вместе со словом** (задача 6.4): значения у него больше нет, отказывать не

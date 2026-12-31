@@ -83,14 +83,14 @@ pub struct Peer {
     ///
     /// Общим держателем, а не командой, — ровно по тому же доводу, что у
     /// `reach` рядом: окно спрашивает у двери адрес и живых гостей НА КАЖДУЮ
-    /// отрисовку карточки, а эти два вопроса синхронные (`Door::address`,
-    /// `Door::live`) и дешёвые. Гонять их командой в поток узла и обратно
+    /// отрисовку карточки, а эти два вопроса синхронные (`Entry::address`,
+    /// `Entry::live`) и дешёвые. Гонять их командой в поток узла и обратно
     /// значило бы ждать ответа на главном потоке GPUI.
     ///
     /// Всё, что дверь делает АСИНХРОННО (открыть приём, переспросить себя
     /// после отзыва), по-прежнему идёт командой: рантайма на главном потоке
     /// окна нет.
-    door: Arc<Mutex<Option<crate::guest::Door>>>,
+    entry: Arc<Mutex<Option<crate::guest::Entry>>>,
 }
 
 /// Что окно умеет попросить у потока узла.
@@ -122,7 +122,7 @@ enum Cmd {
     Sync {
         card: CardId,
         /// Кому рассказать исход — тому, кто ждёт ответа, а не обещания. Пусто — никому: так посылает кнопка в окне, ей довольно
-        /// строк журнала. Непусто — так спрашивает набранная команда через управляющую дверь (`door::Ask::Sync`), и ей нужен исход,
+        /// строк журнала. Непусто — так спрашивает набранная команда через управляющую дверь (`control::Ask::Sync`), и ей нужен исход,
         /// иначе она уйдёт с нулём, ничего не узнав.
         told: Option<std::sync::mpsc::Sender<Result<crate::folder::exchange::Done, String>>>,
     },
@@ -149,10 +149,10 @@ enum Cmd {
     /// **Пустить агента**: открыть приём незнакомых на срок двери
     /// (`guest::RECEPTION`) и поднять её, если она не стоит.
     ///
-    /// Командой, а не прямым зовом из окна: `Door::open_for` асинхронна
+    /// Командой, а не прямым зовом из окна: `Entry::open_for` асинхронна
     /// (подъём узла), а на главном потоке GPUI рантайма нет. Ответа у неё
     /// нет и не нужно: код агента окно читает у стоящей двери
-    /// (`Door::address`) той же отрисовкой, что рисует карточку, и второго
+    /// (`Entry::address`) той же отрисовкой, что рисует карточку, и второго
     /// мнения о том, стоит ли дверь, тут не заводится.
     LetAgentIn,
     /// Снять разрешение у агента — и переспросить дверь.
@@ -181,7 +181,7 @@ pub const NO_NODE: &str = "поток узла не работает — выз�
 pub const BASE_HERE_DOES_NOT_DIAL: &str = "База у этой карточки здесь — подключаются к ней, а не она.\nКод подключения выдают здесь \
                                            и вставляют на компьютере, где работают агенты.";
 
-/// Узла ещё нет вовсе — программа только поднимается. Слова ОДНИ на все места, где этот случай встречается человеку: щелчок «Подключиться» в окне до подъёма узла (`gui::panel::dial_card`) и стук в управляющую дверь в ту же щель, набранным `code` или `dial` (`door::reply`, пока не поставлен `door::serves`).
+/// Узла ещё нет вовсе — программа только поднимается. Слова ОДНИ на все места, где этот случай встречается человеку: щелчок «Подключиться» в окне до подъёма узла (`gui::panel::dial_card`) и стук в управляющую дверь в ту же щель, набранным `code` или `dial` (`control::reply`, пока не поставлен `control::serves`).
 ///
 /// **Про «подключаться» здесь больше не сказано, и это не придирка.** Прежде текст кончался словом «подключаться», и на `1c-connect code` человек читал бы «не готова подключаться» там, где просил код: случай один (узла нет), а дел два, и слова обязаны подходить обоим.
 ///
@@ -285,8 +285,8 @@ impl Peer {
     ///
     /// Спрашивают здесь только СИНХРОННОЕ: адрес двери (он же код агента) и
     /// кто из гостей на проводе. Всё остальное — командой.
-    pub fn door(&self) -> Option<crate::guest::Door> {
-        self.door.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    pub fn entry(&self) -> Option<crate::guest::Entry> {
+        self.entry.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Пустить агента: открыть приём незнакомых на срок двери. Молча — о том,
@@ -374,8 +374,8 @@ impl Peer {
 pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Serving, secret: iroh::SecretKey) -> Peer {
     let (cmd, rx) = tokio::sync::mpsc::unbounded_channel();
     let reach = Arc::new(Mutex::new(None));
-    let door = Arc::new(Mutex::new(None));
-    let (kit_in, reach_in, door_in, tx_in) = (kit.clone(), reach.clone(), door.clone(), tx.clone());
+    let entry = Arc::new(Mutex::new(None));
+    let (kit_in, reach_in, entry_in, tx_in) = (kit.clone(), reach.clone(), entry.clone(), tx.clone());
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
@@ -384,9 +384,9 @@ pub fn start(kit: &Kit, tx: UnboundedSender<Out>, serves: crate::session::Servin
                 return;
             }
         };
-        rt.block_on(serve(secret, kit_in, tx_in, reach_in, door_in, serves, rx));
+        rt.block_on(serve(secret, kit_in, tx_in, reach_in, entry_in, serves, rx));
     });
-    Peer { cmd, reach, door }
+    Peer { cmd, reach, entry }
 }
 
 /// Вся жизнь потока узла: поднять, объявить себя, принимать входящие,
@@ -399,7 +399,7 @@ async fn serve(
     kit: Kit,
     tx: UnboundedSender<Out>,
     reach: Arc<Mutex<Option<Reach>>>,
-    door_out: Arc<Mutex<Option<crate::guest::Door>>>,
+    entry_out: Arc<Mutex<Option<crate::guest::Entry>>>,
     serves: crate::session::Serving,
     mut cmds: tokio::sync::mpsc::UnboundedReceiver<Cmd>,
 ) {
@@ -429,13 +429,13 @@ async fn serve(
     // здесь живёт главный узел: подъём открывает сокет, приём висит часами, и с главного потока окна этого звать нельзя.
     //
     // Поднимается она СВОИМ решением, а не нашим: стоит, пока открыт приём незнакомых или в списке гостей кто-то есть, и гаснет,
-    // когда не осталось ни того, ни другого (`guest::Door::settle` — единственное место, где этот вопрос решается). Здесь остаётся
+    // когда не осталось ни того, ни другого (`guest::Entry::settle` — единственное место, где этот вопрос решается). Здесь остаётся
     // ровно зов. Приём при запуске закрыт, поэтому на свежей машине без разрешённых гостей узла двери не будет вовсе.
     //
-    // Ручка двери уезжает в общий держатель (`Peer::door`): окно спрашивает у неё адрес и живых гостей на каждую отрисовку
+    // Ручка двери уезжает в общий держатель (`Peer::entry`): окно спрашивает у неё адрес и живых гостей на каждую отрисовку
     // карточки, и оба вопроса синхронные. Список гостей остаётся и здесь — отзыв пишет его отсюда, из рантайма, где дверь умеет
     // переспросить себя.
-    // Ручка подъёма держится рядом со списком: ею ждут дверь те руки, которым она нужна ОБЯЗАТЕЛЬНО (`door_when_raised`).
+    // Ручка подъёма держится рядом со списком: ею ждут дверь те руки, которым она нужна ОБЯЗАТЕЛЬНО (`entry_when_raised`).
     let (guest_list, mut rising) = match Guests::open(kit.state()) {
         Ok(guests) => {
             let guests = Arc::new(guests);
@@ -443,17 +443,17 @@ async fn serve(
             // половина от двери не зависит, — а `await` здесь, между приёмом входящих и автодозвоном карточек, заставлял её ждать.
             // `raise` на свежем доме генерирует и запечатывает `guest.key` через хранилище секретов: синхронный диск плюс DPAPI, то
             // есть десятки и сотни миллисекунд, а на занятом замке секретов — и больше. Карточки, которые звонят сами, стояли ровно
-            // столько же, и отсюда флак `door::tests::pair_b_…` со словами «разговор не начался».
+            // столько же, и отсюда флак `control::tests::pair_b_…` со словами «разговор не начался».
             //
-            // Ручка по-прежнему уезжает в общий держатель (`Peer::door`) — только из задачи. Для ПОКАЗА «двери ещё нет» законный
+            // Ручка по-прежнему уезжает в общий держатель (`Peer::entry`) — только из задачи. Для ПОКАЗА «двери ещё нет» законный
             // ответ: окно рисует карточку заново на каждом кадре и покажет код, как только он появится. Для ПРИКАЗА — нет, и
-            // ручка подъёма держится ниже именно поэтому (`door_when_raised`).
-            let raising = (kit.clone(), guests.clone(), serves.clone(), tx.clone(), door_out.clone());
+            // ручка подъёма держится ниже именно поэтому (`entry_when_raised`).
+            let raising = (kit.clone(), guests.clone(), serves.clone(), tx.clone(), entry_out.clone());
             let rising = tokio::spawn(async move {
-                let (kit, guests, serves, tx, door_out) = raising;
-                match crate::guest::Door::raise(&kit, guests, serves, tx.clone()).await {
-                    Ok(door) => {
-                        *door_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(door);
+                let (kit, guests, serves, tx, entry_out) = raising;
+                match crate::guest::Entry::raise(&kit, guests, serves, tx.clone()).await {
+                    Ok(entry) => {
+                        *entry_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
                     }
                     // Отказ двери не кончает поток узла: партнёрская половина от неё не зависит, и терять её из-за ключа гостя нельзя.
                     // Но и молчать нельзя — иначе снаружи просто нет ничего, и человеку негде узнать почему.
@@ -560,15 +560,15 @@ async fn serve(
             // **Ручка нужна ОБЯЗАТЕЛЬНО, и поэтому подъём дожидается** (Important круга правок после ревью волны). Пока подъём стоял
             // `await`-ом до цикла команд, ручка лежала раньше любой команды. С подъёмом своей задачей появилась щель — «узел уже в
             // сети, дверь ещё поднимается» (медленный DPAPI, занятый замок секретов), — и приказ, пришедший в неё, МОЛЧА не делал
-            // ничего: приём не открывался, а `door::let_agent_in_for` через свои двести миллисекунд видел вставшую дверь и печатал
+            // ничего: приём не открывался, а `control::let_agent_in_for` через свои двести миллисекунд видел вставшую дверь и печатал
             // человеку «Приём агента открыт» и код. Агент по такому коду получал «вам здесь подключаться не разрешали»: это не
             // отказ и не пустота, это ложь человеку.
             Cmd::LetAgentIn => {
-                // Замок отпускается ДО `await`, и это не стиль: его же берёт `Peer::door` с главного потока окна, и подъём узла
+                // Замок отпускается ДО `await`, и это не стиль: его же берёт `Peer::entry` с главного потока окна, и подъём узла
                 // внутри `open_for` держал бы там отрисовку карточки на всё время открытия сокета.
-                let door = door_when_raised(&mut rising, &door_out).await;
-                if let Some(door) = door {
-                    door.open_for(crate::guest::RECEPTION).await;
+                let entry = entry_when_raised(&mut rising, &entry_out).await;
+                if let Some(entry) = entry {
+                    entry.open_for(crate::guest::RECEPTION).await;
                 }
             }
             // Запись и переспрос двери — ОДНИМ зовом: без переспроса дверь стояла бы снаружи после отзыва последнего гостя, то есть
@@ -585,9 +585,9 @@ async fn serve(
                 // прочитать список ДО этого отзыва и встать ради отозванного, а переспросить его стало бы некому — пустая ручка
                 // съела бы зов `settle`, и дверь стояла бы снаружи без единого повода до следующего случайного. Обещание замысла
                 // «пока не пустили — снаружи нет ничего» держалось бы ровно всю ночь.
-                let door = door_when_raised(&mut rising, &door_out).await;
-                if let Some(door) = door {
-                    door.settle().await;
+                let entry = entry_when_raised(&mut rising, &entry_out).await;
+                if let Some(entry) = entry {
+                    entry.settle().await;
                 }
             }
         }
@@ -597,31 +597,31 @@ async fn serve(
 /// Взять ручку на гостевую дверь и СРАЗУ отпустить замок.
 ///
 /// Отдельной функцией затем, что `if let Some(d) = замок.lock().…clone()` держит замок до конца всего `if let` — то есть через
-/// `await` внутри. Замок этот берёт и `Peer::door` с главного потока окна, и подъём узла внутри `open_for` держал бы там
+/// `await` внутри. Замок этот берёт и `Peer::entry` с главного потока окна, и подъём узла внутри `open_for` держал бы там
 /// отрисовку карточки на всё время открытия сокета.
-fn standing_door(door: &Arc<Mutex<Option<crate::guest::Door>>>) -> Option<crate::guest::Door> {
-    door.lock().unwrap_or_else(|e| e.into_inner()).clone()
+fn standing_entry(entry: &Arc<Mutex<Option<crate::guest::Entry>>>) -> Option<crate::guest::Entry> {
+    entry.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Ручка двери для той руки, которой она нужна ОБЯЗАТЕЛЬНО: дождаться подъёма, если он ещё идёт.
 ///
 /// **Единственное место, которое решает «встала ли дверь», и второго не заводим.** Приказу пустая ручка — не ответ: приём не
 /// откроется, а сказано человеку будет, что открылся (беда целиком — в ветке `Cmd::LetAgentIn`). Показу, наоборот, пустая ручка
-/// законный ответ, и он её и читает (`Peer::door`): окно рисует карточку заново на каждом кадре.
+/// законный ответ, и он её и читает (`Peer::entry`): окно рисует карточку заново на каждом кадре.
 ///
 /// Ждём РОВНО один раз — `take()`: после подъёма ручка либо в держателе, либо её не будет вовсе (ключ не открылся, и причина уже
 /// сказана словами). Второй зов ждать уже нечего, и держать ожидание дальше значило бы заводить вторую меру готовности.
 ///
-/// `JoinHandle` отказывает, если задача подъёма упала паникой; это читается так же, как «двери нет», — и так же, как у `standing_door`,
+/// `JoinHandle` отказывает, если задача подъёма упала паникой; это читается так же, как «двери нет», — и так же, как у `standing_entry`,
 /// решает это не здесь, а тот, кто спросил.
-async fn door_when_raised(
+async fn entry_when_raised(
     rising: &mut Option<tokio::task::JoinHandle<()>>,
-    door: &Arc<Mutex<Option<crate::guest::Door>>>,
-) -> Option<crate::guest::Door> {
+    entry: &Arc<Mutex<Option<crate::guest::Entry>>>,
+) -> Option<crate::guest::Entry> {
     if let Some(rising) = rising.take() {
         let _ = rising.await;
     }
-    standing_door(door)
+    standing_entry(entry)
 }
 
 /// Слова отзыва той стороне. Причина и совет, как велит раздел «Ошибки»
@@ -1326,7 +1326,7 @@ async fn one_round(
     // зовом `access::redeem`.
     //
     // **Правило, ради которого это место и стояло, не ослаблено ни на шаг:** прав дозвон не выдаёт никогда, и сторожит это
-    // возвратный круг (`door::tests::a_return_dial_does_not_bring_back_a_revoked_party`), перенесённый в оставшуюся пару без
+    // возвратный круг (`control::tests::a_return_dial_does_not_bring_back_a_revoked_party`), перенесённый в оставшуюся пару без
     // единой правки утверждения.
     let out: Dialled = said.map(|e| e.outcome);
     // База в ответе одна и у зачисления, и у возврата (`Outcome::Already`), то
@@ -2358,7 +2358,7 @@ impl Machine {
     /// такие карточки в эту кучу и шлёт `enroll_ok` без полей базы, зовущая
     /// разбирает такой ответ по паре (`enroll::dial_side`), а круг на двух
     /// настоящих узлах сторожит тест
-    /// `door::tests::pair_b_completes_without_a_window_and_without_a_second_machine`.
+    /// `control::tests::pair_b_completes_without_a_window_and_without_a_second_machine`.
     ///
     /// Отложены, а не выброшены: выброшенная карточка — это код, выданный в
     /// окне по ней, который получает «карточку удалили». Той же ложью, за
@@ -2382,7 +2382,7 @@ impl Machine {
                 // **Что ВЛАДЕЛЕЦ выдал СТОРОНЕ про эту базу — из того же источника, который право стороне и выдаёт** (MEDIUM ревью
                 // 4б-4a). Складки с объявлением той стороны тут нет: мы объявляем своё, пересечение считает дверь. Но источник
                 // обязан быть ТОТ ЖЕ, из которого право достаётся, — иначе сказанное той стороне могло бы не совпасть с тем, что ей
-                // достанется. Согласие двух дорог стережёт `door::the_wire_and_the_door_cannot_disagree_about_one_card`.
+                // достанется. Согласие двух дорог стережёт `control::the_wire_and_the_check_cannot_disagree_about_one_card`.
                 //
                 // **Источник этот — `access::to_a_party`, и он один на оба утверждения** (задача 6.3): им же считается набор,
                 // который записывает код доступа, а гашение кода — единственная дорога, которой сторона получает право. Вопроса к
@@ -2438,7 +2438,7 @@ impl Machine {
                     // Здесь вопрос о СЕБЕ, а не о стороне: `ceiling` — самоограничение, «что я позволяю СВОИМ агентам» (спека
                     // протокола, `hello`/`hello_ok`). Соседнее поле карточки выше отвечает на вопрос о СТОРОНЕ, и поставить его
                     // ответчика сюда нельзя: машина, которой запись выдана, объявляла бы о себе «только чтение». Два вопроса, два
-                    // ответчика; согласие двух дорог стережёт `door::the_wire_and_the_door_cannot_disagree_about_one_card`.
+                    // ответчика; согласие двух дорог стережёт `control::the_wire_and_the_check_cannot_disagree_about_one_card`.
                     (c.id().on_wire(), crate::access::ceiling_of(&granted))
                 })
                 .collect(),
@@ -2505,7 +2505,7 @@ fn card_names(kit: &Kit) -> HashMap<CardId, String> {
 /// слово тут правдиво; умрёт любая — оно начнёт лгать молча, и предупреждён об этом тот, кто её убьёт.
 ///
 /// **Не за фичей `gui` с задачи 9, и по той же причине, по которой оттуда уехал словарь состояний связи:** зачисленные печатает ещё и
-/// набранный `1c-connect peers` (`door::peers_for`), а свёртка мер в одно слово обязана быть одна. Окно зовёт её прежним именем
+/// набранный `1c-connect peers` (`control::peers_for`), а свёртка мер в одно слово обязана быть одна. Окно зовёт её прежним именем
 /// (`gui::panel::access_label`).
 pub fn access_label(c: &crate::cfg::Connection) -> &'static str {
     if crate::access::to_a_party(&c.project).contains(&crate::access::Ability::WriteData) {
@@ -2644,7 +2644,7 @@ mod tests {
     /// Почему сторож текстовый. Проба в `enroll` мерит, что разговор ВЕЗЁТ объявление, — и останется зелёной, если вернуть вывод
     /// обратно здесь: обе эти функции не зовутся ни одной пробой (им нужны два живых узла), а `Live` до `Peer` не достаёт, и
     /// прочитать сложенный потолок из учёта проба не может. Круг через настоящие узлы живёт у двери
-    /// (`door::tests::pair_a_completes_without_a_window_and_without_a_second_machine` и его близнец), но и он наблюдает исход, а
+    /// (`control::tests::pair_a_completes_without_a_window_and_without_a_second_machine` и его близнец), но и он наблюдает исход, а
     /// не учёт. Значит либо сторож стоит на тексте, либо его нет вовсе; тот же приём и тот же довод уже держат вторую меру права
     /// записи у моста (`authorize::tests::the_right_to_write_has_no_second_measure_in_the_bridge`).
     ///
@@ -2706,13 +2706,13 @@ mod tests {
     ///
     /// Щель завелась правкой находки 4: подъём уехал своей задачей, и между «узел уже в сети» и «дверь уже встала» (медленный
     /// DPAPI, занятый замок секретов) приказ «пустить агента» читал пустую ручку и МОЛЧА не делал ничего. Приём не открывался, а
-    /// `door::let_agent_in_for` через свои двести миллисекунд видел вставшую дверь и печатал человеку «Приём агента открыт» и код
+    /// `control::let_agent_in_for` через свои двести миллисекунд видел вставшую дверь и печатал человеку «Приём агента открыт» и код
     /// — по которому агент получал «вам здесь подключаться не разрешали».
     ///
     /// Сторожится прямо на правиле, а не на живом `serve`: подъём там идёт на настоящем DPAPI, и поймать щель пришлось бы сном
     /// нужной длины, а сон — не утверждение. Дверь здесь настоящая, а медлительность подъёма — назначенная.
     #[tokio::test]
-    async fn the_hand_that_must_have_the_door_waits_for_its_rise() {
+    async fn the_hand_that_must_have_the_entry_waits_for_its_rise() {
         use common::kit::Kit;
         use std::time::Duration;
 
@@ -2720,27 +2720,27 @@ mod tests {
         let kit = Kit::at(dir.path());
         // Держатель журнала: ушедший приёмник читался бы как «слушать некому».
         let (tx, _out) = futures::channel::mpsc::unbounded();
-        let holder: Arc<Mutex<Option<crate::guest::Door>>> = Arc::new(Mutex::new(None));
-        assert!(standing_door(&holder).is_none(), "фикстура: двери ещё нет, иначе тест не сторожит ничего");
+        let holder: Arc<Mutex<Option<crate::guest::Entry>>> = Arc::new(Mutex::new(None));
+        assert!(standing_entry(&holder).is_none(), "фикстура: двери ещё нет, иначе тест не сторожит ничего");
 
         let rising = {
             let (kit, tx, holder) = (kit.clone(), tx.clone(), holder.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 let guests = Arc::new(Guests::open(kit.state()).unwrap());
-                let door = crate::guest::Door::raise(&kit, guests, crate::session::Serving::default(), tx).await.unwrap();
-                *holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(door);
+                let entry = crate::guest::Entry::raise(&kit, guests, crate::session::Serving::default(), tx).await.unwrap();
+                *holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
             })
         };
         let mut rising = Some(rising);
 
         assert!(
-            door_when_raised(&mut rising, &holder).await.is_some(),
+            entry_when_raised(&mut rising, &holder).await.is_some(),
             "приказ обязан дождаться двери, а не прочитать пустую ручку и смолчать"
         );
         // Второй зов ждать уже нечего: подъём был один, и ручка с тех пор в держателе.
         assert!(rising.is_none(), "ожидание тратится ровно один раз — второй меры готовности не заводится");
-        assert!(door_when_raised(&mut rising, &holder).await.is_some(), "и ручка по-прежнему на месте");
+        assert!(entry_when_raised(&mut rising, &holder).await.is_some(), "и ручка по-прежнему на месте");
     }
 
     /// Допуск потока вызовов целиком — четыре отказа и один успех, без сети и без второй машины.
@@ -3336,7 +3336,7 @@ mod tests {
         let peer = super::Peer {
             cmd,
             reach: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            door: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            entry: std::sync::Arc::new(std::sync::Mutex::new(None)),
         };
         let wait = std::time::Duration::from_secs(5);
         let started = std::time::Instant::now();

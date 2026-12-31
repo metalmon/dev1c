@@ -12,10 +12,10 @@
 //! учётной записи несколько сеансов, — обычный случай, и два комплекта у
 //! одного человека — тоже. Поведение одно на всех осях; разной бывает только
 //! опора под ним, и она живёт в одном названном месте — в адресе
-//! управляющей двери (`door::pipe_path` на Windows, `door::sock_path` на
+//! управляющей двери (`control::pipe_path` на Windows, `control::sock_path` на
 //! Linux). Выше этого адреса про платформу не знает ни замок, ни его тесты.
 //!
-//! **Замок — это и есть управляющая дверь (`door`), второго механизма нет**
+//! **Замок — это и есть управляющая дверь (`control`), второго механизма нет**
 //! (задача 14). Взять замок — открыть дверь: на Windows
 //! `first_pipe_instance(true)` ручается, что имени не держит никто, а
 //! именованный канал живёт в ОБЩЕМ пространстве имён машины и сеансом не
@@ -27,7 +27,7 @@
 //!
 //! Переживаемость краха остаётся главным свойством: имя канала система
 //! снимает вместе с процессом, даже убитым (`taskkill /F`, обрыв питания), а
-//! осиротевший файл сокета `door::open_at` отличает от живого пробой и
+//! осиротевший файл сокета `control::open_at` отличает от живого пробой и
 //! снимает сам.
 //!
 //! **Чего здесь больше нет и почему.** Замок держал именованный МЬЮТЕКС
@@ -68,7 +68,7 @@
 //! создателя, и для разговора между сеансами одной учётной записи не годится
 //! вовсе. Поэтому замком оно и не стало: отказ второй копии из чужого сеанса
 //! выходит словами, а не молчаливым подъёмом. Разговор команд с живым
-//! экземпляром идёт дверью (`door`, задача 5 плана «Сопряжение переезжает в
+//! экземпляром идёт дверью (`control`, задача 5 плана «Сопряжение переезжает в
 //! бек»); эта просьба осталась тем, чем была, — одним сигналом «покажи окно»
 //! от второй копии к первой, и только в пределах одного сеанса.
 
@@ -118,7 +118,7 @@ fn clean(s: &str) -> String {
 /// `holder::current_owner` (SID на Windows, десятичный uid из `/proc/<pid>`
 /// на Linux). Своего способа узнать себя здесь нет и быть не должно: им
 /// сверяют держателя порта (`publication`), им же дверь проверяет
-/// собеседника (`door::server_is_ours`), и третий ответ на тот же вопрос
+/// собеседника (`control::server_is_ours`), и третий ответ на тот же вопрос
 /// разошёлся бы с первыми двумя молча — ровно то, из-за чего эта задача и
 /// завелась.
 pub fn account() -> std::io::Result<String> {
@@ -251,13 +251,13 @@ pub(crate) fn file_lock(path: &std::path::Path) -> std::io::Result<Option<Guard>
     acquire_flock(file)
 }
 
-/// Имя события «покажи окно» — единственное место, где оно строится (тот же довод, что у `door::door_name`: вторая формулировка имени смотрела бы не на тот объект ядра). Ключ тот же, что у замка: просят ровно ту копию, которая этот замок и держит.
+/// Имя события «покажи окно» — единственное место, где оно строится (тот же довод, что у `control::socket_name`: вторая формулировка имени смотрела бы не на тот объект ядра). Ключ тот же, что у замка: просят ровно ту копию, которая этот замок и держит.
 #[cfg(windows)]
 fn show_event_name(key: &str) -> String {
     format!("1c-connect-show-{key}")
 }
 
-/// Нуль-терминированная широкая строка — её хочет каждый именованный объект ядра здесь. `pub(crate)`: того же требуют права управляющей двери (`door::Rights`, SDDL строкой), а второй такой же перевод рядом был бы ровно «две меры на один вопрос».
+/// Нуль-терминированная широкая строка — её хочет каждый именованный объект ядра здесь. `pub(crate)`: того же требуют права управляющей двери (`control::Rights`, SDDL строкой), а второй такой же перевод рядом был бы ровно «две меры на один вопрос».
 #[cfg(windows)]
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -337,7 +337,7 @@ fn serve_show_requests_with(key: &str, show: impl Fn() + Send + 'static) -> bool
     true
 }
 
-/// На Linux просить некого: сигнала «покажи окно» между процессами здесь нет (управляющая дверь — `door` — возит вопросы команд, а не просьбы к окну), а в headless-сборке без фичи `gui` нет и самого окна — вторая копия сразу получает отказ с сообщением.
+/// На Linux просить некого: сигнала «покажи окно» между процессами здесь нет (управляющая дверь — `control` — возит вопросы команд, а не просьбы к окну), а в headless-сборке без фичи `gui` нет и самого окна — вторая копия сразу получает отказ с сообщением.
 #[cfg(not(windows))]
 pub fn serve_show_requests(_show: impl Fn() + Send + 'static) -> bool {
     false
@@ -361,7 +361,7 @@ fn request_show(_key: &str) -> bool {
 /// раз, и ему всплывает уже запущенное — тишина с нулевым кодом здесь и есть то, что он просил. Командной строке (`connect`,
 /// `serve`) отвечать так нельзя: человеку всплыло бы чужое окно вместо запрошенного обслуживания, а планировщику или службе достался
 /// бы нулевой код при том, что эта копия не обслуживает никого. Им — слова и ненулевой код.
-pub fn acquire(kit: &Kit, ask_first_copy_to_show: bool) -> anyhow::Result<crate::door::Door> {
+pub fn acquire(kit: &Kit, ask_first_copy_to_show: bool) -> anyhow::Result<crate::control::Control> {
     acquire_at(&account()?, kit, ask_first_copy_to_show)
 }
 
@@ -372,16 +372,16 @@ pub fn acquire(kit: &Kit, ask_first_copy_to_show: bool) -> anyhow::Result<crate:
 ///
 /// Три исхода, и все три — поведение, одинаковое на осях: дверь открылась
 /// (замок наш), имя занято (`AddrInUse` — единственный вид отказа, который
-/// обе оси называют одинаково, см. `door::NAME_TAKEN`), и любая другая беда
+/// обе оси называют одинаково, см. `control::NAME_TAKEN`), и любая другая беда
 /// — замок не взят, и молчать о ней нельзя. Отказ открыть дверь смертелен
 /// нарочно: доказать, что копия одна, больше нечем, а стартовать «наверное
 /// единственным» — ровно тот отказ 15.11, против которого задача и заведена.
-fn acquire_at(account: &str, kit: &Kit, ask_first_copy_to_show: bool) -> anyhow::Result<crate::door::Door> {
-    let name = crate::door::door_name(account);
-    match crate::door::open_at(&name, kit) {
-        Ok(door) => Ok(door),
+fn acquire_at(account: &str, kit: &Kit, ask_first_copy_to_show: bool) -> anyhow::Result<crate::control::Control> {
+    let name = crate::control::socket_name(account);
+    match crate::control::open_at(&name, kit) {
+        Ok(control) => Ok(control),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            let holder = crate::door::who_answers(&name);
+            let holder = crate::control::who_answers(&name);
             // Не `Ours`, а «не доказанный чужой»: `Nobody` значит только, что
             // достучаться не вышло (занятый на доли секунды канал, свой стук
             // в ту же миллисекунду), и отказывать человеку в окне по такому
@@ -389,7 +389,7 @@ fn acquire_at(account: &str, kit: &Kit, ask_first_copy_to_show: bool) -> anyhow:
             // месте. Охраняет эта проверка один случай: посторонний, занявший
             // и имя двери, и имя события, получил бы наш `SetEvent`, а мы —
             // молчаливый `exit(0)` без всякого окна.
-            if holder != crate::door::Knocked::Stranger && ask_first_copy_to_show && request_show(account) {
+            if holder != crate::control::Knocked::Stranger && ask_first_copy_to_show && request_show(account) {
                 // Просьба идёт по ТОМУ ЖЕ ключу, по которому только что не
                 // дался замок: кого замок не пустил, ту копию и просим
                 // показать окно — второго правила «какая копия первая» в
@@ -429,19 +429,19 @@ fn acquire_at(account: &str, kit: &Kit, ask_first_copy_to_show: bool) -> anyhow:
 /// `Nobody` — имя занято, а доказать, что держит его посторонний, не вышло
 /// (достучаться не удалось вовсе). Чего не доказали, того не утверждаем:
 /// такой случай получает обычные слова второй копии.
-fn name_taken(holder: crate::door::Knocked) -> &'static str {
+fn name_taken(holder: crate::control::Knocked) -> &'static str {
     match holder {
-        crate::door::Knocked::Stranger => STRANGER_HOLDS,
+        crate::control::Knocked::Stranger => STRANGER_HOLDS,
         _ => TAKEN,
     }
 }
 
 /// В каком сеансе живёт держатель замка этой учётной записи — `None`, если держателя не нашли или ОС сеанса не назвала.
 ///
-/// **Добывается ДВЕРЬЮ, а не вторым механизмом.** Замок — это и есть дверь (задача 14), и кто её держит, у нас спрашивают одним способом: `door::holder_pid` стучит и берёт процесс сервера у ОС (`GetNamedPipeServerProcessId`), тем же вызовом, которым дверь сторожит себя от самозванца. Сеанс по процессу называет `holder::session_of_pid`. Своего ответа на «чья это копия» здесь не заводится: на этот вопрос в продукте отвечает учётная запись (`account`), и сеанс её не уточняет и не заменяет — он объясняет только, почему окна не видно.
+/// **Добывается ДВЕРЬЮ, а не вторым механизмом.** Замок — это и есть дверь (задача 14), и кто её держит, у нас спрашивают одним способом: `control::holder_pid` стучит и берёт процесс сервера у ОС (`GetNamedPipeServerProcessId`), тем же вызовом, которым дверь сторожит себя от самозванца. Сеанс по процессу называет `holder::session_of_pid`. Своего ответа на «чья это копия» здесь не заводится: на этот вопрос в продукте отвечает учётная запись (`account`), и сеанс её не уточняет и не заменяет — он объясняет только, почему окна не видно.
 #[cfg(windows)]
 pub fn holder_session(key: &str) -> Option<u32> {
-    crate::holder::session_of_pid(crate::door::holder_pid(&crate::door::door_name(key))?)
+    crate::holder::session_of_pid(crate::control::holder_pid(&crate::control::socket_name(key))?)
 }
 
 /// На Linux этого слова не говорим — довод целиком в `holder::session_of_pid`, там же названо, чем сеанс входа можно было бы добыть (logind) и почему не взято. Вторая копия получает отказ словами одинаково на обеих осях (`TAKEN`); разной остаётся только эта приписка.
@@ -453,8 +453,8 @@ pub fn holder_session(_key: &str) -> Option<u32> {
 /// Слова про чужой сеанс — добыча отдельно от правила (тот же приём, что у `holder::same_owner` рядом с `owner_of_pid`): здесь спрашивают ОС, решает `words_for_other_session`.
 ///
 /// Спрашиваем только про СВОЮ копию: посторонний за нашим именем получает свои слова (`STRANGER_HOLDS`), и сеанс к ним ничего не добавляет, а лишний стук в чужую дверь не нужен. `Nobody` — держателя не нашли вовсе, и спросить его сеанс не у кого.
-fn other_session_words(holder: crate::door::Knocked, account: &str) -> Option<&'static str> {
-    if holder != crate::door::Knocked::Ours {
+fn other_session_words(holder: crate::control::Knocked, account: &str) -> Option<&'static str> {
+    if holder != crate::control::Knocked::Ours {
         return None;
     }
     let mine = crate::holder::session_of_pid(std::process::id())?;
@@ -488,7 +488,7 @@ const OTHER_SESSION: &str = "бек работает в другом сеанс�
 
 /// Имя замка занял ПОСТОРОННИЙ процесс — не наша копия, и человеку это
 /// сказано прямо: искать свою копию ему незачем, её нет. Команд такой двери
-/// отдавать нельзя, и мы их и не отдаём (`door::server_is_ours` на клиенте),
+/// отдавать нельзя, и мы их и не отдаём (`control::server_is_ours` на клиенте),
 /// но поднять свой экземпляр под занятым именем тоже не выйдет — иначе
 /// набранная команда достучалась бы до самозванца.
 const STRANGER_HOLDS: &str = "имя управляющей двери занял посторонний процесс — это не ваша копия программы, и запускаться под \
@@ -505,7 +505,7 @@ const STRANGER_HOLDS: &str = "имя управляющей двери заня�
 /// два проверяющих не заверяют живость друг друга, застав один тик другого
 /// (находка ревью задачи 2).
 pub fn is_held(account: &str) -> bool {
-    crate::door::who_answers(&crate::door::door_name(account)) == crate::door::Knocked::Ours
+    crate::control::who_answers(&crate::control::socket_name(account)) == crate::control::Knocked::Ours
 }
 
 /// Обслуживается ли ЭТОТ комплект живым экземпляром учётной записи — ВОПРОС
@@ -532,8 +532,8 @@ pub fn is_held(account: &str) -> bool {
 /// Держатель двери и так знает, обслуживает ли он (`serving` в его снимке с
 /// задачи 5). Ответ вышел строже прежнего: дверь отвечает, только если
 /// держатель жив И обслуживает.
-pub fn serves_our_kit(kit: &Kit) -> std::io::Result<crate::door::Served> {
-    Ok(crate::door::served_at(&crate::door::door_name(&account()?), kit))
+pub fn serves_our_kit(kit: &Kit) -> std::io::Result<crate::control::Served> {
+    Ok(crate::control::served_at(&crate::control::socket_name(&account()?), kit))
 }
 
 #[cfg(test)]
@@ -560,9 +560,9 @@ mod tests {
     /// читал «уже запущен» и шёл искать свой процесс, которого нет.
     #[test]
     fn two_accounts_that_differ_at_all_never_share_a_lock() {
-        assert_ne!(crate::door::door_name("Пользователь 1"), crate::door::door_name("Пользователь_1"));
-        assert_ne!(crate::door::door_name("S-1-5-21-1-2-3-1001"), crate::door::door_name("S-1-5-21-1-2-3-1002"));
-        assert_eq!(crate::door::door_name("1000"), crate::door::door_name("1000"), "та же учётка — та же дверь");
+        assert_ne!(crate::control::socket_name("Пользователь 1"), crate::control::socket_name("Пользователь_1"));
+        assert_ne!(crate::control::socket_name("S-1-5-21-1-2-3-1001"), crate::control::socket_name("S-1-5-21-1-2-3-1002"));
+        assert_eq!(crate::control::socket_name("1000"), crate::control::socket_name("1000"), "та же учётка — та же дверь");
     }
 
     /// Текст отказа второй копии не называет ни рабочего места, ни пустой
@@ -587,7 +587,7 @@ mod tests {
     /// двери). Проверяется решение: какие слова каким исходом выбираются.
     #[test]
     fn a_name_held_by_a_stranger_is_said_in_other_words_than_a_second_copy() {
-        use crate::door::Knocked;
+        use crate::control::Knocked;
         assert_ne!(name_taken(Knocked::Ours), name_taken(Knocked::Stranger), "два исхода — два текста");
         assert!(name_taken(Knocked::Ours).contains("уже запущен"), "своя копия названа своей");
         assert!(name_taken(Knocked::Stranger).contains("посторонний"), "чужой назван чужим");
@@ -701,9 +701,9 @@ mod tests {
     /// Сеанс этим тестом не проверить ни на одной оси — два сеанса одной
     /// учётной записи из одного процесса не заводятся. Его держит примитив:
     /// именованный канал Windows живёт в общем пространстве имён машины, а
-    /// не в сеансовом, и это замер, а не рассуждение (`door::pipe_path`);
-    /// межпроцессную половину проверяет `door::tests::
-    /// a_door_opened_by_another_process_answers_this_one`.
+    /// не в сеансовом, и это замер, а не рассуждение (`control::pipe_path`);
+    /// межпроцессную половину проверяет `control::tests::
+    /// a_control_opened_by_another_process_answers_this_one`.
     #[test]
     fn one_copy_per_account_not_per_kit_and_not_per_session() {
         let (_one, first_kit) = kit_for_test();
@@ -750,7 +750,7 @@ mod tests {
         assert!(!TAKEN.contains("сеанс"), "про сеанс говорит отдельная строка, и только когда он чужой: {TAKEN}");
         // Посторонний за нашим именем получает СВОИ слова, и сеанс к ним ничего не добавляет: решение это принимается до всякого
         // стука, поэтому проверяется здесь же, без живого держателя.
-        assert_eq!(other_session_words(crate::door::Knocked::Stranger, &unique("other-session")), None);
+        assert_eq!(other_session_words(crate::control::Knocked::Stranger, &unique("other-session")), None);
     }
 
     /// Сеанс держателя спрашивается у ДВЕРИ, и это замер, а не рассуждение: замок взят — значит держим его мы, и сеанс обязан
@@ -760,7 +760,7 @@ mod tests {
     /// Windows: на Linux сеанса в этом смысле нет, и спрашивать нечего (`holder::session_of_pid`).
     #[cfg(windows)]
     #[test]
-    fn the_session_of_the_holder_is_asked_of_the_door_itself() {
+    fn the_session_of_the_holder_is_asked_of_the_control_itself() {
         let (_dir, kit) = kit_for_test();
         let user = unique("session");
         assert_eq!(holder_session(&user), None, "держателя нет — и сеанса назвать некому");
@@ -768,7 +768,7 @@ mod tests {
         let mine = crate::holder::session_of_pid(std::process::id());
         assert!(mine.is_some(), "свой сеанс ОС называет всегда");
         assert_eq!(holder_session(&user), mine, "замок держим мы — значит и сеанс за дверью наш");
-        assert_eq!(other_session_words(crate::door::Knocked::Ours, &user), None, "свой сеанс — показываем окно, а не объясняем");
+        assert_eq!(other_session_words(crate::control::Knocked::Ours, &user), None, "свой сеанс — показываем окно, а не объясняем");
     }
 
     /// `is_held` СПРАШИВАЕТ держателя, а не смотрит на существование
@@ -780,7 +780,7 @@ mod tests {
     /// Без `#[cfg]` и на обеих осях: вопрос «жив ли держатель» один, и
     /// ответом на него больше не служат два разных объекта.
     #[test]
-    fn is_held_asks_the_door_and_the_asking_takes_nothing() {
+    fn is_held_asks_the_control_and_the_asking_takes_nothing() {
         let (_dir, kit) = kit_for_test();
         let user = unique("is-held");
         assert!(!is_held(&user), "никто не держал — владельца нет");
@@ -811,18 +811,18 @@ mod tests {
     fn the_serving_mark_is_the_lock_itself() {
         let (_dir, kit) = kit_for_test();
         let account = unique("serving");
-        let name = crate::door::door_name(&account);
-        assert_eq!(crate::door::served_at(&name, &kit), crate::door::Served::No, "замка никто не держал — и обслуживать некому");
-        let door = acquire_at(&account, &kit, false).expect("замок свободен");
+        let name = crate::control::socket_name(&account);
+        assert_eq!(crate::control::served_at(&name, &kit), crate::control::Served::No, "замка никто не держал — и обслуживать некому");
+        let control = acquire_at(&account, &kit, false).expect("замок свободен");
         assert!(is_held(&account), "замок взят — держатель отвечает");
-        assert_eq!(crate::door::served_at(&name, &kit), crate::door::Served::No, "замок взят, но обслуживание ещё не объявлено");
-        door.show(crate::door::StatusView { serving: true, cards: None, kit: None });
+        assert_eq!(crate::control::served_at(&name, &kit), crate::control::Served::No, "замок взят, но обслуживание ещё не объявлено");
+        control.show(crate::control::StatusView { serving: true, cards: None, kit: None });
         assert_eq!(
-            crate::door::served_at(&name, &kit),
-            crate::door::Served::Mine,
+            crate::control::served_at(&name, &kit),
+            crate::control::Served::Mine,
             "держатель объявил обслуживание — и видно это тем же ключом, что держит замок"
         );
-        door.show(crate::door::StatusView { serving: false, cards: None, kit: None });
-        assert_eq!(crate::door::served_at(&name, &kit), crate::door::Served::No, "выключил — видно сразу, без ожидания");
+        control.show(crate::control::StatusView { serving: false, cards: None, kit: None });
+        assert_eq!(crate::control::served_at(&name, &kit), crate::control::Served::No, "выключил — видно сразу, без ожидания");
     }
 }

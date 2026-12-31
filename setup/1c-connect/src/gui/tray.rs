@@ -615,7 +615,7 @@ enum AxisWrite {
 /// Пишет `base_here` ТЕКУЩЕГО соединения — половина `apply_base_here` без
 /// `App`, вынесенная отдельно ровно затем, чтобы запись держал тест без
 /// гарнеса (`gpui::test` в этом ящике нет вовсе, см. докстроку
-/// `the_publication_door_counts_busy_with_the_same_single_count_and_word`
+/// `the_publication_path_counts_busy_with_the_same_single_count_and_word`
 /// ниже, и `apply_base_here` — `cx: &mut App` — без него не позвать).
 ///
 /// **Этой дорогой до 6.4 шёл ключ `mode`, а место базы у текущей карточки
@@ -1611,7 +1611,7 @@ mod tests {
     /// стоит СЧЁТ у двери публикации и слово отказа — не то, что дверь его
     /// спрашивает.
     #[test]
-    fn the_publication_door_counts_busy_with_the_same_single_count_and_word() {
+    fn the_publication_path_counts_busy_with_the_same_single_count_and_word() {
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
         assert!(!mode_change_blocked(&d), "в покое ничего не мешает");
@@ -2102,7 +2102,7 @@ mod tests {
     /// GPUI-гарнеса в дереве нет (тот же довод, что у соседних тестов этого
     /// файла).
     #[test]
-    fn every_busy_door_speaks_one_phrase() {
+    fn every_busy_path_speaks_one_phrase() {
         let ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);

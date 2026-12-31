@@ -6,7 +6,7 @@
 //! вопрос живому экземпляру через управляющую дверь
 //! (`single_instance::serves_our_kit`), и вопрос этот ПРО СВОЙ КОМПЛЕКТ:
 //! живой коннектор на другом комплекте нашему агенту не даёт ничего, и
-//! человеку это говорится словами (`door::ANOTHER_KIT`), а не молчаливым
+//! человеку это говорится словами (`control::ANOTHER_KIT`), а не молчаливым
 //! «нельзя». Спрашивающий при этом ничем не владеет и ничего не занимает
 //! даже на микросекунду — иначе два проверяющих (два процесса подкоманды
 //! `mcp`) заверяли бы живость друг друга (находка ревью задачи 2).
@@ -57,11 +57,11 @@ pub fn write(kit: &Kit, on: bool) -> anyhow::Result<()> {
 /// Имя не об «оконном процессе» конкретно: дверь держат поровну окно,
 /// `connect` и `serve` (`main.rs`, `gui/mod.rs`) — вопрос один, и headless
 /// `serve` отвечает на него так же честно, как окно.
-pub(crate) fn connector_alive(kit: &Kit) -> crate::door::Served {
+pub(crate) fn connector_alive(kit: &Kit) -> crate::control::Served {
     // Не спросилось (учётная запись не узналась) — то же самое непонятное,
     // что и чужое слово в файле: закрыто по умолчанию. Живого нет —
     // `serves_our_kit` и так отдаёт `No`, отказом это не считается.
-    single_instance::serves_our_kit(kit).unwrap_or(crate::door::Served::No)
+    single_instance::serves_our_kit(kit).unwrap_or(crate::control::Served::No)
 }
 
 /// Прочитать разрешение прямо сейчас: файл с диска плюс живость владельца,
@@ -137,13 +137,13 @@ mod tests {
     /// несколько модулей).
     /// Живой экземпляр на время теста: его роль играет открытая управляющая
     /// дверь, объявившая обслуживание, — то же самое, что делает настоящий
-    /// коннектор (`single_instance::acquire` плюс `Door::show`). Своё имя
+    /// коннектор (`single_instance::acquire` плюс `Control::show`). Своё имя
     /// двери на каждый прогон: занять имя настоящей копии тест не вправе.
-    fn a_serving_connector(kit: &Kit) -> (String, crate::door::Door) {
-        let name = crate::door::door_name(&unique("allow-door"));
-        let door = crate::door::open_at(&name, kit).expect("дверь открылась");
-        door.show(crate::door::StatusView { serving: true, cards: None, kit: None });
-        (name, door)
+    fn a_serving_connector(kit: &Kit) -> (String, crate::control::Control) {
+        let name = crate::control::socket_name(&unique("allow-control"));
+        let control = crate::control::open_at(&name, kit).expect("дверь открылась");
+        control.show(crate::control::StatusView { serving: true, cards: None, kit: None });
+        (name, control)
     }
 
     /// Важная находка ревью задачи 2: единственная строка, которая и есть
@@ -165,10 +165,10 @@ mod tests {
     fn read_follows_the_connector_not_just_the_file() {
         let kit = kit_in(tempdir());
         write(&kit, true).unwrap();
-        let (name, door) = a_serving_connector(&kit);
-        let alive = || crate::door::served_at(&name, &kit) == crate::door::Served::Mine;
+        let (name, control) = a_serving_connector(&kit);
+        let alive = || crate::control::served_at(&name, &kit) == crate::control::Served::Mine;
         assert!(read_with(&kit, alive), "коннектор обслуживает — файл «on» должен читаться как разрешение");
-        door.show(crate::door::StatusView { serving: false, cards: None, kit: None });
+        control.show(crate::control::StatusView { serving: false, cards: None, kit: None });
         assert!(!read_with(&kit, alive), "коннектор не обслуживает — тот же файл «on» больше не разрешение");
     }
 }

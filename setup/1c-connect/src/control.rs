@@ -10,7 +10,7 @@
 //!
 //! **Почему у двери явный дескриптор прав, а не умолчание.** Тем же абзацем спека отличает канал от порта на петле: «канал с правами учётной записи отвечает на вопрос „кто это“ средствами ОС, а не нашими догадками». Канал, созданный без дескриптора, этого не делает: умолчание пускает к нему больше, чем нас, и тогда дверь ничем не лучше порта — а по ней ездят разрешения человека (`allow`/`decline`, задача 7), то есть чужое «разрешить» вместо хозяйского. Поэтому прав ровно двое: наша учётная запись (её SID) и SYSTEM, наследование запрещено (`D:P`). На Linux то же делают права на сам сокет (0600) и проверка `SO_PEERCRED`.
 //!
-//! **Охрана у двери двусторонняя, и это не перестраховка.** Дескриптор и `first_pipe_instance` защищают от того, кто придёт ПОСЛЕ нас; самозванец, успевший создать канал ПЕРВЫМ, нашему беку дверь открыть не даст (и тот скажет об этом словами — `NAME_TAKEN`), а вот клиента принял бы охотно. Поэтому и клиент спрашивает ОС, чей процесс держит сервер, и при расхождении отказывает словами (`STRANGER_DOOR`).
+//! **Охрана у двери двусторонняя, и это не перестраховка.** Дескриптор и `first_pipe_instance` защищают от того, кто придёт ПОСЛЕ нас; самозванец, успевший создать канал ПЕРВЫМ, нашему беку дверь открыть не даст (и тот скажет об этом словами — `NAME_TAKEN`), а вот клиента принял бы охотно. Поэтому и клиент спрашивает ОС, чей процесс держит сервер, и при расхождении отказывает словами (`STRANGER_CONTROL`).
 //!
 //! **Имя двери считается тем же ключом, что и замок** (`single_instance::account` — SID на Windows, uid на Linux). У замка и двери один вопрос — «чья это копия», — и с задачи 14 это буквально один вопрос к одному объекту. Чужая учётная запись на той же машине стучится в ДРУГУЮ дверь и нашей не видит.
 //!
@@ -20,7 +20,7 @@
 //!
 //! Каким кодом уходить — дело КЛИЕНТА, а не двери, и клиенты тут разные. `status` без живого успешен (код 0): он напечатал состояние с диска, за которым человек и пришёл, а отсутствие живого — такое же сведение, как остальные его строки. Командам, которым дверь нужна по существу (`code` и `dial` — задача 6; `requests`, `allow`, `decline` — задача 7; `peers` и `revoke` — задача 9), отсутствие живого значит «сделать не удалось», и уходить им положено ненулевым кодом (решение ведущего, круг правок 2).
 //!
-//! **Дверь не только рассказывает, но и ДЕЛАЕТ** (задача 6). Снимок состояния она отдаёт сама, а всё остальное — исполнитель держателя (`Serves`, ставится `Door::answers`): у него ручка на живой узел и общий с окном запас выданных кодов, то есть ровно то, чего на диске нет. Исполнитель один на оба пути подъёма (`serves`), потому что клиенты у двери одни.
+//! **Дверь не только рассказывает, но и ДЕЛАЕТ** (задача 6). Снимок состояния она отдаёт сама, а всё остальное — исполнитель держателя (`Serves`, ставится `Control::answers`): у него ручка на живой узел и общий с окном запас выданных кодов, то есть ровно то, чего на диске нет. Исполнитель один на оба пути подъёма (`serves`), потому что клиенты у двери одни.
 
 use crate::single_instance::account;
 use crate::wire::{self, Frame};
@@ -40,10 +40,10 @@ pub const NO_BACK_END: &str = "бек не запущен — поднимите
 pub const NAME_TAKEN: &str = "имя управляющей двери уже занято: его держит либо вторая копия программы, либо чужой процесс — закройте первую копию, а если её нет, сообщите нам: своих команд такой двери отдавать нельзя";
 
 /// Дверь держит не наш процесс — отказ КЛИЕНТУ. Команда в этом случае не отдаёт чужому ни вопроса, ни тем более разрешения человека.
-pub const STRANGER_DOOR: &str = "под именем управляющей двери отвечает чужая учётная запись — это не ваш экземпляр программы; закройте её и сообщите нам, команд этой двери не отдавайте";
+pub const STRANGER_CONTROL: &str = "под именем управляющей двери отвечает чужая учётная запись — это не ваш экземпляр программы; закройте её и сообщите нам, команд этой двери не отдавайте";
 
 /// Приём стуков кончился — строка в журнал на стороне бека, на обеих осях и одними словами. Поток приёма уходит молча (отказ `connect` на Windows, отказ `accept` на Linux), и дверь после этого жива только именем: набранные команды будут читать «бек не запущен» при живом беке, а причины не узнает никто. Это и есть тот `kit`, который Windows прежде принимала параметром с подчёркиванием и не использовала.
-pub const DOOR_STOPPED: &str = "управляющая дверь перестала принимать стуки — набранные команды до этого экземпляра больше не достучатся; остановите его и запустите снова";
+pub const CONTROL_STOPPED: &str = "управляющая дверь перестала принимать стуки — набранные команды до этого экземпляра больше не достучатся; остановите его и запустите снова";
 
 /// В дверь стучалась чужая учётная запись — строка в журнал на стороне бека. Молча закрывать дверь нельзя: это единственный след события, по которому человек потом разберётся.
 pub const STRANGER_KNOCK: &str = "в управляющую дверь стучалась чужая учётная запись — ответа она не получила";
@@ -73,7 +73,7 @@ pub const SYNC_WAIT: Duration = Duration::from_secs(600);
 ///
 /// Не успела за этот срок — код печатается всё равно, с оговоркой (`guest::NOT_ONLINE_NOTE`): в своей сети он работает, и отнимать
 /// его у человека не за что. Двери нет вовсе — говорятся другие слова, про журнал.
-const GUEST_DOOR_PATIENCE: Duration = crate::peer::ONLINE_WAIT;
+const GUEST_ENTRY_PATIENCE: Duration = crate::peer::ONLINE_WAIT;
 
 /// О чём клиент спрашивает живого. `Status` первый, потому что ничего не меняет; `Peers` и `Revoke` отложили на после того, как круг
 /// сопряжения замкнулся (задача 9); `Guest` — последним из всех: то же самое, что кнопка «Пустить агента» в окне, и закрывает он
@@ -199,11 +199,11 @@ impl Ask {
             Ask::Dial { .. } => DIAL_WAIT.saturating_add(ASK_WAIT),
             Ask::Sync { .. } => SYNC_WAIT.saturating_add(ASK_WAIT),
             // **Пустить агента ЖДЁТ дела, и с правкой Critical 1 оно длиннее пяти секунд:** команда ждёт готового кода, то есть
-            // выхода узла двери в сеть (`GUEST_DOOR_PATIENCE`). Пока оно ждало только подъёма узла, обычного срока хватало с
+            // выхода узла двери в сеть (`GUEST_ENTRY_PATIENCE`). Пока оно ждало только подъёма узла, обычного срока хватало с
             // запасом — теперь нет, и то же правило, что у звонка и у обмена, распространяется сюда: каждый следующий срок длиннее
             // предыдущего на `ASK_WAIT`. Красным это и стало: истёкший срок двери — оборванный разговор, и человек читал бы «живой
             // экземпляр не ответил» вместо кода, который дверь ему как раз печатает.
-            Ask::Guest => GUEST_DOOR_PATIENCE.saturating_add(ASK_WAIT),
+            Ask::Guest => GUEST_ENTRY_PATIENCE.saturating_add(ASK_WAIT),
         }
     }
 
@@ -293,7 +293,7 @@ pub struct StatusView {
     pub serving: bool,
     /// Какой комплект обслуживает держатель — его каталог состояния в
     /// каноническом виде (`kit_mark`). Заполняет это поле САМА дверь — и
-    /// с рождения (`Door::new`), и на каждом снимке (`Door::show`), — а не
+    /// с рождения (`Control::new`), и на каждом снимке (`Control::show`), — а не
     /// держатель: у держателя его не спрашивают, чтобы он не мог ошибиться
     /// или забыть, и в литералах снимка стоит `None`.
     ///
@@ -307,13 +307,13 @@ pub struct StatusView {
     /// `None` значит ровно одно: по ту сторону двери сборка ДРУГОЙ ВЕРСИИ,
     /// которая этого поля не шлёт (`serde(default)`). Своей дверью этот
     /// случай невыразим — ни в какую щель, включая самую первую: дверь
-    /// ставит комплект раньше, чем начинает отвечать (`Door::new`, там же
+    /// ставит комплект раньше, чем начинает отвечать (`Control::new`, там же
     /// довод).
     #[serde(default)]
     pub kit: Option<String>,
     /// Карточки, которым есть что сказать о связи. Карточка без состояния контракта в список не попадает вовсе: слово «не подключено» ставит строке экран (`gui::link::row`), и второй его копии здесь не будет.
     ///
-    /// **`Option`, а не просто список, и это разница ТИПОМ, а не соглашением (решение ведущего, круг правок 1).** `None` — живой экземпляр о связи не сообщает: снимок по умолчанию (а его человек как раз ВИДИТ — дверь отвечает с первой миллисекунды, а первый `show` случается после холодного набора фактов) либо сборка другой версии по ту сторону двери. Поле `kit` эту щель не делит: его дверь заполняет с рождения (`Door::new`). Все живые экземпляры кладут `Some`: `serve` и `connect` — общим снимком (`main::status_view`), окно — своим (`gui::link::door_view`, задача 9: прежде оно клало `None`, потому что класть было нечего). `Some` с пустым списком — связей правда нет. Человеку эти два случая говорятся РАЗНЫМИ словами (`status_lines`), а пустой список, который на самом деле незнание, этим типом просто невыразим — поэтому и не нужно соглашения, которое кто-нибудь однажды не прочтёт.
+    /// **`Option`, а не просто список, и это разница ТИПОМ, а не соглашением (решение ведущего, круг правок 1).** `None` — живой экземпляр о связи не сообщает: снимок по умолчанию (а его человек как раз ВИДИТ — дверь отвечает с первой миллисекунды, а первый `show` случается после холодного набора фактов) либо сборка другой версии по ту сторону двери. Поле `kit` эту щель не делит: его дверь заполняет с рождения (`Control::new`). Все живые экземпляры кладут `Some`: `serve` и `connect` — общим снимком (`main::status_view`), окно — своим (`gui::link::control_view`, задача 9: прежде оно клало `None`, потому что класть было нечего). `Some` с пустым списком — связей правда нет. Человеку эти два случая говорятся РАЗНЫМИ словами (`status_lines`), а пустой список, который на самом деле незнание, этим типом просто невыразим — поэтому и не нужно соглашения, которое кто-нибудь однажды не прочтёт.
     pub cards: Option<Vec<CardState>>,
 }
 
@@ -324,14 +324,14 @@ pub struct CardState {
     pub word: String,
 }
 
-/// Что живой УМЕЕТ, а не только рассказывает. Ставится держателем (`Door::answers`) и зовётся на каждый вопрос, кроме `Status`: тот дверь отвечает из своего снимка сама.
+/// Что живой УМЕЕТ, а не только рассказывает. Ставится держателем (`Control::answers`) и зовётся на каждый вопрос, кроме `Status`: тот дверь отвечает из своего снимка сама.
 ///
-/// Обычное замыкание, а не трейт: исполнитель один на оба пути подъёма (`door::serves`), и интерфейс с единственной реализацией был бы лишним этажом. `Send + Sync` — потому что зовут его из потока приёма, а ставит главный.
+/// Обычное замыкание, а не трейт: исполнитель один на оба пути подъёма (`control::serves`), и интерфейс с единственной реализацией был бы лишним этажом. `Send + Sync` — потому что зовут его из потока приёма, а ставит главный.
 pub type Serves = Arc<dyn Fn(Ask) -> Answer + Send + Sync>;
 
 /// Сторона бека: держит приём, пока жива. Клонируется ручкой на ту же дверь — держателю нужно и оставить её на стеке, и отдать копию в замыкание, которое рассказывает ей о новостях (`show`).
 #[derive(Clone)]
-pub struct Door {
+pub struct Control {
     view: Arc<Mutex<StatusView>>,
     serves: Arc<Mutex<Option<Serves>>>,
     /// Комплект, который обслуживает держатель этой двери, — меткой
@@ -341,7 +341,7 @@ pub struct Door {
     kit: String,
 }
 
-impl Door {
+impl Control {
     /// Рассказать двери, что отвечать. Дверь — почтовый ящик, а не дознаватель: спрашивать живое состояние ей негде (у окна оно внутри GPUI, у `serve` — в замыкании сеанса), поэтому держатель сам кладёт сюда снимок всякий раз, когда тот меняется.
     pub fn show(&self, view: StatusView) {
         // Комплект ставит дверь, а не держатель: что бы он ни положил в это поле, правда одна — тот комплект, по которому дверь и открыли.
@@ -375,10 +375,10 @@ impl Door {
     /// Чинится здесь, а не подстановкой в `snapshot`: дверь открывают ПО комплекту (`open_at`), значит она его знает с рождения —
     /// и поле, которое всё равно заполняет только она, честнее завести сразу заполненным, чем чинить на каждом чтении. Выражение
     /// одно и то же, что у `show`, и оно же одно на оба места.
-    fn new(kit: &Kit) -> Door {
+    fn new(kit: &Kit) -> Control {
         let kit = kit_mark(kit);
         let view = StatusView { kit: Some(kit.clone()), ..StatusView::default() };
-        Door { view: Arc::new(Mutex::new(view)), serves: Arc::new(Mutex::new(None)), kit }
+        Control { view: Arc::new(Mutex::new(view)), serves: Arc::new(Mutex::new(None)), kit }
     }
 }
 
@@ -493,7 +493,7 @@ pub fn waiting_now(requests: &crate::enroll::Requests) -> Vec<RequestView> {
 /// Следствие ровно одно и оно общее с окном: дошедшее РАЗРЕШЕНИЕ гасит код карточки (`codes::Codes::forget` — там правило целиком).
 /// Книгу допуска здесь не трогают вовсе: разрешение партнёра записывает сам разговор на шаге пятом, и второго места записи в продукте
 /// нет. Список ГОСТЕЙ не трогают по другой причине: в него пишет тот, кто решение человека применяет (`enroll::Taken::apply` зовёт
-/// `guest::Door::let_in`) — решение относится к ключу, а не к разговору, и пережить разговор оно обязано (правка 2 от 8.12).
+/// `guest::Entry::let_in`) — решение относится к ключу, а не к разговору, и пережить разговор оно обязано (правка 2 от 8.12).
 ///
 /// Слова — у окна (`enroll::answered`), и вид возврата говорит о коде выхода: `Err` значит «сделать не удалось» (заявки нет, их две,
 /// отвечать уже некуда), и набранная команда уходит ненулевым кодом — тем же правилом, что `dial`.
@@ -602,7 +602,7 @@ fn party_view(c: &crate::cfg::Connection, p: &crate::enrolled::Party) -> PartyVi
 /// дорога работает только пока эта карточка ТЕКУЩАЯ — иначе его вызовы получают отказ (`session::Serve::is_for`), то есть он и
 /// ходит «к открытой базе», как её зовёт готовая строка списка.
 ///
-/// «Работает сейчас» — живость соединения гостевой двери (`guest::Door::live`, то есть `Channel::is_open`), а не отдельный счёт
+/// «Работает сейчас» — живость соединения гостевой двери (`guest::Entry::live`, то есть `Channel::is_open`), а не отдельный счёт
 /// (замысел 7.12, «Живой реестр гостей не заводится»). **У местного клиента этих слов не бывает**, и это не упущение: его живой
 /// мост держит поток слушателя (`http::Children`), ни окну, ни двери он не виден ничем, а обещать то, чего нечем смерить, хуже
 /// молчания (закон окна, группа «Кому разрешено»).
@@ -621,7 +621,7 @@ fn party_view(c: &crate::cfg::Connection, p: &crate::enrolled::Party) -> PartyVi
 /// Считается ОДИН на обе дороги — мост у них общий, и ключ `--access` ему собирают одни правила.
 fn agent_party_views(kit: &Kit, peer: &crate::peer::Peer, cfg: &crate::cfg::Cfg) -> Result<Vec<PartyView>, String> {
     let guests = crate::guests::Guests::open(kit.state())?;
-    let live = peer.door().map(|d| d.live()).unwrap_or_default();
+    let live = peer.entry().map(|d| d.live()).unwrap_or_default();
     // **Спрашивается НАСТОЯЩАЯ мера, а не её copy рядом** (MEDIUM ревью 4б-4b). Здесь стояло своё выражение — «выдано агентам этой
     // базы И карточка не запрещает», — то есть рукописный пересказ того, что считает `authorize::granted_for`: признак-приближение бок о бок с
     // настоящим ответчиком. Разойтись им было бы нечем, кроме как при первой же правке закона, и разошлись бы они молча.
@@ -868,11 +868,11 @@ fn issue_for(kit: &Kit, peer: &crate::peer::Peer, codes: &crate::codes::Codes, c
 }
 
 /// Пустить агента — то же самое, что кнопка «Пустить агента» в окне (`Peer::let_agent_in`): открыть приём незнакомых на срок
-/// двери (`guest::RECEPTION`), и дверь поднимется сама, если не стоит (`guest::Door::settle`, довод в его докстроке — здесь
+/// двери (`guest::RECEPTION`), и дверь поднимется сама, если не стоит (`guest::Entry::settle`, довод в его докстроке — здесь
 /// поднимать нечего).
 ///
 /// **Код агента печатается здесь же, а не вторым набранным.** Окно умеет отдать его бесплатно: оно рисует карточку заново на
-/// каждый кадр и читает `guest::Door::address()` той же отрисовкой (`gui::panel::agents_now`) — а у командной строки второго
+/// каждый кадр и читает `guest::Entry::address()` той же отрисовкой (`gui::panel::agents_now`) — а у командной строки второго
 /// кадра не бывает, и бросить человека со словами «приём открыт», но без адреса, по которому стучаться, значило бы сделать
 /// половину работы, которую кнопка делает целиком.
 ///
@@ -885,8 +885,8 @@ fn issue_for(kit: &Kit, peer: &crate::peer::Peer, codes: &crate::codes::Codes, c
 /// Карточка — текущая, как у всех остальных команд без имени (`named`): у `Ask::Guest` имени нет, потому что у гостя нет карточки
 /// — он следует за той базой, которая открыта сейчас.
 ///
-/// **Ждём ГОТОВОГО кода (`GUEST_DOOR_PATIENCE`), а не первого непустого адреса** — правка Critical 1 ревью всей работы, довод
-/// целиком у константы и у `guest::Door::agent_code`. Не дождались релея — код печатается с оговоркой: в своей сети он работает.
+/// **Ждём ГОТОВОГО кода (`GUEST_ENTRY_PATIENCE`), а не первого непустого адреса** — правка Critical 1 ревью всей работы, довод
+/// целиком у константы и у `guest::Entry::agent_code`. Не дождались релея — код печатается с оговоркой: в своей сети он работает.
 ///
 /// **Два разных «пока нет» получают РАЗНЫЕ слова** (ревью круга правок 1 задачи 6, Minor 2). Дверь ещё поднимается — и тогда
 /// повтор команды через секунду правда покажет код. Дверь НЕ поднимется никогда (ключ не прочитался, порт занят) — и повтор
@@ -900,10 +900,10 @@ fn let_agent_in_for(kit: &Kit, peer: &crate::peer::Peer) -> Result<String, Strin
         return Err(format!("«{}»: {BASE_NOT_HERE}", card.name));
     }
     peer.let_agent_in();
-    let deadline = std::time::Instant::now() + GUEST_DOOR_PATIENCE;
+    let deadline = std::time::Instant::now() + GUEST_ENTRY_PATIENCE;
     let mut code = None;
     loop {
-        code = peer.door().and_then(|d| d.agent_code()).or(code);
+        code = peer.entry().and_then(|d| d.agent_code()).or(code);
         // Готов — ждать больше нечего. Есть, но без релея — ждём дальше: гость живёт на ДРУГОМ устройстве, и такую строку он
         // прочтёт как обычную. Удержанная строка (`or(code)` выше) — на случай, если дверь погаснет под нами: отдать её с
         // оговоркой честнее, чем отдать слова про журнал, в котором ничего не случилось.
@@ -990,8 +990,8 @@ fn sync_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Result<S
 /// Имя двери — единственное место, где оно строится (тот же довод, что у `single_instance::show_event_name`: вторая формулировка смотрела бы не на тот объект). Ключ — `single_instance::account`, тот же, что у замка, и это буквально один ключ: дверь и есть замок.
 ///
 /// Чистки имени здесь нет и не нужно: SID и uid состоят из латиницы, цифр и дефиса, и годятся в имя канала и в имя файла как есть. Гашение, которое стояло тут прежде, теряло различия и схлопывало разные учётные записи в одну (см. `single_instance::account`).
-pub fn door_name(account: &str) -> String {
-    format!("1c-connect-door-{account}")
+pub fn socket_name(account: &str) -> String {
+    format!("1c-connect-control-{account}")
 }
 
 /// Кто за дверью под этим именем. Спрашивается тем же `server_is_ours`, которым клиент сторожит себя от самозванца, — второго правила «кто там» в продукте нет.
@@ -1031,7 +1031,7 @@ pub const ANOTHER_KIT: &str = "коннектор этой учётной зап
 ///
 /// Функция, а не константа: своей добавки к `ANOTHER_KIT` без склейки на месте не выразить, а склейка на месте и была бы вторым литералом.
 ///
-/// Случай настоящий, но межверсионный: своя дверь комплект называет всегда и с первой миллисекунды (`Door::new`), а `None` приходит только от сборки, которая поля ещё не знает. Живым экземпляром ЭТОЙ сборки ветка не достижима, тестом — достижима и проверена (`status_lines` берёт снимок, а не дверь).
+/// Случай настоящий, но межверсионный: своя дверь комплект называет всегда и с первой миллисекунды (`Control::new`), а `None` приходит только от сборки, которая поля ещё не знает. Живым экземпляром ЭТОЙ сборки ветка не достижима, тестом — достижима и проверена (`status_lines` берёт снимок, а не дверь).
 pub fn another_kit_unnamed() -> String {
     format!("{ANOTHER_KIT} — какой именно, он не сообщает (похоже, он другой версии)")
 }
@@ -1051,7 +1051,7 @@ pub enum Served {
 ///
 /// **Почему тот объект ушёл.** Он создавался БЕЗ префикса, то есть был виден только в своём сеансе, и единицу считал как «сеанс × учётка × комплект». На машине утреннего прогона окно поднимает задача планировщика — в своём сеансе; человек из своего сеанса спросил бы признак и получил «не обслуживает» при живом и работающем коннекторе: агенты выглядели бы выключенными, а сторож моста (`orphan::guard_owner`) увёл бы мост. Ровно та беда, которую задача чинила этажом выше, оставленная этажом ниже.
 ///
-/// Держатель и так знает, обслуживает ли он: `serving` лежит в его снимке с задачи 5. Значит спрашивать надо его, а не второй объект про то же самое. Ответ вышел строже прежнего: дверь отвечает, только если держатель ЖИВ и обслуживает, а чужую дверь под нашим именем `ask_at` отсекает до первого слова (`STRANGER_DOOR`).
+/// Держатель и так знает, обслуживает ли он: `serving` лежит в его снимке с задачи 5. Значит спрашивать надо его, а не второй объект про то же самое. Ответ вышел строже прежнего: дверь отвечает, только если держатель ЖИВ и обслуживает, а чужую дверь под нашим именем `ask_at` отсекает до первого слова (`STRANGER_CONTROL`).
 pub(crate) fn served_at(name: &str, mine: &Kit) -> Served {
     let Ok(Answer::Status(v)) = ask_at(name, Ask::Status) else { return Served::No };
     if !v.serving {
@@ -1100,7 +1100,7 @@ fn another_kit(v: &StatusView, mine: &Kit) -> Option<String> {
 /// дороже.
 pub fn ask(mine: &Kit, q: Ask) -> Result<Answer, String> {
     let account = account().map_err(|e| format!("живой экземпляр не спрошен: {e}"))?;
-    let name = door_name(&account);
+    let name = socket_name(&account);
     if matches!(q, Ask::Status) {
         return ask_at(&name, q);
     }
@@ -1119,13 +1119,13 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
 /// Ответ на один стук. Разговор — ровно один вопрос и ровно один ответ: держать канал открытым между вопросами нечего, а закрытый канал на той стороне `Frame::read` отличает от обрыва словами (`code::CLOSED`).
 ///
 /// Сроки здесь двое и разные. Вопроса ждём `ASK_WAIT`: открывший канал и замолчавший иначе запер бы экземпляр канала навсегда (`Frame::read` нарочно без своего срока). Самого дела ждём столько, сколько оно бывает (`Ask::wait`) — звонок ждёт человека у чужого экрана и в пять секунд не укладывается никогда.
-async fn answer<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, door: &Door) {
+async fn answer<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, control: &Control) {
     let q: Ask = match tokio::time::timeout(ASK_WAIT, Frame::read(stream)).await {
         Ok(Ok(q)) => q,
         // Молчание и мусор в дверь — не событие для человека: стукнуть в неё может что угодно, а отвечать мы умеем только своим.
         _ => return,
     };
-    let Ok(a) = tokio::time::timeout(q.wait(), reply(door, q)).await else {
+    let Ok(a) = tokio::time::timeout(q.wait(), reply(control, q)).await else {
         // Срок дела вышел — отвечать нечем, и клиент скажет об этом своими словами (его срок на `ASK_WAIT` длиннее, см. `Ask::wait`).
         return;
     };
@@ -1133,12 +1133,12 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, door: &Door) 
 }
 
 /// Что отвечает на вопрос. `Status` — сама дверь из своего снимка: он лежит в ней, и спрашивать его у держателя не у кого. Остальное делает исполнитель держателя (`Serves`), а его ещё может не быть — узел поднимается не мгновенно, и тогда человеку говорится то же самое, что говорит окно в ту же щель.
-async fn reply(door: &Door, q: Ask) -> Answer {
+async fn reply(control: &Control, q: Ask) -> Answer {
     if matches!(q, Ask::Status) {
-        return Answer::Status(door.snapshot());
+        return Answer::Status(control.snapshot());
     }
     // Живой есть, а делать ещё нечем: узел поднимается потоком и не мгновенно. Слова — общие с окном (`peer::NOT_READY`), второго текста на тот же случай не заводим.
-    let Some(doer) = door.doer() else { return refused(&q, crate::peer::NOT_READY.to_string()) };
+    let Some(doer) = control.doer() else { return refused(&q, crate::peer::NOT_READY.to_string()) };
     let asked = q.clone();
     // Отдельным потоком блокирующих задач: дело ЖДЁТ (звонок — до пяти с половиной минут), а рантайм двери однопоточный — заняв его собой, звонок запер бы и соседний `status`.
     match tokio::task::spawn_blocking(move || (doer)(q)).await {
@@ -1169,7 +1169,7 @@ fn not_answered(r: &wire::Refuse) -> String {
 }
 
 /// Отказ, который значит «двери нет»: на Windows канала с таким именем не существует (`NotFound`), на Linux сокет есть, а слушателя за ним нет (`ConnectionRefused`) либо файла нет вовсе.
-fn no_door(e: &io::Error) -> bool {
+fn no_control(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
 }
 
@@ -1231,7 +1231,7 @@ fn runtime_dir() -> io::Result<std::path::PathBuf> {
 ///
 /// Каждый стук — своей задачей, и потолок «очередь на время одного ответа» снят задачей 6 вместе с поводом так считать: ответом перестал быть один снимок из памяти. `dial` ждёт человека у чужого экрана до пяти с половиной минут (`Ask::wait`), и обслуживай дверь стуки по очереди — набранный рядом `status` всё это время читал бы «бек не запущен» при живом беке. Сроки на разговор остаются и теперь их двое — см. `answer`.
 #[cfg(windows)]
-pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
+pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Control> {
     let path = pipe_path(name);
     // Права назначаются ДО первого экземпляра канала и держатся всё время приёма: каждый следующий экземпляр создаётся с тем же дескриптором, иначе второй и дальнейшие достались бы умолчанию — то есть дверь была бы заперта только до первого стука.
     let rights = Rights::of_account(&account()?)?;
@@ -1241,15 +1241,15 @@ pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
         let _in_rt = rt.enter();
         pipe(&path, &rights, true)?
     };
-    let door = Door::new(kit);
-    let mine = door.clone();
+    let control = Control::new(kit);
+    let mine = control.clone();
     let kit = kit.clone();
     std::thread::spawn(move || {
         rt.block_on(async move {
             loop {
                 if server.connect().await.is_err() {
-                    // Молча уйти нельзя: дверь останется жива именем, а отвечать перестанет — см. `DOOR_STOPPED`.
-                    crate::journal::write(&kit, crate::journal::Kind::Fail, DOOR_STOPPED);
+                    // Молча уйти нельзя: дверь останется жива именем, а отвечать перестанет — см. `CONTROL_STOPPED`.
+                    crate::journal::write(&kit, crate::journal::Kind::Fail, CONTROL_STOPPED);
                     return;
                 }
                 // Следующий экземпляр канала — сразу: имя обязано остаться занятым, пока мы заняты этим стуком, иначе клиент, пришедший в эту долю секунды, прочёл бы «бек не запущен» при живом беке.
@@ -1260,7 +1260,7 @@ pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
             }
         })
     });
-    Ok(door)
+    Ok(control)
 }
 
 /// Дескриптор безопасности двери: полный доступ (`GA`) только нашей учётной записи и SYSTEM, `D:P` — DACL защищён, ничего не наследуется.
@@ -1326,7 +1326,7 @@ fn pipe(path: &str, rights: &Rights, first: bool) -> io::Result<tokio::net::wind
 
 /// То же, что на Windows, но сокетом в каталоге времени выполнения учётной записи — см. докстроку выше и заголовок модуля.
 #[cfg(not(windows))]
-pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
+pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Control> {
     use std::os::unix::fs::PermissionsExt;
     use tokio::net::UnixListener;
     let path = sock_path(name)?;
@@ -1347,15 +1347,15 @@ pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
     //
     // ponytail: между `bind` и этой строкой сокет недолго живёт с правами по умолчанию (umask), и в эту щель чужой успел бы соединиться. Закрыта она не здесь, а `peer_is_ours` на приёме: uid пришедшего сверяется с нашим на КАЖДЫЙ стук. Снимать щель заранее нечем — `umask` общий на процесс, и трогать его ради одного файла значило бы править чужие.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    let door = Door::new(kit);
-    let mine = door.clone();
+    let control = Control::new(kit);
+    let mine = control.clone();
     let kit = kit.clone();
     std::thread::spawn(move || {
         rt.block_on(async move {
             loop {
                 let Ok((mut taken, _)) = listener.accept().await else {
-                    // Та же строка и та же причина, что на Windows, — см. `DOOR_STOPPED`.
-                    crate::journal::write(&kit, crate::journal::Kind::Fail, DOOR_STOPPED);
+                    // Та же строка и та же причина, что на Windows, — см. `CONTROL_STOPPED`.
+                    crate::journal::write(&kit, crate::journal::Kind::Fail, CONTROL_STOPPED);
                     return;
                 };
                 if !peer_is_ours(&taken) {
@@ -1368,7 +1368,7 @@ pub(crate) fn open_at(name: &str, kit: &Kit) -> io::Result<Door> {
             }
         })
     });
-    Ok(door)
+    Ok(control)
 }
 
 /// Кто пришёл: uid той стороны спрашивается у ЯДРА (`SO_PEERCRED`), а не выводится из наших догадок — то самое «средствами ОС», которым спека отличает канал от порта на петле.
@@ -1418,10 +1418,10 @@ async fn knock(name: &str) -> io::Result<Knock> {
 /// Своего SID не узнали — тоже отказ: сверять не с чем, а разговаривать с неизвестным дверь не обязана.
 #[cfg(windows)]
 fn server_is_ours(client: &Knock) -> Result<(), String> {
-    let pid = server_pid(client).map_err(|e| format!("{STRANGER_DOOR} (не удалось узнать, чей процесс держит дверь: {e})"))?;
+    let pid = server_pid(client).map_err(|e| format!("{STRANGER_CONTROL} (не удалось узнать, чей процесс держит дверь: {e})"))?;
     match (crate::holder::owner_of_pid(pid), account().ok()) {
         (Some(theirs), Some(mine)) if theirs == mine => Ok(()),
-        _ => Err(STRANGER_DOOR.to_string()),
+        _ => Err(STRANGER_CONTROL.to_string()),
     }
 }
 
@@ -1456,7 +1456,7 @@ fn server_is_ours(client: &Knock) -> Result<(), String> {
     if peer_is_ours(client) {
         Ok(())
     } else {
-        Err(STRANGER_DOOR.to_string())
+        Err(STRANGER_CONTROL.to_string())
     }
 }
 
@@ -1464,7 +1464,7 @@ fn ask_at(name: &str, q: Ask) -> Result<Answer, String> {
     let rt = runtime().map_err(|e| format!("живой экземпляр не спрошен: {e}"))?;
     rt.block_on(async {
         let mut stream = knock(name).await.map_err(|e| {
-            if no_door(&e) {
+            if no_control(&e) {
                 NO_BACK_END.to_string()
             } else {
                 format!("дверь живого экземпляра не отворилась на стук: {e}")
@@ -1494,11 +1494,11 @@ pub(crate) mod tests {
     /// Дверь — ресурс машины (именованный канал на Windows, сокет в каталоге времени выполнения на Linux), и имя — единственное, что разводит тесты по разным дверям. Поэтому имя уникально ПО ПОСТРОЕНИЮ: счётчик, а не один `tag`. Пока уникальность держалась на теге, она держалась на дисциплине следующего автора — повторите чужой тег, и два теста полезут в одну дверь: одному скажут `NAME_TAKEN`, другому ответит не его держатель, и падать будет не тот, кто виноват. `tag` остался, но теперь он только подпись в журнале отказа, а не ключ — повторяйте его сколько угодно.
     ///
     /// Замка на дверь поэтому нет и не нужно: разведённый ресурс делить не надо (тот же выбор, что у `ports::test_port`; делить приходится только замок проекта — `project::test_lock`).
-    fn test_door(tag: &str) -> String {
+    fn test_control(tag: &str) -> String {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
-        format!("{}-test-{}-{n}-{tag}", door_name(&account().expect("учётная запись у прогона есть")), std::process::id())
+        format!("{}-test-{}-{n}-{tag}", socket_name(&account().expect("учётная запись у прогона есть")), std::process::id())
     }
 
     fn kit_for_test() -> (crate::project::tempdir::Dir, Kit) {
@@ -1511,32 +1511,32 @@ pub(crate) mod tests {
     ///
     /// Второй вопрос в том же тесте и проверяет «ничего не поднимает»: подними первый вопрос бека сам — и второй получил бы ответ, а не тот же отказ.
     #[test]
-    fn a_closed_door_is_refused_in_words_and_nothing_is_started() {
-        let name = test_door("closed");
+    fn a_closed_control_is_refused_in_words_and_nothing_is_started() {
+        let name = test_control("closed");
         assert_eq!(ask_at(&name, Ask::Status).unwrap_err(), NO_BACK_END);
         assert_eq!(ask_at(&name, Ask::Status).unwrap_err(), NO_BACK_END, "первый отказ не завёл бека тайком");
     }
 
     /// Имя двери принадлежит учётной записи: чужая на той же машине стучится в ДРУГУЮ дверь. Ключ — тот же, что у замка, и берётся он у ОС без потерь (`single_instance::account`), а не пересказывается чисткой логина: прежняя чистка схлопывала «Иван Петров» и «Иван_Петров» в одно имя, и две учётные записи запирали друг друга (обзор безопасности 16.11; красный тест на это — `single_instance::tests::two_accounts_that_differ_at_all_never_share_a_lock`).
     #[test]
-    fn the_door_is_named_after_the_account() {
-        assert_ne!(door_name("ivan"), door_name("petr"));
-        assert!(door_name(&account().expect("учётная запись у прогона есть")).starts_with("1c-connect-door-"));
+    fn the_control_is_named_after_the_account() {
+        assert_ne!(socket_name("ivan"), socket_name("petr"));
+        assert!(socket_name(&account().expect("учётная запись у прогона есть")).starts_with("1c-connect-control-"));
     }
 
     /// Спросили — ответили: круг «клиент → бек → клиент» целиком, без сети. Сверяется и то, что доехал сам снимок, а не только факт ответа: кадр двери возит значение, и подменённое поле здесь было бы видно.
     ///
     /// Снимок едет тот, что показал держатель, ПЛЮС комплект от самой двери (круг правок 3): это поле она заполняет сама и нарочно — см. `StatusView::kit`. Поэтому и сверка с ожидаемым идёт по снимку с проставленным комплектом, а не по тому, что держатель отдал.
     #[test]
-    fn an_open_door_answers_the_one_who_knocks() {
+    fn an_open_control_answers_the_one_who_knocks() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("open");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("open");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let shown =
             StatusView {
                 serving: true, cards: Some(vec![CardState { name: "Ромашка".into(), word: "подключено".into() }]), kit: None
             };
-        door.show(shown.clone());
+        control.show(shown.clone());
         let expected = StatusView { kit: Some(kit_mark(&kit)), ..shown };
         match ask_at(&name, Ask::Status) {
             Ok(Answer::Status(got)) => assert_eq!(got, expected, "ответ — снимок держателя с комплектом, проставленным дверью"),
@@ -1546,11 +1546,11 @@ pub(crate) mod tests {
 
     /// Дверь отвечает не одному клиенту: `status` человек набирает когда хочет, и второй стук после первого обязан дойти так же.
     #[test]
-    fn a_door_answers_every_knock_not_just_the_first() {
+    fn a_control_answers_every_knock_not_just_the_first() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("twice");
-        let door = open_at(&name, &kit).expect("дверь открылась");
-        door.show(StatusView { serving: true, cards: Some(vec![]), kit: None });
+        let name = test_control("twice");
+        let control = open_at(&name, &kit).expect("дверь открылась");
+        control.show(StatusView { serving: true, cards: Some(vec![]), kit: None });
         for n in 1..=3 {
             let Ok(Answer::Status(got)) = ask_at(&name, Ask::Status) else { panic!("стук {n} остался без ответа") };
             assert!(got.serving, "стук {n}");
@@ -1559,9 +1559,9 @@ pub(crate) mod tests {
 
     /// Занятое имя двери — отказ СО СЛОВАМИ, а не пожатие плечами: это либо вторая копия, либо самозванец, и человеку надо прочесть, что именно случилось. На Windows отказывает `first_pipe_instance`, на Linux — проба живого сокета перед тем, как снять остаток; слова у обоих одни.
     #[test]
-    fn a_taken_door_name_is_refused_in_words() {
+    fn a_taken_control_name_is_refused_in_words() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("taken");
+        let name = test_control("taken");
         let _first = open_at(&name, &kit).expect("первая дверь открылась");
         let Err(no) = open_at(&name, &kit) else {
             panic!("второй под тем же именем дверь достаться не должна")
@@ -1572,11 +1572,11 @@ pub(crate) mod tests {
     /// Дверь на Linux закрыта правами на сам сокет: стучать вправе только наша учётная запись, и сторожит это ядро, а не наша догадка (спека, раздел 4). На Windows то же делает дескриптор безопасности канала — проверить его без второй учётной записи нечем, см. отчёт задачи.
     #[cfg(not(windows))]
     #[test]
-    fn the_socket_of_the_door_is_ours_alone() {
+    fn the_socket_of_the_control_is_ours_alone() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, kit) = kit_for_test();
-        let name = test_door("rights");
-        let _door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("rights");
+        let _control = open_at(&name, &kit).expect("дверь открылась");
         let mode = std::fs::metadata(sock_path(&name).expect("каталог двери наш")).expect("сокет на месте").permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "ни группе, ни остальным — ничего: {mode:o}");
     }
@@ -1597,9 +1597,9 @@ pub(crate) mod tests {
     fn a_connector_serving_another_kit_is_neither_alive_nor_dead_for_this_one() {
         let (_one, mine) = kit_for_test();
         let (_two, other) = kit_for_test();
-        let name = test_door("other-kit");
-        let door = open_at(&name, &mine).expect("дверь открылась");
-        door.show(StatusView { serving: true, cards: None, kit: None });
+        let name = test_control("other-kit");
+        let control = open_at(&name, &mine).expect("дверь открылась");
+        control.show(StatusView { serving: true, cards: None, kit: None });
 
         assert_eq!(served_at(&name, &mine), Served::Mine, "свой комплект — обслуживается");
         let Served::Another(why) = served_at(&name, &other) else {
@@ -1609,7 +1609,7 @@ pub(crate) mod tests {
         assert!(why.contains(&kit_mark(&mine)), "человеку назван тот комплект, который держат: {why}");
 
         // И третий случай отдельно от обоих: за этим именем никого нет.
-        assert_eq!(served_at(&test_door("other-kit-nobody"), &mine), Served::No, "двери нет — это «нет», а не чужой комплект");
+        assert_eq!(served_at(&test_control("other-kit-nobody"), &mine), Served::No, "двери нет — это «нет», а не чужой комплект");
     }
 
     /// **Метка комплекта идёт за каталогом СОСТОЯНИЯ, а не за корнем** — и
@@ -1632,9 +1632,9 @@ pub(crate) mod tests {
         assert_eq!(kit_mark(&mine), crate::holder::normal_path(one.path()), "метка — это состояние");
         assert_ne!(kit_mark(&mine), crate::holder::normal_path(root.path()), "и никак не корень");
 
-        let name = test_door("one-root");
-        let door = open_at(&name, &mine).expect("дверь открылась");
-        door.show(StatusView { serving: true, cards: None, kit: None });
+        let name = test_control("one-root");
+        let control = open_at(&name, &mine).expect("дверь открылась");
+        control.show(StatusView { serving: true, cards: None, kit: None });
         assert_eq!(served_at(&name, &mine), Served::Mine, "своё рабочее место — своё");
         assert!(
             matches!(served_at(&name, &neighbour), Served::Another(_)),
@@ -1646,11 +1646,11 @@ pub(crate) mod tests {
     /// это поле держатель, правда одна — тот комплект, по которому дверь
     /// открыли. Забыть или ошибиться держателю тем самым нечем.
     #[test]
-    fn the_door_fills_the_kit_in_the_snapshot_itself_not_the_holder() {
+    fn the_control_fills_the_kit_in_the_snapshot_itself_not_the_holder() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("kit-field");
-        let door = open_at(&name, &kit).expect("дверь открылась");
-        door.show(StatusView { serving: true, cards: None, kit: Some("выдумка держателя".into()) });
+        let name = test_control("kit-field");
+        let control = open_at(&name, &kit).expect("дверь открылась");
+        control.show(StatusView { serving: true, cards: None, kit: Some("выдумка держателя".into()) });
         let Ok(Answer::Status(v)) = ask_at(&name, Ask::Status) else { panic!("живой обязан ответить") };
         assert_eq!(v.kit.as_deref(), Some(kit_mark(&kit).as_str()), "дверь подставила свой комплект, а не сказанное держателем");
     }
@@ -1670,17 +1670,17 @@ pub(crate) mod tests {
     }
 
     /// Имя двери помощнику и каталог его комплекта — переменные окружения: другого способа договориться с ЧУЖИМ процессом у теста нет, а в этом и смысл меры.
-    const HELPER_DOOR: &str = "DEV1C_DOOR_HELPER";
-    const HELPER_KIT: &str = "DEV1C_DOOR_HELPER_KIT";
+    const HELPER_CONTROL: &str = "DEV1C_CONTROL_HELPER";
+    const HELPER_KIT: &str = "DEV1C_CONTROL_HELPER_KIT";
 
-    /// Помощник межпроцессной меры: открывает дверь под именем из окружения и живёт, пока его не снимут. Запускает его тест-родитель (`a_door_opened_by_another_process_answers_this_one`), перезапуская ЭТОТ ЖЕ тестовый бинарь, — поэтому он `#[ignore]` и поэтому без переменной окружения не делает ничего.
+    /// Помощник межпроцессной меры: открывает дверь под именем из окружения и живёт, пока его не снимут. Запускает его тест-родитель (`a_control_opened_by_another_process_answers_this_one`), перезапуская ЭТОТ ЖЕ тестовый бинарь, — поэтому он `#[ignore]` и поэтому без переменной окружения не делает ничего.
     #[test]
     #[ignore = "помощник межпроцессной меры: его запускает тест-родитель, а не человек"]
-    fn the_helper_holds_a_door() {
-        let (Ok(name), Ok(dir)) = (std::env::var(HELPER_DOOR), std::env::var(HELPER_KIT)) else { return };
+    fn the_helper_holds_a_control() {
+        let (Ok(name), Ok(dir)) = (std::env::var(HELPER_CONTROL), std::env::var(HELPER_KIT)) else { return };
         let kit = Kit::at(std::path::Path::new(&dir));
-        let door = open_at(&name, &kit).expect("помощник открыл дверь");
-        door.show(StatusView {
+        let control = open_at(&name, &kit).expect("помощник открыл дверь");
+        control.show(StatusView {
             serving: true,
             cards: Some(vec![CardState { name: "Ромашка".into(), word: "подключено".into() }]),
             kit: None,
@@ -1693,12 +1693,12 @@ pub(crate) mod tests {
     ///
     /// Что она ловит, чего не ловит круговой тест в одном процессе: ошибку в дескрипторе безопасности (чужому процессу той же учётной записи дверь обязана открыться, а не захлопнуться), настоящий `GetNamedPipeServerProcessId` на ЧУЖОМ процессе и сверку его SID, а на Linux — права сокета и `SO_PEERCRED` с обеих сторон. Проверить разные УЧЁТНЫЕ ЗАПИСИ так по-прежнему нельзя, и декораций для этого здесь нет.
     #[test]
-    fn a_door_opened_by_another_process_answers_this_one() {
+    fn a_control_opened_by_another_process_answers_this_one() {
         let (dir, _kit) = kit_for_test();
-        let name = test_door("cross");
+        let name = test_control("cross");
         let mut helper = std::process::Command::new(std::env::current_exe().expect("путь к этому же тестовому бинарю"))
-            .args(["--exact", "door::tests::the_helper_holds_a_door", "--ignored"])
-            .env(HELPER_DOOR, &name)
+            .args(["--exact", "control::tests::the_helper_holds_a_control", "--ignored"])
+            .env(HELPER_CONTROL, &name)
             .env(HELPER_KIT, dir.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1720,7 +1720,7 @@ pub(crate) mod tests {
         assert_eq!(got.cards.as_deref().unwrap_or_default().len(), 1, "снимок доехал между процессами целиком: {got:?}");
     }
 
-    /// Исполнитель-декорация: отвечает заданным наперёд и, если велено, не спеша. Настоящий (`door::serves`) требует живого узла, а эти меры — про саму дверь: доедут ли `code` и `dial` туда и обратно и не запирает ли долгий вопрос дверь для соседнего.
+    /// Исполнитель-декорация: отвечает заданным наперёд и, если велено, не спеша. Настоящий (`control::serves`) требует живого узла, а эти меры — про саму дверь: доедут ли `code` и `dial` туда и обратно и не запирает ли долгий вопрос дверь для соседнего.
     fn a_doer(a: Answer, slow: Duration) -> Serves {
         Arc::new(move |_| {
             std::thread::sleep(slow);
@@ -1734,17 +1734,17 @@ pub(crate) mod tests {
 
     /// `code` и `dial` ездят дверью целиком — и значением, а не фактом ответа: кадр двери возит исход зачисления и выданный код со всей оговоркой, и подменённое поле здесь было бы видно.
     #[test]
-    fn code_and_dial_ride_the_door_there_and_back() {
+    fn code_and_dial_ride_the_control_there_and_back() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("doing");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("doing");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let issued = crate::codes::Issued { code: "код".into(), note: Some("оговорка".into()) };
-        door.answers(a_doer(Answer::Code(Ok(issued.clone())), Duration::ZERO));
+        control.answers(a_doer(Answer::Code(Ok(issued.clone())), Duration::ZERO));
         match ask_at(&name, Ask::Code { card: Some("Ромашка".into()) }) {
             Ok(Answer::Code(Ok(got))) => assert_eq!(got, issued, "код и оговорка доехали целиком"),
             other => panic!("живой обязан ответить выдачей: {other:?}"),
         }
-        door.answers(a_doer(Answer::Dialled(Ok(an_outcome())), Duration::ZERO));
+        control.answers(a_doer(Answer::Dialled(Ok(an_outcome())), Duration::ZERO));
         match ask_at(&name, Ask::Dial { code: "код".into(), card: None }) {
             Ok(Answer::Dialled(Ok(got))) => assert_eq!(got, an_outcome(), "исход зачисления доехал тем же значением"),
             other => panic!("живой обязан ответить исходом: {other:?}"),
@@ -1753,12 +1753,12 @@ pub(crate) mod tests {
 
     /// **Долгий вопрос не запирает дверь.** `dial` ждёт человека у чужого экрана минутами (`DIAL_WAIT`), и обслуживай дверь стуки по очереди — набранный рядом `status` всё это время читал бы «бек не запущен» при живом беке. Мера на том и стоит: `status` отвечает, ПОКА звонок ещё идёт.
     #[test]
-    fn a_long_question_does_not_lock_the_door_for_the_next_one() {
+    fn a_long_question_does_not_lock_the_control_for_the_next_one() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("busy");
-        let door = open_at(&name, &kit).expect("дверь открылась");
-        door.show(StatusView { serving: true, cards: Some(vec![]), kit: None });
-        door.answers(a_doer(Answer::Dialled(Ok(an_outcome())), Duration::from_secs(2)));
+        let name = test_control("busy");
+        let control = open_at(&name, &kit).expect("дверь открылась");
+        control.show(StatusView { serving: true, cards: Some(vec![]), kit: None });
+        control.answers(a_doer(Answer::Dialled(Ok(an_outcome())), Duration::from_secs(2)));
         let slow_name = name.clone();
         let slow = std::thread::spawn(move || ask_at(&slow_name, Ask::Dial { code: "код".into(), card: None }));
         // Не сон на глазок: ждём, пока медленный стук правда дойдёт до исполнителя, и только потом спрашиваем состояние.
@@ -1819,12 +1819,12 @@ pub(crate) mod tests {
     #[test]
     fn answering_the_same_request_twice_is_refused_in_words() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("twice-answered");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("twice-answered");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let (requests, codes) = (crate::enroll::Requests::default(), crate::codes::Codes::default());
         let (pending, mut rx) = a_request("Ромашка", a_key(3), "Заказчик");
         requests.take(pending);
-        door.answers(answers_requests(&requests, &codes));
+        control.answers(answers_requests(&requests, &codes));
         let fp = crate::enroll::short_key(&a_key(3).to_string());
 
         let allowed = ask_at(&name, Ask::Answer { fingerprint: fp.clone(), card: None, said: Said::Allow });
@@ -1846,8 +1846,8 @@ pub(crate) mod tests {
     #[test]
     fn a_fingerprint_that_names_nobody_and_one_that_names_two_are_different_words() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("fingerprints");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("fingerprints");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let (requests, codes) = (crate::enroll::Requests::default(), crate::codes::Codes::default());
         // ОДНА сторона стучится в ДВЕ карточки — случай обычный (к одному партнёру держат по карточке на базу), и отпечаток у этих
         // двух заявок ровно один. Вытеснение их не сводит: оно смотрит на карточку И на сторону (`Requests::take`).
@@ -1855,7 +1855,7 @@ pub(crate) mod tests {
         let (two, _two_rx) = a_request("Клевер", a_key(3), "Заказчик");
         requests.take(one);
         requests.take(two);
-        door.answers(answers_requests(&requests, &codes));
+        control.answers(answers_requests(&requests, &codes));
 
         let miss = ask_at(&name, Ask::Answer { fingerprint: "…нетакой".into(), card: None, said: Said::Allow });
         let Ok(Answer::Done(Err(no))) = miss else { panic!("отпечаток ничей — отказ: {miss:?}") };
@@ -1887,14 +1887,14 @@ pub(crate) mod tests {
     #[test]
     fn one_side_asking_for_two_cards_is_answered_by_naming_the_card() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("two-cards");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("two-cards");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let (requests, codes) = (crate::enroll::Requests::default(), crate::codes::Codes::default());
         let (one, mut one_rx) = a_request("Ромашка", a_key(3), "Заказчик");
         let (two, mut two_rx) = a_request("Клевер", a_key(3), "Заказчик");
         requests.take(one);
         requests.take(two);
-        door.answers(answers_requests(&requests, &codes));
+        control.answers(answers_requests(&requests, &codes));
 
         let fp = a_key(3).to_string();
         let asked = Ask::Answer { fingerprint: fp.clone(), card: Some("Клевер".into()), said: Said::Allow };
@@ -1919,12 +1919,12 @@ pub(crate) mod tests {
     #[test]
     fn the_list_of_requests_says_the_four_things_and_hides_the_answered() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("listing");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("listing");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let (requests, codes) = (crate::enroll::Requests::default(), crate::codes::Codes::default());
         let (pending, _rx) = a_request("Ромашка", a_key(3), "Заказчик");
         requests.take(pending);
-        door.answers(answers_requests(&requests, &codes));
+        control.answers(answers_requests(&requests, &codes));
 
         let Ok(Answer::Requests(Ok(list))) = ask_at(&name, Ask::Requests) else { panic!("список обязан доехать") };
         assert_eq!(list.len(), 1);
@@ -1956,14 +1956,14 @@ pub(crate) mod tests {
         /// Каталог комплекта: жив, пока жив стенд, — его снимает `Drop`.
         _dir: crate::project::tempdir::Dir,
         /// Дверь держится ручкой: уронишь её — приём стуков кончится вместе с ней.
-        _door: Door,
+        _control: Control,
         pub(crate) kit: Kit,
         name: String,
         peer: crate::peer::Peer,
     }
 
     /// Поднять такое рабочее место. Повторяет `main::serve` по порядку и по составу: настройки на диск, узел, приёмник его событий
-    /// (заявки — в общий список), дверь, исполнитель (`door::serves`).
+    /// (заявки — в общий список), дверь, исполнитель (`control::serves`).
     /// Довода о роли у стенда больше нет (задача 6.4): кто кому звонит, выводится из места базы — звонит тот, у кого агенты.
     pub(crate) fn a_stand(tag: &str, base_here: bool) -> Stand {
         let dir = crate::project::tempdir::Dir::new();
@@ -2004,10 +2004,10 @@ pub(crate) mod tests {
                 }
             })
         });
-        let name = test_door(tag);
-        let door = open_at(&name, &kit).expect("дверь открылась");
-        door.answers(serves(kit.clone(), peer.clone(), crate::codes::Codes::default(), requests));
-        Stand { _dir: dir, _door: door, kit, name, peer }
+        let name = test_control(tag);
+        let control = open_at(&name, &kit).expect("дверь открылась");
+        control.answers(serves(kit.clone(), peer.clone(), crate::codes::Codes::default(), requests));
+        Stand { _dir: dir, _control: control, kit, name, peer }
     }
 
     /// Ждать, пока узел назовёт свои адреса: код, выданный до этого, несёт один ключ и дозванивается только через серверы n0, то есть
@@ -2096,7 +2096,7 @@ pub(crate) mod tests {
     /// карточке: без двух баз у владельца расхождение «ворота и действие» невыразимо.
     ///
     /// Дописывать можно и после подъёма стенда: настройки перечитываются на КАЖДЫЙ разговор и на каждый вопрос двери
-    /// (`peer::Machine::read`, `door::settings`), своего снимка ни у одного из них нет.
+    /// (`peer::Machine::read`, `control::settings`), своего снимка ни у одного из них нет.
     fn a_second_card(stand: &Stand, name: &str) {
         let mut cfg = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда");
         let mut second = cfg.current().clone();
@@ -2226,10 +2226,10 @@ pub(crate) mod tests {
     ///
     /// Что этот тест НЕ сторожит: общность слов с окном. Сверка константы с константой не упала бы никогда; настоящий сторож — тест окна (`gui::panel::tests::the_window_says_not_ready_in_the_shared_words`), который гонит щелчок «Подключиться» без узла и сверяет строку журнала с этой же константой.
     #[test]
-    fn a_door_without_a_doer_refuses_in_words_of_the_right_kind() {
+    fn a_control_without_a_doer_refuses_in_words_of_the_right_kind() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("notready");
-        let _door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("notready");
+        let _control = open_at(&name, &kit).expect("дверь открылась");
         let Ok(Answer::Code(Err(why))) = ask_at(&name, Ask::Code { card: None }) else {
             panic!("отказ обязан приехать видом выдачи, а не чужим")
         };
@@ -2540,7 +2540,7 @@ pub(crate) mod tests {
     /// **Красный тест задачи 6: командная строка умеет «Пустить агента», и умеет это целиком** — открыть приём И отдать код, а
     /// не бросить человека со словами без адреса, по которому стучаться.
     #[test]
-    fn asking_the_door_to_let_an_agent_in_opens_reception_and_hands_back_the_code() {
+    fn asking_the_control_to_let_an_agent_in_opens_reception_and_hands_back_the_code() {
         let stand = a_stand("let-agent-in", true);
         // Та же причина, что в соседнем тесте: гостевая дверь встаёт ПОСЛЕ `online()` главного узла.
         wait_until_reachable(&stand);
@@ -2548,18 +2548,18 @@ pub(crate) mod tests {
         let Ok(Answer::Done(Ok(words))) = answer else { panic!("приём обязан открыться словами: {answer:?}") };
         assert!(words.contains("Приём агента открыт"), "{words}");
         assert!(words.contains("Код для агента"), "команда ждёт код, а не бросает человека со словами без адреса: {words}");
-        assert!(stand.peer.door().and_then(|d| d.address()).is_some(), "дверь действительно встала");
+        assert!(stand.peer.entry().and_then(|d| d.address()).is_some(), "дверь действительно встала");
         // **Слова «приём открыт» обязаны быть правдой** (круг правок после ревью волны): приказ, съеденный щелью подъёма двери,
         // печатал их, не открыв приёма, и агент по напечатанному коду читал «вам здесь подключаться не разрешали». Стоящая дверь
         // этого не различает — она стоит и ради одного разрешённого гостя.
-        assert!(stand.peer.door().expect("дверь встала").accepting_now(), "приём открыт ПО-НАСТОЯЩЕМУ, а не на словах: {words}");
+        assert!(stand.peer.entry().expect("дверь встала").accepting_now(), "приём открыт ПО-НАСТОЯЩЕМУ, а не на словах: {words}");
     }
 
     /// **Два разных «кода нет» — разные слова** (Minor 2 ревью круга правок 1 задачи 6). Дверь, которая ещё поднимается, и
     /// дверь, которая НЕ поднимется никогда (ключ не прочитался), читаются человеком одинаково — командная строка, в отличие
     /// от окна, не умеет показать вторую строку рядом. Отказ обязан назвать файл журнала: больше ему сказать нечем.
     #[test]
-    fn asking_the_door_to_let_an_agent_in_names_the_journal_when_the_door_will_never_stand() {
+    fn asking_the_control_to_let_an_agent_in_names_the_journal_when_the_entry_will_never_stand() {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         // Ключ гостевой двери подменён КАТАЛОГОМ: `node::key_named` откажет не «файла нет» (тогда он завёл бы новый), а
@@ -2595,12 +2595,12 @@ pub(crate) mod tests {
         assert_eq!(Ask::Code { card: None }.wait(), ASK_WAIT);
         assert_eq!(DIAL_WAIT, crate::enroll::DECISION + crate::enroll::PATIENCE, "мера дела — та же, что у самого разговора");
         let call = Ask::Dial { code: String::new(), card: None };
-        let at_the_door = call.wait();
+        let at_the_control = call.wait();
         // Срок клиента берётся у того же имени, которое зовёт `ask_at`, а не вычисляется здесь второй раз по той же формуле: повторное вычисление проверяло бы само себя, и подмена срока у клиента прошла бы мимо теста (находка ревью задачи 6).
         let at_the_client = call.client_wait();
-        assert!(DIAL_WAIT < at_the_door, "срок двери обязан пережить само дело: {DIAL_WAIT:?} против {at_the_door:?}");
-        assert!(at_the_door < at_the_client, "срок клиента обязан пережить дверь: {at_the_door:?} против {at_the_client:?}");
-        assert_eq!(at_the_door - DIAL_WAIT, ASK_WAIT, "запас взят не на глазок, а обычным сроком обмена");
+        assert!(DIAL_WAIT < at_the_control, "срок двери обязан пережить само дело: {DIAL_WAIT:?} против {at_the_control:?}");
+        assert!(at_the_control < at_the_client, "срок клиента обязан пережить дверь: {at_the_control:?} против {at_the_client:?}");
+        assert_eq!(at_the_control - DIAL_WAIT, ASK_WAIT, "запас взят не на глазок, а обычным сроком обмена");
 
         // Обмен папкой живёт по тому же правилу и тем же запасом: он тоже
         // ЖДЁТ дела, которое длиннее пяти секунд, и сравняй сроки — человек
@@ -2615,19 +2615,19 @@ pub(crate) mod tests {
         // где печатала код.
         let guest = Ask::Guest;
         assert!(
-            GUEST_DOOR_PATIENCE < guest.wait(),
-            "срок двери переживает ожидание кода: {GUEST_DOOR_PATIENCE:?} против {:?}",
+            GUEST_ENTRY_PATIENCE < guest.wait(),
+            "срок двери переживает ожидание кода: {GUEST_ENTRY_PATIENCE:?} против {:?}",
             guest.wait()
         );
         assert!(guest.wait() < guest.client_wait(), "а срок клиента — дверь");
-        assert_eq!(guest.wait() - GUEST_DOOR_PATIENCE, ASK_WAIT, "тот же запас, что у звонка и у обмена");
+        assert_eq!(guest.wait() - GUEST_ENTRY_PATIENCE, ASK_WAIT, "тот же запас, что у звонка и у обмена");
     }
 
     /// **Чем платят за истёкший срок двери** — и почему запас выше не роскошь. Дело не уложилось в срок, который отмерила ему дверь: ответа она не пишет вовсе, и клиент читает не причину, а оборванный разговор. Проверяется на обычном вопросе (`Code`, срок `ASK_WAIT`) — у звонка то же самое стоило бы тесту пяти с половиной минут.
     ///
     /// Тест и держит довод Major 1: пока сроки идут по возрастанию, этим путём звонок не ходит; сравняй их — и человек на живом прогоне прочтёт вот эту строку вместо настоящей.
     ///
-    /// **НЕЗАКРЫТОЕ: этот тест падал на Linux один прогон из трёх, и ни одна из трёх починок 23.11 его не объясняет** (развод портов, RAII у цели замка проекта, уникальное по построению имя двери — `ports::test_port`, `project::test_lock`, `test_door` выше). Имена дверей не сталкивались и до той работы: тег у каждого теста был свой. В одиночку тест проходит — замер владельца: трижды из трёх.
+    /// **НЕЗАКРЫТОЕ: этот тест падал на Linux один прогон из трёх, и ни одна из трёх починок 23.11 его не объясняет** (развод портов, RAII у цели замка проекта, уникальное по построению имя двери — `ports::test_port`, `project::test_lock`, `test_control` выше). Имена дверей не сталкивались и до той работы: тег у каждого теста был свой. В одиночку тест проходит — замер владельца: трижды из трёх.
     ///
     /// **10.12.2026: то же падение увидено и на WINDOWS** — один полный прогон
     /// из четырёх, в одиночку проходит. Это снимает версию «что-то линуксовое»
@@ -2645,12 +2645,12 @@ pub(crate) mod tests {
     ///
     /// Увидели снова — начинайте не с нуля: отказ ждут здесь (`open_at`, `ask_at`, срок `ASK_WAIT`), и первым делом стоит узнать, на какой из трёх строк он лёг, — на открытии двери, на стуке или на утверждении о словах. Три разных ответа ведут к трём разным причинам, и гадать между ними по памяти дороже, чем один раз напечатать.
     #[test]
-    fn a_deed_that_outlives_the_door_loses_its_words() {
+    fn a_deed_that_outlives_the_control_loses_its_words() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("overrun");
-        let door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("overrun");
+        let control = open_at(&name, &kit).expect("дверь открылась");
         let late = Answer::Code(Err("эти слова человек не увидит".into()));
-        door.answers(a_doer(late, ASK_WAIT + Duration::from_secs(1)));
+        control.answers(a_doer(late, ASK_WAIT + Duration::from_secs(1)));
         let no = ask_at(&name, Ask::Code { card: None }).expect_err("ответа не будет вовсе");
         assert!(no.contains("не ответил"), "клиент читает оборванный разговор, а не причину: {no}");
     }
@@ -2697,16 +2697,16 @@ pub(crate) mod tests {
 
     /// **Дверь называет свой комплект с первой миллисекунды, а не с первого снимка** — Important 2 ревью всей работы, и красный тест на него.
     ///
-    /// Чем куплен. `Door::new` клал `StatusView::default()`, то есть `kit: None`, а приём стуков поднимается до возврата из `open_at` — `show` же случается только после полного холодного набора фактов. `status`, набранный в эту щель, печатал про живого «обслуживает другой комплект — какой именно, не сообщает (похоже, он другой версии)». Ложь ОТ ЖИВОГО, и ей верят больше, чем диску. Прежняя докстрока объявляла эту ветку недостижимой — а она достигалась на каждом запуске.
+    /// Чем куплен. `Control::new` клал `StatusView::default()`, то есть `kit: None`, а приём стуков поднимается до возврата из `open_at` — `show` же случается только после полного холодного набора фактов. `status`, набранный в эту щель, печатал про живого «обслуживает другой комплект — какой именно, не сообщает (похоже, он другой версии)». Ложь ОТ ЖИВОГО, и ей верят больше, чем диску. Прежняя докстрока объявляла эту ветку недостижимой — а она достигалась на каждом запуске.
     ///
-    /// Сторож смотрит в ту самую щель: дверь открыта, `show` не звали НИ РАЗУ. Снимите подстановку комплекта в `Door::new` — тест краснеет здесь (проба сделана, ветка `another_kit` возвращает `Some`).
+    /// Сторож смотрит в ту самую щель: дверь открыта, `show` не звали НИ РАЗУ. Снимите подстановку комплекта в `Control::new` — тест краснеет здесь (проба сделана, ветка `another_kit` возвращает `Some`).
     ///
     /// `Served::No`, а не `Mine`, — потому что обслуживание в этот миг ещё не объявлено; важно, что это честное «нет», а не «чужой комплект».
     #[test]
-    fn a_door_names_its_kit_before_the_holder_shows_anything() {
+    fn a_control_names_its_kit_before_the_holder_shows_anything() {
         let (_dir, kit) = kit_for_test();
-        let name = test_door("kit-at-birth");
-        let _door = open_at(&name, &kit).expect("дверь открылась");
+        let name = test_control("kit-at-birth");
+        let _control = open_at(&name, &kit).expect("дверь открылась");
         let Ok(Answer::Status(v)) = ask_at(&name, Ask::Status) else {
             panic!("дверь отвечает на `status` с первого мига")
         };
@@ -2760,7 +2760,7 @@ pub(crate) mod tests {
     /// Проба сделана: закомментируй `another_kit` в теле `ask` — тест краснеет.
     #[test]
     fn every_command_but_status_goes_through_the_one_kit_check() {
-        let src = include_str!("door.rs");
+        let src = include_str!("control.rs");
         let from = src.find("pub fn ask(mine: &Kit").expect("у `ask` прежняя подпись");
         let body = &src[from..src[from..].find("\nfn runtime(").map(|i| from + i).expect("за `ask` идёт `runtime`")];
         let code: String = body.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");

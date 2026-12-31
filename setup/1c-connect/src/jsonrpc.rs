@@ -757,10 +757,10 @@ mod tests {
     /// Нет права «Обмен файлами проекта» — нет и наших инструментов в списке.
     ///
     /// Держит эта проба ровно половину случая: что довод доходит до вырезания. ВТОРАЯ половина — что доводом сюда приезжает
-    /// приговор той же двери, которой судится вызов, — живёт у моста (`bridge::tests::the_list_offers_our_tools_only_where_the_door_lets_them_be_called`):
+    /// приговор той же двери, которой судится вызов, — живёт у моста (`bridge::tests::the_list_offers_our_tools_only_where_the_check_lets_them_be_called`):
     /// там настоящая книга на диске, настоящий `authorize::may_project_files` и оба ответа рядом.
     #[test]
-    fn our_tools_are_absent_from_the_list_when_the_door_refuses_them() {
+    fn our_tools_are_absent_from_the_list_when_the_check_refuses_them() {
         let line = br#"{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"cf_load"}]}}"#;
         let (_, out) = rewrite_list_reply(line, &allowed(), false).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();

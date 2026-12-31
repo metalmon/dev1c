@@ -585,7 +585,7 @@ pub fn publication_failure(cx: &mut App, why: &str) -> State {
 ///
 /// **Почему один установщик, а не три вызова рядом в четырёх местах.** До круга правок 2 задачи 5 эти строки стояли вчетвером — в `douse_serving`, `publication_failure`, `flip_enabled_only` и `toggle_link`, — с одинаковым до буквы текстом предупреждения, скопированным четыре раза. Про дверь не знало ни одно: человек щёлкал выключателем, а `status` из другого сеанса печатал «доступ к 1С включён» — ложь от ЖИВОГО, которой верят больше, чем лежалому с диска. Четыре меры на один вопрос — главный разряд дефектов этого дерева, и лечится он не пятым вызовом рядом с каждым, а тем, что «переключил обслуживание и не сказал двери» становится невыразимым.
 ///
-/// Снимок двери несёт теперь и состояние карточек (`door_view`, задача 9): прежде здесь стояло `cards: None` — «о связи пока не сообщаю», — потому что класть было нечего.
+/// Снимок двери несёт теперь и состояние карточек (`control_view`, задача 9): прежде здесь стояло `cards: None` — «о связи пока не сообщаю», — потому что класть было нечего.
 ///
 /// **Чего этот установщик НЕ делает — и почему.** Выход из программы (`gui::quit`) пишет на диск «обслуживания нет» своим вызовом и сюда не сведён: он не трогает `ui.enabled` вовсе (процесс кончается), окна к тому мигу уже нет, и о непрошедшей записи он говорит в ФАЙЛ журнала своими словами («при выходе не удалось записать…»), а не строкой на экран. Свести его сюда значило бы отнять у человека именно ту подробность, ради которой строка и писана.
 pub fn set_serving(cx: &mut App, on: bool) {
@@ -593,7 +593,7 @@ pub fn set_serving(cx: &mut App, on: bool) {
     ui.enabled.store(on, Ordering::Relaxed);
     // Непрошедшая запись — не тишина: она оставляет на диске «on» при уже выключенном обслуживании, то есть разрешение, которого человек не давал (минорная находка ревью задачи 2).
     let failed = crate::allow::write(&ui.kit, on).err();
-    tell_the_door(ui, conn(cx), enrollment(cx));
+    tell_the_control(ui, conn(cx), enrollment(cx));
     if let Some(e) = failed {
         note_line(
             cx,
@@ -618,11 +618,11 @@ pub fn transport_of(working: &str, l: &State, name: &str) -> Option<State> {
 /// **Слово о связи — из общего словаря и ниоткуда больше** (`contract_of` → `contract_word`): ровно за это словарь и переезжал в бек,
 /// и `status` в терминале обязан называть состояние теми же словами, что строка списка на экране. Карточка, у которой состояния
 /// контракта нет, в список не попадает вовсе — «не подключено» ставит строке ЭКРАН (`row`), и второй его копии за дверью не будет
-/// (см. `door::StatusView::cards`).
+/// (см. `control::StatusView::cards`).
 ///
 /// `serving` берётся у того же флага, который мост читает на каждый вызов, а не передаётся отдельно: `set_serving` кладёт его туда
 /// первым же делом и только потом зовёт сюда, а два выражения одного значения были бы двумя мерами на один вопрос.
-pub fn door_view(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> crate::door::StatusView {
+pub fn control_view(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> crate::control::StatusView {
     let current = ui.cfg.current().name.clone();
     let cards = ui
         .cfg
@@ -638,21 +638,21 @@ pub fn door_view(ui: &Ui, d: &LinkData, e: &EnrollmentData) -> crate::door::Stat
             }
             let l = transport_of(&current, &d.link, &c.name);
             let word = contract_of(l.as_ref(), &crate::gui::panel::enroll_facts(ui, d, e, &c.name)).and_then(contract_word)?;
-            Some(crate::door::CardState { name: c.name.clone(), word: word.to_string() })
+            Some(crate::control::CardState { name: c.name.clone(), word: word.to_string() })
         })
         .collect();
-    crate::door::StatusView { serving: ui.enabled.load(Ordering::Relaxed), cards: Some(cards), kit: None }
+    crate::control::StatusView { serving: ui.enabled.load(Ordering::Relaxed), cards: Some(cards), kit: None }
 }
 
-/// Рассказать двери о себе — из двух мест и по двум разным поводам, а складывается рассказ в одном (`door_view`).
+/// Рассказать двери о себе — из двух мест и по двум разным поводам, а складывается рассказ в одном (`control_view`).
 ///
 /// Поводов правда два, и ни один не лишний. `set_serving` — перемена, которую сделали ПРЯМО СЕЙЧАС: человек щёлкнул выключателем, и
 /// `status` из другого сеанса обязан прочесть новое, а не ждать тика. Тик (`gui::tick`) — перемены, которых никто не «делал»: поток
 /// карточки поднялся, код погас, заявка истекла. Без второго снимок про связь устаревал бы с первой же переменой и становился ложью
 /// от ЖИВОГО, которой верят больше, чем лежалому с диска.
-pub fn tell_the_door(ui: &Ui, d: &LinkData, e: &EnrollmentData) {
-    if let Some(door) = &ui.door {
-        door.show(door_view(ui, d, e));
+pub fn tell_the_control(ui: &Ui, d: &LinkData, e: &EnrollmentData) {
+    if let Some(control) = &ui.control {
+        control.show(control_view(ui, d, e));
     }
 }
 

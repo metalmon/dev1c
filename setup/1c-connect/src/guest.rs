@@ -14,7 +14,7 @@
 //! ALPN в общем приёме не нужна, и дверь не живёт заодно с главным узлом.
 //!
 //! **Дверь стоит, только когда есть зачем** — открыт приём незнакомых или
-//! есть разрешённый гость (`Door::needed`, и это ЕДИНСТВЕННОЕ место, где
+//! есть разрешённый гость (`Entry::needed`, и это ЕДИНСТВЕННОЕ место, где
 //! вопрос решается). Иначе узла двери нет вовсе, и снаружи нет ничего.
 //!
 //! **Гость стороной соединения не становится.** Он получает ту базу, которая
@@ -114,7 +114,7 @@ const REFUSED: u32 = 0;
 /// Живая гостевая дверь. Клонируется дёшево: приёму, разговорам и тому, кто
 /// держит дверь снаружи, нужна одна и та же дверь.
 #[derive(Clone)]
-pub struct Door(Arc<Inner>);
+pub struct Entry(Arc<Inner>);
 
 /// `Debug` — не для показа человеку, а затем, что ручку на дверь держит заявка
 /// гостя (`enroll::Pending::admits`), а заявка обязана выводиться целиком:
@@ -124,9 +124,9 @@ pub struct Door(Arc<Inner>);
 /// коротко и правдиво, — что она есть. Ни ключ, ни адрес, ни живые соединения в
 /// отладочный вывод не попадают, и это не лень — ключ двери есть секрет
 /// (докстрока модуля), а строке отладки незачем быть местом, где он утечёт.
-impl std::fmt::Debug for Door {
+impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Door")
+        f.write_str("Entry")
     }
 }
 
@@ -174,7 +174,7 @@ struct Standing {
     node: Node,
     /// СВОЙ набор каналов двери — с партнёрским он не спорит (спорит только
     /// общий приём, которого у двери нет). По нему же отвечается «работает
-    /// сейчас» (`Door::live`), и своего реестра живых гостей продукт не
+    /// сейчас» (`Entry::live`), и своего реестра живых гостей продукт не
     /// заводит.
     channels: Channels,
     accept: tokio::task::JoinHandle<()>,
@@ -314,7 +314,7 @@ const ONE_WAITS: &str = "Сейчас здесь решают про друго�
 const TOO_LONG: &str = "Первое сообщение оказалось слишком длинным — такого здесь не ждут.\nПроверьте программу, которой вы \
                         подключаетесь.";
 
-impl Door {
+impl Entry {
     /// Поднять дверь: прочитать её ключ и встать, если есть зачем.
     ///
     /// Ключ читается ЗДЕСЬ и отказ его — отказ подъёма двери, а не строка в
@@ -322,13 +322,13 @@ impl Door {
     /// `peer::start`). Дальше дверь решает сама, стоять ли ей: список гостей
     /// пуст и приём закрыт — узла не будет, и снаружи не будет ничего.
     ///
-    /// `Result`, а не голая `Door`: не открывшийся ключ двери не должен
+    /// `Result`, а не голая `Entry`: не открывшийся ключ двери не должен
     /// кончать поток узла (партнёрская половина от двери не зависит), но и
     /// молчать о нём нельзя — тот, кто поднимает, говорит словами и живёт
     /// дальше без двери.
-    pub async fn raise(kit: &Kit, guests: Arc<Guests>, serving: Serving, tx: UnboundedSender<Out>) -> Result<Door, String> {
+    pub async fn raise(kit: &Kit, guests: Arc<Guests>, serving: Serving, tx: UnboundedSender<Out>) -> Result<Entry, String> {
         let secret = node::key_named(kit.state(), KEY_FILE)?;
-        let door = Door(Arc::new(Inner {
+        let entry = Entry(Arc::new(Inner {
             secret,
             guests,
             serving,
@@ -338,8 +338,8 @@ impl Door {
             waiting: Mutex::new((None, 0)),
             raising: tokio::sync::Mutex::new(()),
         }));
-        door.settle().await;
-        Ok(door)
+        entry.settle().await;
+        Ok(entry)
     }
 
     /// Переспросить себя: стоять или гаснуть.
@@ -401,10 +401,10 @@ impl Door {
         // Срок вышел — дверь переспрашивает себя сама, иначе она стояла бы до
         // следующего чужого повода. Решение по-прежнему одно и то же
         // (`needed`): здесь только зов.
-        let door = self.clone();
+        let entry = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(how_long).await;
-            door.settle().await;
+            entry.settle().await;
         });
     }
 
@@ -615,7 +615,7 @@ impl Door {
     /// Пятнадцать минут приёма (`RECEPTION`) — срок ДВЕРИ, а не человека.
     ///
     /// Разрешил — гость уже впущен (ключ в списке, приём закрыт: это сделал
-    /// `Door::let_in`, которого позвал применивший решение), и разговор
+    /// `Entry::let_in`, которого позвал применивший решение), и разговор
     /// продолжается ТЕМ ЖЕ соединением: звонить заново не требуется. Отклонил,
     /// закрыл не решив или вышел срок — отказ один и тот же, и это правда:
     /// ключа в списке нет.
@@ -632,7 +632,7 @@ impl Door {
         // действие пришлось ТРИ), решение падало бы в пустоту: ключа в списке
         // нет, человек уверен, что разрешил, а гость снова становится
         // заявкой. Делает это теперь тот, кто решение применяет
-        // (`Door::let_in` из `enroll::Taken::apply`) — там довод целиком.
+        // (`Entry::let_in` из `enroll::Taken::apply`) — там довод целиком.
         //
         // Значит к этому мигу гость УЖЕ впущен, и здесь остаётся один ответ:
         // пускали его или нет. Освобождение места ждущего по-прежнему ПОСЛЕ:
@@ -790,7 +790,7 @@ impl Door {
 }
 
 /// Переспрос двери ОТДЕЛЬНОЙ задачей — так его зовёт знакомство с незнакомцем
-/// (`Door::ask_about`), то есть из задачи, которую поднял разговор.
+/// (`Entry::ask_about`), то есть из задачи, которую поднял разговор.
 ///
 /// **Будущее упаковано, и упаковка здесь несущая.** Прямой зов `settle` из
 /// знакомства — круг по типам: `settle` поднимает задачу приёма, приём ведёт в
@@ -802,8 +802,8 @@ impl Door {
 /// Отдельной задачей — ещё и затем, что иначе знакомство ждало бы собственного
 /// приёма: `settle` берёт замок подъёма, и держать его из-под задачи, которую
 /// он же и поднял, незачем.
-fn settling(door: Door) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(async move { door.settle().await })
+fn settling(entry: Entry) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move { entry.settle().await })
 }
 
 /// Приём звонков в дверь: соединение за соединением, пока она стоит.
@@ -815,18 +815,18 @@ fn settling(door: Door) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()
 ///
 /// Возвращается, когда узел закрыт, — это конец работы, а не беда
 /// (`Node::accept`).
-async fn accepting(door: Door, node: Node, channels: Channels) {
+async fn accepting(entry: Entry, node: Node, channels: Channels) {
     while let Some(incoming) = node.accept().await {
         let conn = match incoming {
             Ok(conn) => conn,
             // Сказать той стороне нечем — её конца у нас уже нет (тот же
             // довод, что у `channel::accept_all`).
             Err(why) => {
-                door.say(Event::Warn(why));
+                entry.say(Event::Warn(why));
                 continue;
             }
         };
-        tokio::spawn(talk(door.clone(), channels.clone(), conn));
+        tokio::spawn(talk(entry.clone(), channels.clone(), conn));
     }
 }
 
@@ -875,10 +875,10 @@ async fn accepting(door: Door, node: Node, channels: Channels) {
 /// незнакомцу — когда человек его пустил. Сказать её незнакомцу наперёд
 /// значило бы выдать за сделанное то, о чём человека ещё только спрашивают, —
 /// отсюда общая отметка `greeted` и парная ей «отключился».
-async fn talk(door: Door, channels: Channels, conn: Connection) {
+async fn talk(entry: Entry, channels: Channels, conn: Connection) {
     let who = conn.remote_id();
     let short = short_key(&who.to_string());
-    let mut no = door.admit(who).err();
+    let mut no = entry.admit(who).err();
     let greeted = Arc::new(AtomicBool::new(false));
     // Незнакомец при открытом приёме: вопрос человеку уезжает в свою задачу, а
     // разговор ниже поднимается, не дожидаясь ответа.
@@ -894,15 +894,15 @@ async fn talk(door: Door, channels: Channels, conn: Connection) {
     // брошенной трубке). Кончается она в любом случае: решением человека,
     // сроком `enroll::DECISION` или закрытым соединением.
     let mut asking = false;
-    if no == Some(Shut::NotAllowed) && door.open_now().is_ok() {
-        no = match door.seat_for(who) {
+    if no == Some(Shut::NotAllowed) && entry.open_now().is_ok() {
+        no = match entry.seat_for(who) {
             Err(why) => Some(why),
             Ok(stamp) => {
-                let (door, conn, short, greeted) = (door.clone(), conn.clone(), short.clone(), greeted.clone());
+                let (entry, conn, short, greeted) = (entry.clone(), conn.clone(), short.clone(), greeted.clone());
                 tokio::spawn(async move {
-                    match door.ask_about(who, &conn, stamp).await {
-                        Ok(()) => greet(&door, &short, &greeted),
-                        Err(why) => refuse(&door, &conn, &short, why),
+                    match entry.ask_about(who, &conn, stamp).await {
+                        Ok(()) => greet(&entry, &short, &greeted),
+                        Err(why) => refuse(&entry, &conn, &short, why),
                     }
                 });
                 asking = true;
@@ -911,13 +911,13 @@ async fn talk(door: Door, channels: Channels, conn: Connection) {
         };
     }
     if let Some(no) = no {
-        refuse(&door, &conn, &short, no);
+        refuse(&entry, &conn, &short, no);
         return;
     }
     conn.set_max_concurrent_bi_streams(VarInt::from_u32(GUEST_STREAMS));
     let channel = channels.keep(conn.clone());
     if !asking {
-        greet(&door, &short, &greeted);
+        greet(&entry, &short, &greeted);
     }
     // Поток за потоком, пока соединение живо: `answer` отказывает ровно
     // тогда, когда оно закрылось, и этого отказа ждать не надо — он и есть
@@ -925,20 +925,20 @@ async fn talk(door: Door, channels: Channels, conn: Connection) {
     // обязан успеть сказать причину СЛОВАМИ прежде, чем снятый `Hold`
     // последнего потока закроет соединение молча.
     let mut calls = {
-        let (door, conn) = (door.clone(), conn.clone());
+        let (entry, conn) = (entry.clone(), conn.clone());
         Falls(tokio::spawn(async move {
             while let Ok(control) = channel.answer().await {
-                tokio::spawn(one_call(door.clone(), conn.clone(), who, control));
+                tokio::spawn(one_call(entry.clone(), conn.clone(), who, control));
             }
         }))
     };
     tokio::select! {
         _ = &mut calls.0 => {}
-        () = until_base_leaves(&door.0.serving) => shut(&conn, Shut::BaseElsewhere),
-        () = until_revoked(&door.0.guests, who) => shut(&conn, Shut::NotAllowed),
+        () = until_base_leaves(&entry.0.serving) => shut(&conn, Shut::BaseElsewhere),
+        () = until_revoked(&entry.0.guests, who) => shut(&conn, Shut::NotAllowed),
     }
     if greeted.load(Ordering::SeqCst) {
-        door.say(Event::Say(format!("Агентский клиент {short} отключился")));
+        entry.say(Event::Say(format!("Агентский клиент {short} отключился")));
     }
 }
 
@@ -946,17 +946,17 @@ async fn talk(door: Door, channels: Channels, conn: Connection) {
 /// подключение правда началось: разрешённого встречает сам разговор, пущенного
 /// человеком — задача знакомства. Отметка общая, потому что парная строка
 /// («отключился») обязана сказаться ровно тогда, когда сказалась эта.
-fn greet(door: &Door, short: &str, greeted: &AtomicBool) {
+fn greet(entry: &Entry, short: &str, greeted: &AtomicBool) {
     greeted.store(true, Ordering::SeqCst);
-    door.say(Event::Say(format!("Агентский клиент {short} подключился")));
+    entry.say(Event::Say(format!("Агентский клиент {short} подключился")));
 }
 
 /// Отказать гостю: закрыть соединение словами и сказать о том человеку. ОДНО
 /// место на все дороги отказа — и ту, что решилась допуском, и ту, что
 /// решилась человеком, — иначе о недопуске было бы два рассказа в журнале.
-fn refuse(door: &Door, conn: &Connection, short: &str, no: Shut) {
+fn refuse(entry: &Entry, conn: &Connection, short: &str, no: Shut) {
     shut(conn, no);
-    door.say(Event::Warn(format!("Агентский клиент {short} не допущен: {}", no.line())));
+    entry.say(Event::Warn(format!("Агентский клиент {short} не допущен: {}", no.line())));
 }
 
 /// Один поток вызовов гостя — туда же, куда уходит местный агент.
@@ -996,8 +996,8 @@ fn refuse(door: &Door, conn: &Connection, short: &str, no: Shut) {
 /// решает сам гейт, когда он есть. Поток, открытый до разрешения, остаётся
 /// гейтованным и после него — предел был только у первой строки, а дальше
 /// байты и так едут насквозь.
-async fn one_call(door: Door, conn: Connection, who: EndpointId, control: channel::Control) {
-    let open = match door.open_now() {
+async fn one_call(entry: Entry, conn: Connection, who: EndpointId, control: channel::Control) {
+    let open = match entry.open_now() {
         Ok(open) => open,
         Err(no) => {
             shut(&conn, no);
@@ -1008,10 +1008,10 @@ async fn one_call(door: Door, conn: Connection, who: EndpointId, control: channe
     let serve = open.serve();
     // Ключ гостя едет на обслуживание вместе с потоком: им решался допуск, им же дверь спрашивает «можно ли» на каждый вызов
     // (`authorize::may`). Второго тождества у этого разговора нет и быть не может — узел один.
-    let mut task = Falls(if door.0.guests.allowed(who) {
+    let mut task = Falls(if entry.0.guests.allowed(who) {
         serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send), who))
     } else {
-        let recv = gated(door.clone(), conn.clone(), who, short_key(&who.to_string()), recv);
+        let recv = gated(entry.clone(), conn.clone(), who, short_key(&who.to_string()), recv);
         serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send), who))
     });
     tokio::select! {
@@ -1063,7 +1063,7 @@ async fn one_call(door: Door, conn: Connection, who: EndpointId, control: channe
 /// кода, а рукописный автомат опроса был бы тем же самым, вывернутым наизнанку.
 /// Цена — одна копия входящих просьб гостя; ответы сервера идут мимо, своей
 /// половиной.
-fn gated<R>(door: Door, conn: Connection, who: EndpointId, short: String, recv: R) -> tokio::io::DuplexStream
+fn gated<R>(entry: Entry, conn: Connection, who: EndpointId, short: String, recv: R) -> tokio::io::DuplexStream
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -1090,15 +1090,15 @@ where
         // подписью, которая отличает «не знаю» от «нет»: на `Ok(true)` не рвём
         // ничего и пропускаем прочитанное дальше — гость разрешён, предел не
         // его.
-        if read == FIRST_LINE && !first.ends_with(b"\n") && !matches!(door.0.guests.is_allowed(who), Ok(true)) {
-            refuse(&door, &conn, &short, Shut::TooLong);
+        if read == FIRST_LINE && !first.ends_with(b"\n") && !matches!(entry.0.guests.is_allowed(who), Ok(true)) {
+            refuse(&entry, &conn, &short, Shut::TooLong);
             return;
         }
         if ours.write_all(&first).await.is_err() {
             return;
         }
         let admitted = tokio::select! {
-            () = until_allowed(&door.0.guests, who) => true,
+            () = until_allowed(&entry.0.guests, who) => true,
             _ = conn.closed() => false,
         };
         if admitted {
@@ -1224,9 +1224,9 @@ fn note_for(addr: &EndpointAddr) -> Option<&'static str> {
 ///
 /// Решения задача не принимает: адрес двери читается живым, и стоять ей или
 /// гаснуть решает один `needed`. Здесь только слова.
-async fn online_or_say(door: Door, node: Node) {
+async fn online_or_say(entry: Entry, node: Node) {
     if tokio::time::timeout(crate::peer::ONLINE_WAIT, node.endpoint().online()).await.is_err() {
-        door.say(Event::Warn(NOT_ONLINE_NOTE.to_string()));
+        entry.say(Event::Warn(NOT_ONLINE_NOTE.to_string()));
     }
 }
 
@@ -1361,7 +1361,7 @@ mod tests {
     /// Поднятая дверь со своим каталогом состояния, списком гостей и
     /// обслуживанием.
     struct Stand {
-        door: Door,
+        entry: Entry,
         guests: Arc<Guests>,
         serving: Serving,
         /// Ячейка параметров живого обслуживания — ею тест переключает
@@ -1467,13 +1467,13 @@ mod tests {
             None => (None, None),
         };
         let (tx, out) = futures::channel::mpsc::unbounded();
-        let door = Door::raise(&Kit::at(&dir), guests.clone(), serving.clone(), tx.clone()).await.unwrap();
-        Stand { door, guests, serving, live, tx, dir, out, said: Vec::new(), asked: Vec::new(), _stop: stop }
+        let entry = Entry::raise(&Kit::at(&dir), guests.clone(), serving.clone(), tx.clone()).await.unwrap();
+        Stand { entry, guests, serving, live, tx, dir, out, said: Vec::new(), asked: Vec::new(), _stop: stop }
     }
 
     /// Звонок гостя в дверь названным ALPN.
-    async fn dial(who: &Node, door: &Door, alpn: &[u8]) -> Connection {
-        let to = by_loopback(&door.node());
+    async fn dial(who: &Node, entry: &Entry, alpn: &[u8]) -> Connection {
+        let to = by_loopback(&entry.node());
         tokio::time::timeout(WAIT, who.endpoint().connect(to, alpn)).await.expect("дозвон не уложился в срок").unwrap()
     }
 
@@ -1520,12 +1520,12 @@ mod tests {
     async fn an_allowed_guest_reaches_the_tools() {
         let guest = caller().await;
         let s = stand("reaches", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let reply = ask(&conn, 1).await;
         assert_eq!(reply["id"], 1, "ответ обязан нести тот же номер, каким спрашивали: {reply}");
         assert!(reply.get("result").is_some(), "и быть ответом инструментов, а не отказом: {reply}");
-        assert_eq!(s.door.live(), vec![guest.id()], "гость на проводе — его и показывает дверь");
+        assert_eq!(s.entry.live(), vec![guest.id()], "гость на проводе — его и показывает дверь");
     }
 
     /// Шаг 2. Выключенный доступ к 1С — отказ словами, не тишина.
@@ -1533,7 +1533,7 @@ mod tests {
     async fn a_guest_is_refused_in_words_while_access_is_off() {
         let guest = caller().await;
         let s = stand("access-off", &[guest.id()], None).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let why = refusal(&conn).await;
         assert!(why.contains("оступ"), "отказ обязан назвать, чего нет: {why}");
@@ -1547,12 +1547,12 @@ mod tests {
         let s = stand("rubbish", &[guest.id()], Some(here(&["Buh"]))).await;
 
         // Второе имя ALPN живое ровно так же, как первое.
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[1]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[1]).await;
         let (mut send, _recv) = conn.open_bi().await.unwrap();
         send.write_all("это не json вовсе\n".as_bytes()).await.unwrap();
         conn.close(0u32.into(), b"");
 
-        let again = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let again = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         let reply = ask(&again, 7).await;
         assert_eq!(reply["id"], 7, "второй звонок обслужен — дверь мусор одного гостя не роняет: {reply}");
     }
@@ -1562,7 +1562,7 @@ mod tests {
     async fn a_second_stream_of_the_same_guest_does_not_break_the_first() {
         let guest = caller().await;
         let s = stand("two-streams", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let (mut first_send, mut first_recv) = opened(&conn).await;
         assert_eq!(one(&mut first_send, &mut first_recv, 1).await["id"], 1);
@@ -1571,19 +1571,19 @@ mod tests {
         assert_eq!(one(&mut second_send, &mut second_recv, 2).await["id"], 2, "второй поток обслужен сам");
 
         assert_eq!(one(&mut first_send, &mut first_recv, 3).await["id"], 3, "и первый жив: второй его не тронул");
-        assert_eq!(s.door.live(), vec![guest.id()], "два потока — одно соединение, а не два гостя");
+        assert_eq!(s.entry.live(), vec![guest.id()], "два потока — одно соединение, а не два гостя");
     }
 
     /// Шаг 5. Двери не путаются ключами.
     #[tokio::test]
-    async fn the_two_doors_do_not_share_their_keys() {
+    async fn the_entry_and_the_node_do_not_share_their_keys() {
         let guest = caller().await;
         let partner = caller().await;
-        let s = stand("two-doors", &[guest.id()], Some(here(&["Buh"]))).await;
+        let s = stand("two-entries", &[guest.id()], Some(here(&["Buh"]))).await;
 
         // Зачисленный ПАРТНЁР на гостевую дверь не проходит: гостевой допуск
         // в книгу зачислений не смотрит, и его там нет.
-        let conn = dial(&partner, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&partner, &s.entry, GUEST_ALPNS[0]).await;
         let why = refusal(&conn).await;
         assert!(human(&why), "и ему — человеческие слова: {why}");
         assert!(!s.guests.allowed(partner.id()), "партнёра в списке гостей нет");
@@ -1597,17 +1597,17 @@ mod tests {
         // обещание: красным тут становился бы медленный путь, а не общий
         // протокол. Утверждение от этого не слабеет: соединения нет ни в ту
         // сторону, ни в другую, и дверь не приняла ни одного.
-        let door_addr = by_loopback(&s.door.node());
-        let ours_into_the_door = tokio::time::timeout(MISMATCH, partner.endpoint().connect(door_addr, crate::node::ALPN)).await;
+        let entry_addr = by_loopback(&s.entry.node());
+        let ours_into_the_entry = tokio::time::timeout(MISMATCH, partner.endpoint().connect(entry_addr, crate::node::ALPN)).await;
         assert!(
-            matches!(ours_into_the_door, Err(_) | Ok(Err(_))),
+            matches!(ours_into_the_entry, Err(_) | Ok(Err(_))),
             "дверь объявляет только гостевые ALPN, и развилки по протоколу в ней нет"
         );
         let main = Node::with(iroh::SecretKey::generate()).await.unwrap();
         let main_addr = by_loopback(&main);
         let guest_into_the_node = tokio::time::timeout(MISMATCH, guest.endpoint().connect(main_addr, GUEST_ALPNS[0])).await;
         assert!(matches!(guest_into_the_node, Err(_) | Ok(Err(_))), "главный узел гостевых ALPN не объявляет");
-        assert!(s.door.live().is_empty(), "ни партнёра, ни чужого протокола дверь не приняла");
+        assert!(s.entry.live().is_empty(), "ни партнёра, ни чужого протокола дверь не приняла");
 
         // А СВЕРКИ ключей между дверями нет: разрешение гостю ничего не
         // говорит про книгу зачислений, и машина, где стоят и коннектор, и
@@ -1617,7 +1617,7 @@ mod tests {
         let book = crate::enrolled::Book::open(&s.dir).unwrap();
         let card = here(&["Buh"]).current().id();
         assert!(book.enrolled_to(&card, both.id()).unwrap().is_none(), "список гостей в книгу зачислений не пишет");
-        let mine = dial(&both, &s.door, GUEST_ALPNS[0]).await;
+        let mine = dial(&both, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&mine, 5).await["id"], 5, "один ключ законен на обеих дверях");
     }
 
@@ -1626,7 +1626,7 @@ mod tests {
     async fn a_guest_follows_the_base_the_connector_has_open() {
         let guest = caller().await;
         let s = stand("follows", &[guest.id()], Some(here(&["Buh", "Zup"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         let (mut send, mut recv) = opened(&conn).await;
         assert_eq!(one(&mut send, &mut recv, 1).await["id"], 1);
 
@@ -1645,7 +1645,7 @@ mod tests {
     async fn a_guest_is_cut_when_the_open_base_becomes_someone_elses() {
         let guest = caller().await;
         let mut s = stand("cut", &[guest.id()], Some(here(&["Buh", "Away"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
 
         // Этот путь — ВПУЩЕН и срублен следом, и журнал его называет
@@ -1668,23 +1668,23 @@ mod tests {
         assert!(human(&why), "рубим словами, а не молча: {why}");
         assert!(why.contains("друг") || why.contains("не здесь"), "и говорим, что база не наша: {why}");
 
-        let again = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let again = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(refusal(&again).await, why, "новый звонок — тот же ответ: вопрос один");
     }
 
     /// Шаг 7. После перезапуска дверь встаёт сама, если гости есть.
     #[tokio::test]
-    async fn the_door_rises_again_for_an_allowed_guest() {
+    async fn the_entry_rises_again_for_an_allowed_guest() {
         let guest = caller().await;
         let stranger = caller().await;
         let s = stand("again", &[guest.id()], Some(here(&["Buh"]))).await;
-        let was = s.door.address().expect("гость разрешён — дверь стоит").id;
+        let was = s.entry.address().expect("гость разрешён — дверь стоит").id;
 
-        s.door.lower();
-        assert!(s.door.address().is_none(), "опущенной двери снаружи нет вовсе");
+        s.entry.lower();
+        assert!(s.entry.address().is_none(), "опущенной двери снаружи нет вовсе");
 
         // Перезапуск: тот же каталог состояния, новая дверь.
-        let again = Door::raise(&Kit::at(&s.dir), s.guests.clone(), s.serving.clone(), s.tx.clone()).await.unwrap();
+        let again = Entry::raise(&Kit::at(&s.dir), s.guests.clone(), s.serving.clone(), s.tx.clone()).await.unwrap();
         assert_eq!(
             again.address().expect("гость есть — дверь встала сама").id,
             was,
@@ -1708,20 +1708,20 @@ mod tests {
     /// поднимается, и снаружи нет ничего»: подмена `needed` на «всегда стоять»
     /// проходила бы все восемь.
     #[tokio::test]
-    async fn the_door_stands_only_while_there_is_a_reason() {
+    async fn the_entry_stands_only_while_there_is_a_reason() {
         let s = stand("reason", &[], Some(here(&["Buh"]))).await;
-        assert!(s.door.address().is_none(), "гостей нет и приём закрыт — узла двери нет вовсе, и снаружи нет ничего");
-        assert!(s.door.live().is_empty(), "и на проводе никого");
+        assert!(s.entry.address().is_none(), "гостей нет и приём закрыт — узла двери нет вовсе, и снаружи нет ничего");
+        assert!(s.entry.live().is_empty(), "и на проводе никого");
 
         // Открыли приём незнакомых — дверь встала.
-        s.door.open_for(Duration::from_millis(300)).await;
-        assert!(s.door.address().is_some(), "приём открыт — это повод стоять");
+        s.entry.open_for(Duration::from_millis(300)).await;
+        assert!(s.entry.address().is_some(), "приём открыт — это повод стоять");
 
         // Срок приёма вышел — дверь гаснет сама. Опросом, а не проверкой на
         // месте: гасит её задача срока, и утверждение «не погасла за `WAIT`»
         // сильнее, чем «не погасла прямо сейчас».
         let down = tokio::time::timeout(WAIT, async {
-            while s.door.address().is_some() {
+            while s.entry.address().is_some() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -1731,9 +1731,9 @@ mod tests {
         // А разрешённый гость держит её стоящей и без всякого приёма.
         let guest = caller().await;
         s.guests.allow(guest.id()).unwrap();
-        s.door.settle().await;
-        assert!(s.door.address().is_some(), "разрешённый гость — повод стоять");
-        assert_eq!(ask(&dial(&guest, &s.door, GUEST_ALPNS[0]).await, 1).await["id"], 1, "и дозваниваться по ней можно");
+        s.entry.settle().await;
+        assert!(s.entry.address().is_some(), "разрешённый гость — повод стоять");
+        assert_eq!(ask(&dial(&guest, &s.entry, GUEST_ALPNS[0]).await, 1).await["id"], 1, "и дозваниваться по ней можно");
     }
 
     /// Круг правок, Important 1 ревью: дверь гасят с потока БЕЗ рантайма —
@@ -1746,17 +1746,17 @@ mod tests {
     /// `lower()` изнутри `#[tokio::test]`, то есть по единственному пути,
     /// который и работал.
     #[tokio::test]
-    async fn a_door_lowered_from_a_thread_without_a_runtime_goes_dark_for_a_guest_already_on_the_wire() {
+    async fn a_entry_lowered_from_a_thread_without_a_runtime_goes_dark_for_a_guest_already_on_the_wire() {
         let guest = caller().await;
         let s = stand("lower-off-thread", &[guest.id()], Some(here(&["Buh"]))).await;
-        let was = by_loopback(&s.door.node());
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let was = by_loopback(&s.entry.node());
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
 
         // Гасим с чужого потока, где рантайма нет вовсе.
-        let door = s.door.clone();
-        std::thread::spawn(move || door.lower()).join().unwrap();
-        assert!(s.door.address().is_none(), "дверь опущена");
+        let entry = s.entry.clone();
+        std::thread::spawn(move || entry.lower()).join().unwrap();
+        assert!(s.entry.address().is_none(), "дверь опущена");
 
         // Узел закрыт, и гость об этом узнаёт: соединения больше нет.
         let gone = tokio::time::timeout(WAIT, conn.closed()).await;
@@ -1774,18 +1774,18 @@ mod tests {
     /// проверялось бы только там, где дверь всё-таки стоит; без второй
     /// незамеченной прошла бы заявка от любого, кому однажды дали адрес.
     #[tokio::test]
-    async fn a_stranger_knocks_at_nothing_while_the_door_is_shut() {
+    async fn a_stranger_knocks_at_nothing_while_the_entry_is_shut() {
         let stranger = caller().await;
         let mut s = stand("stranger-shut", &[], Some(here(&["Buh"]))).await;
-        assert!(s.door.address().is_none(), "гостей нет и приём закрыт — узла двери нет вовсе");
-        assert!(s.door.waiting().is_none(), "и ждать некому: двери нет");
+        assert!(s.entry.address().is_none(), "гостей нет и приём закрыт — узла двери нет вовсе");
+        assert!(s.entry.waiting().is_none(), "и ждать некому: двери нет");
 
         // Адрес бывает только у стоящей двери, а постучаться надо МИМО:
         // открываем приём на миг, берём адрес и ждём, пока дверь погаснет сама.
-        s.door.open_for(Duration::from_millis(200)).await;
-        let was = by_loopback(&s.door.node());
+        s.entry.open_for(Duration::from_millis(200)).await;
+        let was = by_loopback(&s.entry.node());
         let dark = tokio::time::timeout(WAIT, async {
-            while s.door.address().is_some() {
+            while s.entry.address().is_some() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -1804,21 +1804,21 @@ mod tests {
         let later = caller().await;
         let guest = caller().await;
         s.guests.allow(guest.id()).unwrap();
-        s.door.settle().await;
-        let conn = dial(&later, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.settle().await;
+        let conn = dial(&later, &s.entry, GUEST_ALPNS[0]).await;
         assert!(human(&refusal(&conn).await), "незнакомому — человеческие слова");
-        assert!(s.door.waiting().is_none(), "ждущего нет: приём незнакомых закрыт");
+        assert!(s.entry.waiting().is_none(), "ждущего нет: приём незнакомых закрыт");
         assert_eq!(s.asked_now(), 0, "и человека ни о чём не спросили");
     }
 
     /// Задача 4, шаг 2. При открытом приёме незнакомец держится ЗАЯВКОЙ, а
     /// соединение — открытым, пока человек решает.
     #[tokio::test]
-    async fn a_stranger_waits_as_a_request_while_the_door_is_open() {
+    async fn a_stranger_waits_as_a_request_while_the_entry_is_open() {
         let stranger = caller().await;
         let mut s = stand("stranger-waits", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
 
         let p = s.asked_until().await.expect("заявка обязана дойти до человека");
         assert!(matches!(p.request.about, crate::enroll::About::Guest), "заявка гостя: ни карточки, ни базы, ни самоназвания");
@@ -1833,7 +1833,7 @@ mod tests {
             "срок у ждущего один и тот же, что у всякой заявки, и он ещё не вышел: {:?}",
             p.left()
         );
-        assert_eq!(s.door.waiting(), Some(stranger.id()), "дверь называет ждущего");
+        assert_eq!(s.entry.waiting(), Some(stranger.id()), "дверь называет ждущего");
         assert!(conn.close_reason().is_none(), "соединение держится открытым, пока человек решает");
     }
 
@@ -1847,18 +1847,18 @@ mod tests {
     async fn a_second_stranger_is_refused_and_the_first_is_not_touched() {
         let (first, second) = (caller().await, caller().await);
         let mut s = stand("two-strangers", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
+        s.entry.open_for(RECEPTION).await;
 
-        let held = dial(&first, &s.door, GUEST_ALPNS[0]).await;
+        let held = dial(&first, &s.entry, GUEST_ALPNS[0]).await;
         let waiting = s.asked_until().await.expect("первая заявка дошла");
-        assert_eq!(s.door.waiting(), Some(first.id()));
+        assert_eq!(s.entry.waiting(), Some(first.id()));
 
-        let late = dial(&second, &s.door, GUEST_ALPNS[0]).await;
+        let late = dial(&second, &s.entry, GUEST_ALPNS[0]).await;
         let why = refusal(&late).await;
         assert!(human(&why), "второму — человеческие слова, а не тишина: {why}");
         assert!(why.contains("друг") || why.contains("решают"), "и слова говорят, что решают про другого: {why}");
 
-        assert_eq!(s.door.waiting(), Some(first.id()), "ждущий всё тот же");
+        assert_eq!(s.entry.waiting(), Some(first.id()), "ждущий всё тот же");
         assert!(held.close_reason().is_none(), "и его соединение не тронуто");
         assert!(waiting.reachable(), "а заявка по-прежнему ждёт ответа");
         assert_eq!(s.asked_now(), 0, "второй заявки человеку не задавали");
@@ -1870,21 +1870,21 @@ mod tests {
     async fn allowing_a_waiting_guest_keeps_the_same_connection() {
         let guest = caller().await;
         let mut s = stand("allowing", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека");
         p.answer(crate::enroll::Decision::Allow).expect("ответ уезжает в тот самый разговор");
 
         assert_eq!(ask(&conn, 1).await["id"], 1, "тот же разговор продолжился — звонить заново не требуется");
         assert!(s.guests.allowed(guest.id()), "ключ лёг в список гостей");
-        assert!(s.door.waiting().is_none(), "ждущего больше нет");
+        assert!(s.entry.waiting().is_none(), "ждущего больше нет");
 
         // Приём закрылся САМ: следующий незнакомец заявкой уже не держится.
         let stranger = caller().await;
-        let no = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        let no = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         assert!(human(&refusal(&no).await), "незнакомому — отказ словами");
-        assert!(s.door.waiting().is_none(), "и заявки из его звонка не вышло: приём закрыт");
+        assert!(s.entry.waiting().is_none(), "и заявки из его звонка не вышло: приём закрыт");
         assert_eq!(s.asked_now(), 0, "человека вторым вопросом не беспокоили");
     }
 
@@ -1913,8 +1913,8 @@ mod tests {
     async fn a_stranger_is_answered_on_his_first_message_and_held_after_it() {
         let stranger = caller().await;
         let mut s = stand("gate-first-line", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека");
         assert!(!s.guests.allowed(stranger.id()), "фикстура: разрешения ещё нет, иначе тест сторожит разрешённого");
 
@@ -1945,8 +1945,8 @@ mod tests {
     async fn a_declined_stranger_loses_the_stream_he_was_already_talking_in() {
         let stranger = caller().await;
         let mut s = stand("gate-declined", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека");
 
         let (mut send, mut recv) = opened(&conn).await;
@@ -1979,8 +1979,8 @@ mod tests {
     async fn a_first_message_without_an_end_is_refused_in_words() {
         let stranger = caller().await;
         let mut s = stand("gate-too-long", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         let _p = s.asked_until().await.expect("заявка обязана дойти до человека");
 
         let (mut send, _recv) = opened(&conn).await;
@@ -2009,7 +2009,7 @@ mod tests {
     async fn a_long_first_line_from_an_allowed_guest_keeps_his_connection() {
         let guest = caller().await;
         let mut s = stand("long-line-allowed", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let (mut send, _recv) = opened(&conn).await;
         let fat =
@@ -2037,8 +2037,8 @@ mod tests {
     async fn a_decision_after_the_deadline_lets_nobody_in() {
         let guest = caller().await;
         let mut s = stand("decision-expired", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let _conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let _conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         let p = s.asked_until().await.expect("заявка обязана дойти до человека");
         assert!(p.reachable(), "фикстура: беседа жива, и тест сторожит срок, а не её смерть");
 
@@ -2049,7 +2049,7 @@ mod tests {
         assert_eq!(why, crate::enroll::EXPIRED, "и отказ у неё свой: «уже ответили» и «время вышло» — разные беды");
         assert!(human(&why), "человеческими словами: {why}");
         assert!(!s.guests.allowed(guest.id()), "ключа от этого не появилось");
-        assert!(s.door.accepting_now(), "и приём не закрыт: впускать было некого");
+        assert!(s.entry.accepting_now(), "и приём не закрыт: впускать было некого");
     }
 
     /// **Правка 2 от 8.12: разрешение переживает разговор.**
@@ -2062,14 +2062,14 @@ mod tests {
     /// разрешил, а гость снова становится заявкой.
     ///
     /// Теперь ключ пишет тот, кто решение применяет
-    /// (`enroll::Taken::apply` → `Door::let_in`), и живой разговор для этого не
+    /// (`enroll::Taken::apply` → `Entry::let_in`), и живой разговор для этого не
     /// нужен.
     #[tokio::test]
     async fn a_decision_made_over_a_dead_talk_still_lets_the_guest_in() {
         let guest = caller().await;
         let mut s = stand("decision-outlives", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека");
 
         // Клиент ушёл по своему сроку, не дождавшись человека.
@@ -2093,11 +2093,11 @@ mod tests {
         assert_eq!(kind, crate::journal::Kind::Ok, "это успех, а не беда: «{words}»");
         assert!(words.contains("разрешено") && words.contains("снова"), "сказано, что сделано и что из этого следует: «{words}»");
         assert!(s.guests.allowed(guest.id()), "ключ лёг в список: решение человека относится к ключу, а не к разговору");
-        assert!(!s.door.accepting_now(), "и приём закрыт так же, как при живом разрешении: впускали ОДНОГО, и он впущен");
+        assert!(!s.entry.accepting_now(), "и приём закрыт так же, как при живом разрешении: впускали ОДНОГО, и он впущен");
 
         // И следующий звонок проходит БЕЗ заявки: человека вторым вопросом не
         // беспокоят.
-        let again = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let again = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&again, 1).await["id"], 1, "разрешённый гость входит сразу");
         assert_eq!(s.asked_now(), 0, "заявки из его звонка не вышло — она была бы знаком, что решение пропало");
     }
@@ -2112,8 +2112,8 @@ mod tests {
     async fn a_declined_stranger_is_refused_and_not_written_down() {
         let stranger = caller().await;
         let mut s = stand("declining", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
 
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека");
         p.answer(crate::enroll::Decision::Deny).expect("отказ уезжает в тот самый разговор");
@@ -2121,7 +2121,7 @@ mod tests {
         let why = refusal(&conn).await;
         assert!(human(&why), "отклонённому — человеческие слова: {why}");
         assert!(!s.guests.allowed(stranger.id()), "в списке гостей от отказа не появляется ничего");
-        assert!(s.door.waiting().is_none(), "и ждущего больше нет");
+        assert!(s.entry.waiting().is_none(), "и ждущего больше нет");
     }
 
     /// Круг правок 1, Important 1: **кончившийся приём не отнимает у ждущего
@@ -2142,18 +2142,18 @@ mod tests {
         let mut s = stand("reception-out", &[], Some(here(&["Buh"]))).await;
         let brief = Duration::from_secs(3);
         let opened = Instant::now();
-        s.door.open_for(brief).await;
-        let conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        s.entry.open_for(brief).await;
+        let conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека, пока приём открыт");
-        assert_eq!(s.door.waiting(), Some(stranger.id()));
+        assert_eq!(s.entry.waiting(), Some(stranger.id()));
 
         // Срок приёма выходит, и дверь переспрашивает себя — тем же зовом,
         // каким её спрашивает задача срока.
         tokio::time::sleep_until(tokio::time::Instant::from_std(opened + brief + Duration::from_millis(100))).await;
-        assert!(!s.door.accepting_now(), "фикстура: приём обязан был кончиться, иначе тест ничего не сторожит");
-        s.door.settle().await;
+        assert!(!s.entry.accepting_now(), "фикстура: приём обязан был кончиться, иначе тест ничего не сторожит");
+        s.entry.settle().await;
 
-        assert!(s.door.address().is_some(), "ждущий — повод стоять: его заявке ответить обязаны успеть");
+        assert!(s.entry.address().is_some(), "ждущий — повод стоять: его заявке ответить обязаны успеть");
         assert!(p.reachable(), "и ответить ей есть куда: разговор держится");
         assert!(conn.close_reason().is_none(), "соединение ждущего не тронуто кончившимся приёмом");
 
@@ -2176,31 +2176,31 @@ mod tests {
     /// Дальнейших действий в тесте НЕТ нарочно: гасит дверь сам отказ, и
     /// утверждается именно это.
     #[tokio::test]
-    async fn a_refused_stranger_leaves_the_door_dark_behind_him() {
+    async fn a_refused_stranger_leaves_the_entry_dark_behind_him() {
         let stranger = caller().await;
         let mut s = stand("dark-behind", &[], Some(here(&["Buh"]))).await;
         let brief = Duration::from_secs(3);
         let opened = Instant::now();
-        s.door.open_for(brief).await;
-        let was = by_loopback(&s.door.node());
+        s.entry.open_for(brief).await;
+        let was = by_loopback(&s.entry.node());
         // Соединение держится живым до конца теста (`_conn`, а не `_`): рони
         // его — и место ждущего освободила бы брошенная трубка, то есть
         // ДРУГАЯ дорога к тому же итогу, и тест сторожил бы не отказ.
-        let _conn = dial(&stranger, &s.door, GUEST_ALPNS[0]).await;
+        let _conn = dial(&stranger, &s.entry, GUEST_ALPNS[0]).await;
         let mut p = s.asked_until().await.expect("заявка обязана дойти до человека, пока приём открыт");
 
         // Срок приёма выходит, пока человек решает: ждущий держит дверь, и
         // таймер приёма — последний, кто мог бы её переспросить, — своё уже
         // отработал.
         tokio::time::sleep_until(tokio::time::Instant::from_std(opened + brief + Duration::from_millis(100))).await;
-        assert!(!s.door.accepting_now(), "фикстура: приём обязан был кончиться");
-        assert!(s.door.address().is_some(), "ждущий держит дверь — это правка круга 1");
+        assert!(!s.entry.accepting_now(), "фикстура: приём обязан был кончиться");
+        assert!(s.entry.address().is_some(), "ждущий держит дверь — это правка круга 1");
 
         // Человек отказал. Поводов стоять не осталось ни одного.
         p.answer(crate::enroll::Decision::Deny).expect("отказ уезжает в тот самый разговор");
 
         let dark = tokio::time::timeout(WAIT, async {
-            while s.door.address().is_some() {
+            while s.entry.address().is_some() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -2227,16 +2227,16 @@ mod tests {
     async fn a_stranger_who_hangs_up_frees_the_seat_at_once() {
         let (first, second) = (caller().await, caller().await);
         let mut s = stand("hanging-up", &[], Some(here(&["Buh"]))).await;
-        s.door.open_for(RECEPTION).await;
+        s.entry.open_for(RECEPTION).await;
 
-        let conn = dial(&first, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&first, &s.entry, GUEST_ALPNS[0]).await;
         let _held = s.asked_until().await.expect("первая заявка дошла");
-        assert_eq!(s.door.waiting(), Some(first.id()));
+        assert_eq!(s.entry.waiting(), Some(first.id()));
 
         // Гость бросил трубку, пока человек решал.
         conn.close(0u32.into(), b"");
         let freed = tokio::time::timeout(WAIT, async {
-            while s.door.waiting().is_some() {
+            while s.entry.waiting().is_some() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -2244,10 +2244,10 @@ mod tests {
         assert!(freed.is_ok(), "место ждущего обязано освободиться по брошенной трубке, а не по сроку решения");
 
         // И следующий незнакомец становится заявкой, а не получает отказ.
-        let late = dial(&second, &s.door, GUEST_ALPNS[0]).await;
+        let late = dial(&second, &s.entry, GUEST_ALPNS[0]).await;
         let next = s.asked_until().await.expect("второй незнакомец стал заявкой: место свободно");
         assert_eq!(next.request.who, crate::enroll::Who::Peer(second.id()), "и это его заявка");
-        assert_eq!(s.door.waiting(), Some(second.id()));
+        assert_eq!(s.entry.waiting(), Some(second.id()));
         assert!(late.close_reason().is_none(), "его соединение держится открытым");
     }
 
@@ -2269,27 +2269,27 @@ mod tests {
         let key = |n: u8| iroh::SecretKey::from_bytes(&[n; 32]).public();
         let (a, b) = (key(11), key(22));
 
-        let first = s.door.claim(a).expect("место свободно — заход записан");
-        assert_eq!(s.door.waiting(), Some(a));
-        assert_eq!(s.door.claim(b), Err(Shut::OneWaits), "второму ключу — отказ словами: ждущий один");
+        let first = s.entry.claim(a).expect("место свободно — заход записан");
+        assert_eq!(s.entry.waiting(), Some(a));
+        assert_eq!(s.entry.claim(b), Err(Shut::OneWaits), "второму ключу — отказ словами: ждущий один");
 
         // Место сменилось, пока первый заход ещё не убрал за собой.
-        s.door.release(first);
-        let second = s.door.claim(b).expect("место освободилось — его занял другой");
-        s.door.release(first);
-        assert_eq!(s.door.waiting(), Some(b), "опоздавшая уборка чужого места не трогает");
+        s.entry.release(first);
+        let second = s.entry.claim(b).expect("место освободилось — его занял другой");
+        s.entry.release(first);
+        assert_eq!(s.entry.waiting(), Some(b), "опоздавшая уборка чужого места не трогает");
 
         // А своё — убирает.
-        s.door.release(second);
-        assert!(s.door.waiting().is_none(), "свой заход место освобождает");
+        s.entry.release(second);
+        assert!(s.entry.waiting().is_none(), "свой заход место освобождает");
 
         // Повтор ТОГО ЖЕ ключа получает новую метку: уборка прежнего захода не
         // освобождает место под нынешним.
-        let old = s.door.claim(a).expect("тот же ключ место занял");
-        let new = s.door.claim(a).expect("он же позвонил снова — это не второй человек");
+        let old = s.entry.claim(a).expect("тот же ключ место занял");
+        let new = s.entry.claim(a).expect("он же позвонил снова — это не второй человек");
         assert_ne!(old, new, "метка захода новая, иначе прежняя уборка сняла бы нынешнее ожидание");
-        s.door.release(old);
-        assert_eq!(s.door.waiting(), Some(a), "нынешнее ожидание на месте");
+        s.entry.release(old);
+        assert_eq!(s.entry.waiting(), Some(a), "нынешнее ожидание на месте");
     }
 
     /// Круг правок 1, Minor решением контроллера: **пускать некуда — человека
@@ -2305,21 +2305,21 @@ mod tests {
         // Доступ к 1С выключен — обслуживания нет вовсе.
         let stranger = caller().await;
         let mut off = stand("nowhere-off", &[], None).await;
-        off.door.open_for(RECEPTION).await;
-        let conn = dial(&stranger, &off.door, GUEST_ALPNS[0]).await;
+        off.entry.open_for(RECEPTION).await;
+        let conn = dial(&stranger, &off.entry, GUEST_ALPNS[0]).await;
         assert!(human(&refusal(&conn).await), "отказ словами");
         assert_eq!(off.asked_now(), 0, "человека не спрашивают: разрешать нечего, пускать некуда");
-        assert!(off.door.waiting().is_none(), "и ждущего не появилось");
+        assert!(off.entry.waiting().is_none(), "и ждущего не появилось");
 
         // Открытая база стоит на ТОМ компьютере — решение владельца «только
         // владелец базы пускает».
         let other = caller().await;
         let mut away = stand("nowhere-away", &[], Some(elsewhere(&["Away"]))).await;
-        away.door.open_for(RECEPTION).await;
-        let conn = dial(&other, &away.door, GUEST_ALPNS[0]).await;
+        away.entry.open_for(RECEPTION).await;
+        let conn = dial(&other, &away.entry, GUEST_ALPNS[0]).await;
         assert!(human(&refusal(&conn).await), "и тут отказ словами");
         assert_eq!(away.asked_now(), 0, "и тут человека не спрашивают");
-        assert!(away.door.waiting().is_none());
+        assert!(away.entry.waiting().is_none());
     }
 
     /// Задача 4, шаг 5. Отзыв рубит ЖИВОЕ соединение, а не следующий звонок.
@@ -2331,7 +2331,7 @@ mod tests {
     async fn revoking_cuts_a_working_guest_at_once() {
         let guest = caller().await;
         let s = stand("revoking", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
 
         assert!(s.guests.revoke(guest.id()).unwrap(), "разрешение было и отобрано");
@@ -2342,7 +2342,7 @@ mod tests {
 
         // Дверь ещё стоит (гасит её `settle`, а зовёт его тот, кто отозвал) —
         // и следующий звонок получает тот же ответ: вопрос один.
-        let again = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let again = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(refusal(&again).await, why, "новый звонок — тот же ответ");
     }
 
@@ -2373,17 +2373,17 @@ mod tests {
     /// (Hyper-V, WSL) этим же отбором и выброшены; сторожит их `ticket`, где
     /// правило живёт, — здесь утверждается, что правило ЗВАНО.
     #[tokio::test]
-    async fn the_agent_code_carries_the_doors_own_key_and_its_loopback() {
+    async fn the_agent_code_carries_the_entrys_own_key_and_its_loopback() {
         let guest = caller().await;
         let s = stand("agent-code", &[guest.id()], Some(here(&["Buh"]))).await;
-        let addr = s.door.address().expect("разрешённый гость — дверь стоит");
-        assert_eq!(addr.id, s.door.node().id(), "адрес называет ДВЕРЬ, а не главный узел");
+        let addr = s.entry.address().expect("разрешённый гость — дверь стоит");
+        assert_eq!(addr.id, s.entry.node().id(), "адрес называет ДВЕРЬ, а не главный узел");
         assert!(
             addr.ip_addrs().any(|a| a.ip().is_loopback()),
             "петля обязана быть в коде: ею и только ею агентский клиент дозванивается на этой же машине: {:?}",
             addr.ip_addrs().collect::<Vec<_>>()
         );
-        let (code, _) = s.door.agent_code().expect("дверь стоит — код есть");
+        let (code, _) = s.entry.agent_code().expect("дверь стоит — код есть");
         assert!(!code.is_empty() && !code.chars().any(char::is_whitespace), "код — одна строка без пробелов: {code}");
     }
 
@@ -2397,13 +2397,13 @@ mod tests {
     async fn a_guest_stops_working_the_moment_access_to_1c_goes_off() {
         let guest = caller().await;
         let s = stand("access-cut", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
-        assert_eq!(s.door.live(), vec![guest.id()], "и это видно в списке");
+        assert_eq!(s.entry.live(), vec![guest.id()], "и это видно в списке");
 
         // Человек выключил доступ к 1С — обслуживать больше нечем.
         s.serving.clear();
-        assert!(s.door.live().is_empty(), "работать нечем — значит никто и не работает: {:?}", s.door.live());
+        assert!(s.entry.live().is_empty(), "работать нечем — значит никто и не работает: {:?}", s.entry.live());
     }
 
     /// Important 3 ревью всей работы: **непрочитанный список гостей не гасит
@@ -2414,10 +2414,10 @@ mod tests {
     /// читал такой отказ как пустой список и гасил дверь вместе со всеми
     /// живыми гостями: «не знаю» и «нет» — разные ответы.
     #[tokio::test]
-    async fn an_unreadable_guest_list_leaves_the_door_as_it_was() {
+    async fn an_unreadable_guest_list_leaves_the_entry_as_it_was() {
         let guest = caller().await;
         let s = stand("unreadable", &[guest.id()], Some(here(&["Buh"]))).await;
-        assert!(s.door.address().is_some(), "разрешённый гость — повод стоять");
+        assert!(s.entry.address().is_some(), "разрешённый гость — повод стоять");
 
         let (took, held) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
@@ -2429,8 +2429,8 @@ mod tests {
         });
         held.recv().unwrap();
 
-        s.door.settle().await;
-        assert!(s.door.address().is_some(), "«не знаю» — не «нет»: дверь осталась как была");
+        s.entry.settle().await;
+        assert!(s.entry.address().is_some(), "«не знаю» — не «нет»: дверь осталась как была");
 
         let _ = release.send(());
         keeper.join().unwrap();
@@ -2451,7 +2451,7 @@ mod tests {
     async fn an_unreadable_guest_list_does_not_cut_a_working_guest() {
         let guest = caller().await;
         let s = stand("unreadable-live", &[guest.id()], Some(here(&["Buh"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
         assert_eq!(ask(&conn, 1).await["id"], 1, "гость работает");
 
         let (took, held) = std::sync::mpsc::channel();
@@ -2507,7 +2507,7 @@ mod tests {
     async fn a_guest_is_refused_at_the_first_call_when_the_open_base_is_not_ours() {
         let guest = caller().await;
         let mut s = stand("not-ours", &[guest.id()], Some(elsewhere(&["Away"]))).await;
-        let conn = dial(&guest, &s.door, GUEST_ALPNS[0]).await;
+        let conn = dial(&guest, &s.entry, GUEST_ALPNS[0]).await;
 
         let why = refusal(&conn).await;
         assert!(human(&why), "рубим словами, а не молча: {why}");
@@ -2519,6 +2519,6 @@ mod tests {
             !lines.iter().any(|l| l.contains("подключился")),
             "гость к чужой базе не допускается НА ВХОДЕ, а не впускается и рубится следом: {lines:?}"
         );
-        assert!(s.door.live().is_empty(), "и соединения дверь не приняла");
+        assert!(s.entry.live().is_empty(), "и соединения дверь не приняла");
     }
 }

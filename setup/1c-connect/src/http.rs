@@ -1663,7 +1663,7 @@ mod tests {
             let who = knocked(&waiting).await;
             // Ровно то, что делает набранный `1c-connect allow <отпечаток>`:
             // своей дороги к ответу у командной строки нет.
-            crate::door::answer_for(&waiting, &crate::codes::Codes::default(), &who, None, crate::door::Said::Allow)
+            crate::control::answer_for(&waiting, &crate::codes::Codes::default(), &who, None, crate::control::Said::Allow)
         });
 
         let (code, raw) = ask(stand.port, Some(&key), r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).await;

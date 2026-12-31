@@ -2951,7 +2951,7 @@ mod tests {
     /// Стенд — дорога СТОРОНЫ: книга допуска настоящая, на диске, и читает её `authorize::may` сама. Обе половины меряются одним
     /// стендом нарочно: разница между ними ровно одна — есть ли у ключа запись.
     #[tokio::test]
-    async fn the_project_tools_ask_the_door_too() {
+    async fn the_project_tools_ask_the_check_too() {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let key = iroh::SecretKey::from_bytes(&[29; 32]).public();
@@ -3006,7 +3006,7 @@ mod tests {
     /// доступ отозван или приостановлен, — они расходились: агент читал `project_pull` в списке как обещание, шёл звать и
     /// получал отказ словами. Это не вторая мера, а два вопроса к ОДНОМУ ответчику про один факт, и разъезжались они молча.
     ///
-    /// Стенд ровно тот же, что у соседней пробы про вызов (`the_project_tools_ask_the_door_too`), и это нарочно: обе половины
+    /// Стенд ровно тот же, что у соседней пробы про вызов (`the_project_tools_ask_the_check_too`), и это нарочно: обе половины
     /// меряются одной книгой на диске, одним ключом и одним приговором. Оба вопроса заданы В ОДНОМ разговоре — иначе проба
     /// сравнивала бы ответы двух разных мигов, а расходились они именно внутри одного.
     ///
@@ -3014,7 +3014,7 @@ mod tests {
     /// лежит в `Pending` рядом с `id` и списком имён, — а не текст и не эта проба; подмени кто-нибудь его свежим вопросом к
     /// двери на миг ответа ребёнка, и здесь осталось бы зелено.
     #[tokio::test]
-    async fn the_list_offers_our_tools_only_where_the_door_lets_them_be_called() {
+    async fn the_list_offers_our_tools_only_where_the_check_lets_them_be_called() {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
         let key = iroh::SecretKey::from_bytes(&[31; 32]).public();

@@ -1038,7 +1038,7 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
 /// Слово сверяется с общим словарём, а не с литералом: сверка с «подключено» буквой пережила бы подмену словаря, ради единственности
 /// которого он в бек и переезжал.
 #[test]
-fn the_window_tells_the_door_the_state_of_every_card() {
+fn the_window_tells_the_control_the_state_of_every_card() {
     let mut ui = Ui::for_test();
     ui.cfg = cfg_with(&["Ромашка", "Клевер", "Своя"]);
     for c in &mut ui.cfg.connections {
@@ -1049,15 +1049,15 @@ fn the_window_tells_the_door_the_state_of_every_card() {
     d.link = State::Up { since: Instant::now() };
 
     let en = crate::gui::EnrollmentData::default();
-    let v = door_view(&ui, &d, &en);
+    let v = control_view(&ui, &d, &en);
     let cards = v.cards.expect("окно о связи СООБЩАЕТ, а не молчит");
     assert_eq!(cards.len(), 1, "строку получает только та карточка, которой есть что сказать о связи: {cards:?}");
     assert_eq!(cards[0].name, "Ромашка", "транспорт принадлежит текущей карточке и только ей");
     assert_eq!(cards[0].word, contract_word(Contract::Up).unwrap(), "слово — из общего словаря, а не своё");
 
-    // Связи нет ни у кого — и это СКАЗАНО пустым списком, а не умолчано `None`: разница названа типом (`door::StatusView::cards`).
+    // Связи нет ни у кого — и это СКАЗАНО пустым списком, а не умолчано `None`: разница названа типом (`control::StatusView::cards`).
     d.link = State::Off;
-    assert_eq!(door_view(&ui, &d, &en).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
+    assert_eq!(control_view(&ui, &d, &en).cards, Some(vec![]), "связей нет — это ответ, а не незнание");
 }
 
 /// **Слово и цвет назначаются вместе, и сторож этого — здесь** (Important 4 ревью всей работы).

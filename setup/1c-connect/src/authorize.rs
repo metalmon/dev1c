@@ -3,7 +3,7 @@
 //! Общепринятое имя этому месту — **Policy Decision Point** (NIST SP 800-207): оно принимает решение и больше ничего не делает.
 //! Исполняют решение другие — мост (`bridge`), обмен папкой (`folder::exchange`), гостевой приём (`guest`): они спрашивают здесь и
 //! делают по ответу, своего мнения о праве у них нет. Разделение намеренное: пока решение и исполнение жили в одном файле с
-//! управляющим каналом (`door`), на вопрос «кому что можно» отвечали из двух мест, и живым оказывался более слабый ответ.
+//! управляющим каналом (`control`), на вопрос «кому что можно» отвечали из двух мест, и живым оказывался более слабый ответ.
 //!
 //! Решение принимается на КАЖДЫЙ запрос, а не один раз на вход: книга рёбер собирается заново при каждом вопросе, поэтому отзыв
 //! действует немедленно, а не с перезапуска (довод целиком у `may`).
@@ -65,7 +65,7 @@ pub fn may(
             //
             // Прежде здесь стояло «оба условия проверяются здесь, и больше нигде» — ложь: то же выражение стояло и у «что выдано»
             // (`granted_for`), `grep` давал 2 (карта дорог, Н-4). Теперь выражение одно — у `vouches_for`, — а зовущих у него в этом
-            // файле два, и число это стережёт `the_doors_two_questions_ask_the_proof_through_one_answerer`.
+            // файле два, и число это стережёт `the_two_questions_ask_the_proof_through_one_answerer`.
             let Some(key) = proof.vouches_for(card) else {
                 return crate::access::Verdict::NoAccess;
             };
@@ -256,8 +256,8 @@ pub fn may_project_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::door::tests::{a_key, a_stand, parties_of, the_owners_circle, two_enrolled};
-    use crate::door::Said;
+    use crate::control::tests::{a_key, a_stand, parties_of, the_owners_circle, two_enrolled};
+    use crate::control::Said;
     use std::time::Duration;
 
     /// **Набор, с которым поднимается ребёнок, теряет запись, когда её запрещает карточка ИЛИ объявляет той стороной «только
@@ -322,7 +322,7 @@ mod tests {
     /// «Бизнес-пользователя» она есть, у «Разработчика» нет (замер у `Profile::abilities`), — то есть проба мерит обе клетки, а не
     /// совпадение на одной.
     #[test]
-    fn the_wire_and_the_door_cannot_disagree_about_one_card() {
+    fn the_wire_and_the_check_cannot_disagree_about_one_card() {
         for profile in [crate::access::Profile::BusinessUser, crate::access::Profile::Developer] {
             let dir = crate::project::tempdir::Dir::new();
             let kit = Kit::at(dir.path());
@@ -343,10 +343,10 @@ mod tests {
             // Дорога ДВЕРИ: что по этой базе получат агенты этой машины. Тот же принципал, что и у провода выше, — иначе проба
             // сравнивала бы разные вопросы и краснела бы на верном коде.
             let asking = crate::access::Asking { who: crate::access::Asker::Mine, agreed: crate::access::Ability::every() };
-            let door = granted_for(&kit, &cfg, &card, &asking).map(|a| crate::access::writes_data(&a)).unwrap_or(false);
+            let decided = granted_for(&kit, &cfg, &card, &asking).map(|a| crate::access::writes_data(&a)).unwrap_or(false);
             assert_eq!(
                 said.allows(),
-                door,
+                decided,
                 "{}: провод объявляет одно, дверь решает другое — человек прочтёт на экране не то, что получит",
                 profile.said()
             );
@@ -367,7 +367,7 @@ mod tests {
     ///
     /// Проба сделана: допиши в тело `may` обращение к `cfg.current().mode` — тест краснеет.
     #[test]
-    fn the_door_asks_the_book_and_nothing_else() {
+    fn the_check_asks_the_book_and_nothing_else() {
         let src = include_str!("authorize.rs");
         let from = src.find("pub fn may(").expect("у «можно ли» прежнее имя");
         // Отрезок — ТЕЛО `may` и ничего больше. Прежде он тянулся до следующей докстроки, и это стало неверным, когда рядом встала
@@ -418,7 +418,7 @@ mod tests {
     /// Продуктовый текст — до объявления модуля проб, тем же разрезом, что у соседей. Имена разрезаны `concat!`: проба читает свой
     /// же файл.
     #[test]
-    fn the_doors_two_questions_ask_the_proof_through_one_answerer() {
+    fn the_two_questions_ask_the_proof_through_one_answerer() {
         let src = include_str!("authorize.rs");
         let product = src.split(concat!("mod te", "sts {")).next().expect("у authorize.rs есть текст до проб");
         let code: String = product.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
@@ -437,7 +437,7 @@ mod tests {
     /// **Звонившую сторону дверь судит по её РЕБРУ и по ЖИВОМУ доказательству — и только по ним.**
     ///
     /// Что здесь сторожится (Critical ревью задачи 2, в новом носителе): право стороны живёт в книге рёбер, куда его кладёт
-    /// гашение кода владельцем (`access::redeem`), и спрашивается у двери (`door::may`) по доказательству живого разговора. Книга
+    /// гашение кода владельцем (`access::redeem`), и спрашивается у двери (`control::may`) по доказательству живого разговора. Книга
     /// допуска в приговор не входит вовсе (задача 6.4): она есть у владельца базы — он принимает и зачисляет, — но права из неё
     /// не выводят. До 6.4 эта проба стояла на паре B, где владелец базы звонил сам и записи у него не бывало; пары не стало,
     /// утверждение о двери то же.

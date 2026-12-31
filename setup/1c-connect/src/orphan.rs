@@ -397,8 +397,8 @@ mod tests {
     /// дверь: с задачи 14 она и есть замок, и сторож спрашивает ровно её.
     /// Своя учётная запись на каждый прогон: занять имя настоящей копии тест
     /// не вправе — отнял бы у неё и приём команд, и сам замок.
-    fn a_live_connector(kit: &common::kit::Kit, account: &str) -> crate::door::Door {
-        crate::door::open_at(&crate::door::door_name(account), kit).expect("дверь открылась")
+    fn a_live_connector(kit: &common::kit::Kit, account: &str) -> crate::control::Control {
+        crate::control::open_at(&crate::control::socket_name(account), kit).expect("дверь открылась")
     }
 
     /// `owner_alive` обязана спрашивать ТО ЖЕ, что держит коннектор, —
@@ -413,7 +413,7 @@ mod tests {
         let kit = common::kit::Kit::at(dir.path());
         let account = format!("orphan-{}", std::process::id());
         assert!(!owner_alive(&account), "коннектора ещё нет — сторожу некого видеть");
-        let _door = a_live_connector(&kit, &account);
+        let _control = a_live_connector(&kit, &account);
         assert!(owner_alive(&account), "коннектор поднялся — сторож обязан увидеть его той же дверью, которой тот взял замок");
         assert!(!owner_alive(&format!("{account}-someone-else")), "чужая учётная запись — чужая дверь, и она сторожу не владелец");
     }

@@ -235,7 +235,7 @@ pub fn settle_chosen_http_port_in(dir: &Path, cfg: &mut Cfg, ours: &crate::publi
 /// коннектор.
 ///
 /// Живым считается и коннектор, обслуживающий ДРУГОЙ комплект
-/// (`door::Served::Another`): порты — ресурс учётной записи, а не комплекта, и
+/// (`control::Served::Another`): порты — ресурс учётной записи, а не комплекта, и
 /// занимает он их той же парой. Один `No` значит «нашего нет».
 ///
 /// Отказ подбора молча оставляет `None` — тогда `ports()` отдаёт прежние
@@ -356,7 +356,7 @@ pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
     // Признак живого коннектора считается ОДИН раз на все улаживания: два
     // замера подряд могли бы разойтись между собой, и тогда пара и третий
     // порт решали бы «занято нами или чужим» по-разному.
-    let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
+    let alive = !matches!(crate::allow::connector_alive(kit), crate::control::Served::No);
     settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
     settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
     // У третьего порта своя проба, и она отвечает «занято и не нами» обоими
@@ -375,7 +375,7 @@ pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
 #[cfg(test)]
 pub fn settle_chosen_ports(cfg: &mut Cfg, kit: &Kit) {
     if let Some(dir) = test_state_dir::get() {
-        let alive = !matches!(crate::allow::connector_alive(kit), crate::door::Served::No);
+        let alive = !matches!(crate::allow::connector_alive(kit), crate::control::Served::No);
         settle_chosen_http_port_in(&dir, cfg, &crate::publication::OurHttpd::of(&kit.root));
         settle_bridge_shift_in(&dir, cfg, &crate::ports::port_is_busy, alive);
         settle_agent_port_in(&dir, cfg, &crate::listen::busy_for_agent_port);
@@ -1901,7 +1901,7 @@ fn cmd_log_sink(kit: &Kit) -> Sink {
 /// его `run_mcp` и ставит ОДИН раз: вопрос «жив ли тот, кого я обслуживаю»
 /// задаётся в подкоманде в одном месте, а тест подставляет сюда свою дверь —
 /// имя двери настоящей копии он занять не вправе.
-type Alive = Arc<dyn Fn() -> crate::door::Served + Send + Sync>;
+type Alive = Arc<dyn Fn() -> crate::control::Served + Send + Sync>;
 
 /// Один тик опроса подкоманды `mcp`: разрешение (признак на диске плюс
 /// живость владельца — `allow::read_with`), срок действия лицензии и файл
@@ -1958,10 +1958,10 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
             // Живой есть, но обслуживает он ДРУГОЙ комплект — это не «мёртв», и
             // молчать об этом нельзя: иначе человек ищет мёртвый коннектор
             // вместо живого, который просто занят другим. Слова — общие
-            // (`door::ANOTHER_KIT`), и говорятся один раз на причину, а не
+            // (`control::ANOTHER_KIT`), и говорятся один раз на причину, а не
             // пять раз в секунду (тот же приём, что у `last_parse_err` ниже).
             let served = alive();
-            if let crate::door::Served::Another(why) = &served {
+            if let crate::control::Served::Another(why) = &served {
                 if last_kit_note.as_deref() != Some(why.as_str()) {
                     log(Event::Warn(why.clone()));
                     last_kit_note = Some(why.clone());
@@ -1969,7 +1969,7 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
             } else {
                 last_kit_note = None;
             }
-            let (enabled, cfg) = mcp_tick(&kit, served == crate::door::Served::Mine);
+            let (enabled, cfg) = mcp_tick(&kit, served == crate::control::Served::Mine);
             out.store(enabled, Ordering::Relaxed);
             // **Права тоже перечитываются тактом, и по РАЗЛИЧИЮ будят пересборку ребёнка** (MEDIUM круга по ревью 4б-3).
             //
@@ -4107,12 +4107,12 @@ mod tests {
     /// не общий — дублирован тем же порядком, что и прочие мелкие тестовые
     /// помощники этого крейта). Своя учётная запись на каждый прогон: имя
     /// настоящей копии тест занять не вправе.
-    fn a_serving_connector(kit: &Kit, tag: &str) -> (Alive, crate::door::Door) {
-        let name = crate::door::door_name(&format!("ops-{tag}-{}", std::process::id()));
-        let door = crate::door::open_at(&name, kit).expect("дверь открылась");
-        door.show(crate::door::StatusView { serving: true, cards: None, kit: None });
+    fn a_serving_connector(kit: &Kit, tag: &str) -> (Alive, crate::control::Control) {
+        let name = crate::control::socket_name(&format!("ops-{tag}-{}", std::process::id()));
+        let control = crate::control::open_at(&name, kit).expect("дверь открылась");
+        control.show(crate::control::StatusView { serving: true, cards: None, kit: None });
         let mine = kit.clone();
-        (Arc::new(move || crate::door::served_at(&name, &mine)), door)
+        (Arc::new(move || crate::control::served_at(&name, &mine)), control)
     }
 
     /// Тот же тик — `true`, когда признак на диске «on» и признак
@@ -4123,11 +4123,11 @@ mod tests {
         let dir = mcp_test_dir("mcp-tick-open");
         let kit = Kit::at(&dir);
         crate::allow::write(&kit, true).unwrap();
-        let (alive, door) = a_serving_connector(&kit, "tick-open");
-        let (enabled, _) = mcp_tick(&kit, alive() == crate::door::Served::Mine);
+        let (alive, control) = a_serving_connector(&kit, "tick-open");
+        let (enabled, _) = mcp_tick(&kit, alive() == crate::control::Served::Mine);
         assert!(enabled, "коннектор обслуживает, признак «on» — разрешение должно быть");
-        door.show(crate::door::StatusView { serving: false, cards: None, kit: None });
-        let (enabled, _) = mcp_tick(&kit, alive() == crate::door::Served::Mine);
+        control.show(crate::control::StatusView { serving: false, cards: None, kit: None });
+        let (enabled, _) = mcp_tick(&kit, alive() == crate::control::Served::Mine);
         assert!(!enabled, "коннектор перестал обслуживать — тот же файл больше не разрешение");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4159,7 +4159,7 @@ mod tests {
         let base = crate::access::base_for_test(kit.state(), &cfg.current().id());
         crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
 
-        let (alive, _door) = a_serving_connector(&kit, "watch-rights");
+        let (alive, _control) = a_serving_connector(&kit, "watch-rights");
         let live = crate::session::Live::new(Cfg::default());
         let log: Sink = Arc::new(|_| {});
         let _enabled = watch_mcp(kit.clone(), live.clone(), log, alive);
@@ -4199,7 +4199,7 @@ mod tests {
         };
         write_cfg("C:\\Bases\\Buh");
         crate::allow::write(&kit, true).unwrap();
-        let (alive, _door) = a_serving_connector(&kit, "watch-broken");
+        let (alive, _control) = a_serving_connector(&kit, "watch-broken");
         let live = crate::session::Live::new(Cfg::default());
         let log: Sink = Arc::new(|_| {});
         let enabled = watch_mcp(kit.clone(), live.clone(), log, alive);

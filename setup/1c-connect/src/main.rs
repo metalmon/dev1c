@@ -16,7 +16,7 @@ use one_c_connect::gate;
 #[cfg(feature = "gui")]
 use one_c_connect::gui::Start;
 use one_c_connect::ops_host::{self, Ctx, McpServer};
-use one_c_connect::{allow, cfg, door, enroll, flow, journal, licence, peer, peer_out, project, session, single_instance, verify};
+use one_c_connect::{allow, cfg, control, enroll, flow, journal, licence, peer, peer_out, project, session, single_instance, verify};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -133,7 +133,7 @@ enum Cmd {
         fingerprint: String,
         /// Имя соединения: разрешение принадлежит паре «соединение + сторона», и без имени отозвалось бы не то. Без него — это
         /// отзыв агентского клиента: у него соединения не бывает вовсе, и это НЕ «любое из них» (такого выбора команда не
-        /// делает), а однозначно «это агент» (`door::Ask::Revoke`, там довод).
+        /// делает), а однозначно «это агент» (`control::Ask::Revoke`, там довод).
         card: Option<String>,
     },
     /// Переключить текущее соединение; без имени — список, текущее отмечено.
@@ -367,18 +367,18 @@ fn run() -> Result<()> {
             println!();
             // Дверь — последней строкой и первым клиентом: всё выше прочитано с диска и печатается всегда, а здесь впервые говорит ЖИВОЙ экземпляр. Разница названа словами нарочно: иначе человек не поймёт, свежее он видит или лежалое — а `status` он набирает ровно за этим.
             // Единственный вопрос, который `ask` пропускает к ЛЮБОМУ комплекту (там и довод): про чужой комплект `status` обязан рассказать, а не отказать — за этим его и набирают.
-            match door::ask(&ctx.kit, door::Ask::Status) {
-                // Слова — в `door::status_lines` и только там: там же их проверяет тест, который держит разницу «о связи пока не сообщает» и «связей нет». Карточка без состояния контракта своей строки не получает вовсе — так же, как в списке окна (`contract::contract_word` отдаёт `None`), и слова за неё дверь не выдумывает.
-                Ok(door::Answer::Status(v)) => {
-                    for line in door::status_lines(&v, &ctx.kit) {
+            match control::ask(&ctx.kit, control::Ask::Status) {
+                // Слова — в `control::status_lines` и только там: там же их проверяет тест, который держит разницу «о связи пока не сообщает» и «связей нет». Карточка без состояния контракта своей строки не получает вовсе — так же, как в списке окна (`contract::contract_word` отдаёт `None`), и слова за неё дверь не выдумывает.
+                Ok(control::Answer::Status(v)) => {
+                    for line in control::status_lines(&v, &ctx.kit) {
                         println!("{line}");
                     }
                 }
-                // Слова отказа — те самые, что живут в `door::NO_BACK_END`; второй их формулировки здесь нет.
+                // Слова отказа — те самые, что живут в `control::NO_BACK_END`; второй их формулировки здесь нет.
                 // Без своей точки после `{why}`: слова отказов кончаются по-разному, и приписанная тут точка однажды уже встала второй подряд (находка ревью круга 2).
                 Err(why) => println!("{why}\nПоказанное выше прочитано с диска."),
                 // Ответ не на тот вопрос — разные сборки по эту и ту сторону двери. Для `status` это не повод падать: всё, что он прочитал с диска, уже напечатано, и строкой ниже сказано, почему живой здесь не ответил.
-                Ok(_) => println!("{}", door::WRONG_ANSWER),
+                Ok(_) => println!("{}", control::WRONG_ANSWER),
             }
             println!();
             println!("Установить: 1c-connect install. Подключиться: 1c-connect connect. Выгрузить из 1С: 1c-connect export.");
@@ -460,8 +460,8 @@ fn run() -> Result<()> {
         Cmd::Sync { card } => sync_folder(&ctx, card)?,
         Cmd::Guest => let_agent_in(&ctx)?,
         Cmd::Requests => show_requests(&ctx)?,
-        Cmd::Allow { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Allow)?,
-        Cmd::Decline { fingerprint, card } => answer_request(&ctx, &fingerprint, card, door::Said::Deny)?,
+        Cmd::Allow { fingerprint, card } => answer_request(&ctx, &fingerprint, card, control::Said::Allow)?,
+        Cmd::Decline { fingerprint, card } => answer_request(&ctx, &fingerprint, card, control::Said::Deny)?,
         Cmd::Peers { card } => show_peers(&ctx, card)?,
         Cmd::Revoke { fingerprint, card } => revoke_peer(&ctx, card, fingerprint)?,
     }
@@ -469,14 +469,14 @@ fn run() -> Result<()> {
 }
 
 /// Подкоманда `code`: КЛИЕНТ управляющей двери и ничего не поднимает (закон 2 спеки). Живого нет — те же слова, что печатает `status`
-/// (`door::NO_BACK_END`), и ненулевой код: в отличие от `status`, этой команде отсутствие живого значит «сделать не удалось».
+/// (`control::NO_BACK_END`), и ненулевой код: в отличие от `status`, этой команде отсутствие живого значит «сделать не удалось».
 ///
 /// Выдаёт ВСЕГДА новый и гасит прежний — то же, что кнопка «Выдать новый код»: строки уже выданного кода нет нигде, кроме памяти живого,
-/// и показать её набранная команда не может (см. `door::Ask::Code`). Оговорка к «слепому» коду печатается ПЕРЕД самим кодом, видом
+/// и показать её набранная команда не может (см. `control::Ask::Code`). Оговорка к «слепому» коду печатается ПЕРЕД самим кодом, видом
 /// находки (`[ !! ]`), как её печатают остальные подкоманды.
 fn issue_code(ctx: &Ctx, card: Option<String>) -> Result<()> {
-    let answer = door::ask(&ctx.kit, door::Ask::Code { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Code(issued) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    let answer = control::ask(&ctx.kit, control::Ask::Code { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Code(issued) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
     let issued = issued.map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(note) = issued.note {
         println!("  [ !! ] {note}");
@@ -487,16 +487,16 @@ fn issue_code(ctx: &Ctx, card: Option<String>) -> Result<()> {
 }
 
 /// Подкоманда `dial`: тот же клиент двери, и он ЖДЁТ исхода, а не возвращается сразу (решение ведущего) — человеку в консоли нужен
-/// ответ, а не обещание. Ждать приходится столько, сколько ждёт человека у чужого экрана сам разговор (`door::Ask::wait`).
+/// ответ, а не обещание. Ждать приходится столько, сколько ждёт человека у чужого экрана сам разговор (`control::Ask::wait`).
 ///
-/// Слова исхода — у зачисления (`door::dialled_words`), второго словаря здесь нет. Не зачислили — это «не сделано»: причина названа, код
+/// Слова исхода — у зачисления (`control::dialled_words`), второго словаря здесь нет. Не зачислили — это «не сделано»: причина названа, код
 /// возврата не ноль, и повторять за человека мы не берёмся (код одноразовый — повтор по нему получил бы тот же отказ).
 fn dial(ctx: &Ctx, code: String, card: Option<String>) -> Result<()> {
     let name = card.clone().unwrap_or_else(|| ctx.cfg.current().name.clone());
     println!("Подключаюсь по «{name}»; ответа ждём до {} минут — на той стороне вопрос задают человеку.", DIAL_MINUTES);
-    let answer = door::ask(&ctx.kit, door::Ask::Dial { code, card }).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Dialled(out) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
-    let text = door::dialled_words(&name, &out.map_err(|e| anyhow::anyhow!("{e}"))?).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let answer = control::ask(&ctx.kit, control::Ask::Dial { code, card }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Dialled(out) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
+    let text = control::dialled_words(&name, &out.map_err(|e| anyhow::anyhow!("{e}"))?).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("{text}");
     Ok(())
 }
@@ -504,20 +504,20 @@ fn dial(ctx: &Ctx, code: String, card: Option<String>) -> Result<()> {
 /// Подкоманда `sync`: тот же клиент двери, что `dial`, и так же ЖДЁТ исхода — человеку в консоли нужен ответ, а не обещание.
 ///
 /// Делает обмен живой экземпляр (окно или `serve`), а не эта команда: канал живёт у него, и второй держатель того же канала был бы
-/// вторым пробиванием NAT. Своих слов у команды нет вовсе — и удачу, и отказ произносит `door::sync_for`.
+/// вторым пробиванием NAT. Своих слов у команды нет вовсе — и удачу, и отказ произносит `control::sync_for`.
 fn sync_folder(ctx: &Ctx, card: Option<String>) -> Result<()> {
-    let answer = door::ask(&ctx.kit, door::Ask::Sync { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    let answer = control::ask(&ctx.kit, control::Ask::Sync { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Done(said) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
     println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
     Ok(())
 }
 
 /// Подкоманда `guest`: тот же клиент двери, что `code` и `dial`, — и то же самое, что кнопка «Пустить агента» в карточке (закон 3
-/// спеки интерфейса: командная строка умеет всё, что окно). Приём и код агента печатает `door::let_agent_in_for` через ответ
+/// спеки интерфейса: командная строка умеет всё, что окно). Приём и код агента печатает `control::let_agent_in_for` через ответ
 /// двери; своих слов у команды нет — второй словарь на то же самое заводить незачем.
 fn let_agent_in(ctx: &Ctx) -> Result<()> {
-    let answer = door::ask(&ctx.kit, door::Ask::Guest).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    let answer = control::ask(&ctx.kit, control::Ask::Guest).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Done(said) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
     println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
     Ok(())
 }
@@ -526,11 +526,11 @@ fn let_agent_in(ctx: &Ctx) -> Result<()> {
 /// на диске их нет и быть не может, — поэтому без него это «сделать не удалось», а не пустой список: пустота тут читалась бы как
 /// «никто не просит», и человек на живом прогоне спокойно ждал бы звонка, на который уже некому ответить.
 ///
-/// Слова списка — в `door::request_lines` и только там: там же их проверяет тест.
+/// Слова списка — в `control::request_lines` и только там: там же их проверяет тест.
 fn show_requests(ctx: &Ctx) -> Result<()> {
-    let answer = door::ask(&ctx.kit, door::Ask::Requests).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Requests(list) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
-    for line in door::request_lines(&list.map_err(|e| anyhow::anyhow!("{e}"))?) {
+    let answer = control::ask(&ctx.kit, control::Ask::Requests).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Requests(list) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
+    for line in control::request_lines(&list.map_err(|e| anyhow::anyhow!("{e}"))?) {
         println!("{line}");
     }
     Ok(())
@@ -542,12 +542,12 @@ fn show_requests(ctx: &Ctx) -> Result<()> {
 /// здесь нечем — каждый ответ называет свою заявку отпечатком, тем самым, что человек сверил голосом, и при надобности именем
 /// карточки: ключ заявки — пара, потому что одна сторона законно просит разрешения сразу по нескольким.
 ///
-/// Слова исхода — у окна (`enroll::answered` через `door::answer_for`), второго словаря здесь нет. Не отдали ответ — это «не
+/// Слова исхода — у окна (`enroll::answered` через `control::answer_for`), второго словаря здесь нет. Не отдали ответ — это «не
 /// сделано»: причина названа, код возврата не ноль.
-fn answer_request(ctx: &Ctx, fingerprint: &str, card: Option<String>, said: door::Said) -> Result<()> {
-    let asked = door::Ask::Answer { fingerprint: fingerprint.to_string(), card, said };
-    let answer = door::ask(&ctx.kit, asked).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+fn answer_request(ctx: &Ctx, fingerprint: &str, card: Option<String>, said: control::Said) -> Result<()> {
+    let asked = control::Ask::Answer { fingerprint: fingerprint.to_string(), card, said };
+    let answer = control::ask(&ctx.kit, asked).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Done(said) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
     println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
     Ok(())
 }
@@ -556,39 +556,39 @@ fn answer_request(ctx: &Ctx, fingerprint: &str, card: Option<String>, said: door
 /// у живого — рядом стоит `revoke`, которому без живого не обойтись (отзыв рвёт поток той стороны), а список и отзыв человек читает и
 /// набирает подряд: дай им разные источники, и скопированная строка однажды будет не о том, что сейчас в книге.
 ///
-/// Слова списка — в `door::peer_lines` и только там: там же их проверяет тест. Имя карточки едет туда же, чтобы пустой ответ знал, о
+/// Слова списка — в `control::peer_lines` и только там: там же их проверяет тест. Имя карточки едет туда же, чтобы пустой ответ знал, о
 /// чём спрашивали.
 fn show_peers(ctx: &Ctx, card: Option<String>) -> Result<()> {
     let asked = card.clone();
-    let answer = door::ask(&ctx.kit, door::Ask::Peers { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Peers(list) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
-    for line in door::peer_lines(&list.map_err(|e| anyhow::anyhow!("{e}"))?, asked.as_deref()) {
+    let answer = control::ask(&ctx.kit, control::Ask::Peers { card }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Peers(list) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
+    for line in control::peer_lines(&list.map_err(|e| anyhow::anyhow!("{e}"))?, asked.as_deref()) {
         println!("{line}");
     }
     Ok(())
 }
 
 /// Подкоманда `revoke`: забрать у одной стороны разрешение — то же дело, что кнопка «Отозвать разрешение» в карточке, и те же слова
-/// (`enrolled::revoked_words`/`let short = …` через `door::revoke_for`).
+/// (`enrolled::revoked_words`/`let short = …` через `control::revoke_for`).
 ///
-/// Адрес партнёра — ПАРА: отпечаток и имя карточки, обе половины обязательны (`door::Ask::Revoke`, там довод целиком). Адрес
+/// Адрес партнёра — ПАРА: отпечаток и имя карточки, обе половины обязательны (`control::Ask::Revoke`, там довод целиком). Адрес
 /// агентского клиента — ОДИН отпечаток: карточки у него не бывает вовсе, и `card: None` здесь значит ровно это, а не «любую из
 /// карточек» (такого выбора команда не делает). Не отозвали — это «не сделано»: причина названа, код возврата не ноль, тем же
 /// правилом, что у `allow`.
 fn revoke_peer(ctx: &Ctx, card: Option<String>, fingerprint: String) -> Result<()> {
-    let answer = door::ask(&ctx.kit, door::Ask::Revoke { card, fingerprint }).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let door::Answer::Done(said) = answer else { anyhow::bail!("{}", door::WRONG_ANSWER) };
+    let answer = control::ask(&ctx.kit, control::Ask::Revoke { card, fingerprint }).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let control::Answer::Done(said) = answer else { anyhow::bail!("{}", control::WRONG_ANSWER) };
     println!("{}", said.map_err(|e| anyhow::anyhow!("{e}"))?);
     Ok(())
 }
 
 /// Во что обходится человеку ожидание звонка — минутами, для одной строки предупреждения. Выводится из той же единственной меры
-/// (`door::DIAL_WAIT`), а не набирается числом и не складывается заново из сроков зачисления: второе выражение той же меры — это уже
+/// (`control::DIAL_WAIT`), а не набирается числом и не складывается заново из сроков зачисления: второе выражение той же меры — это уже
 /// вторая мера, сколько бы они ни совпадали сегодня.
 ///
 /// Округление ВВЕРХ, и это не мелочь (находка ревью круга 1): 330 секунд — это пять с половиной минут, а обещанные «до 5 минут» зовут
 /// человека к Ctrl+C раньше, чем придёт ответ. Строка про ожидание врать в меньшую сторону не вправе.
-const DIAL_MINUTES: u64 = door::DIAL_WAIT.as_secs().div_ceil(60);
+const DIAL_MINUTES: u64 = control::DIAL_WAIT.as_secs().div_ceil(60);
 
 /// Подкоманда `use`: без имени — список соединений (`Cfg::connections_overview`,
 /// текст человеку). С именем — переключение: `Cfg::switch_current` сперва
@@ -740,7 +740,7 @@ fn connect(ctx: &Ctx) -> Result<()> {
     // он держит и дверь, и узел, — и молчать там, где слово возможно, эта
     // ветка себе запретила.
     let card = ctx.cfg.current().name.clone();
-    let door = single_instance::acquire(&ctx.kit, false)?;
+    let control = single_instance::acquire(&ctx.kit, false)?;
     // Межпроцессная часть замка проекта (`project::hold`): без этого вызова
     // файл не заводится, и второй долгоживущий процесс (другой редактор,
     // будущая подкоманда `mcp`) замка вовсе не увидит.
@@ -756,7 +756,7 @@ fn connect(ctx: &Ctx) -> Result<()> {
     if let Some(why) = gate::gate_now(&ctx.kit, &ctx.cfg) {
         return Err(gate::refuse_to_serve(&why));
     }
-    door.show(status_view(&card, &session::State::Off));
+    control.show(status_view(&card, &session::State::Off));
     // `connect` — такой же владелец сеанса, как окно (спека, «у сеанса один
     // владелец»), и признак разрешения на диске обязан сказать «on» здесь
     // же, иначе подкоманда `mcp` отказывала бы в каждом вызове при исправно
@@ -768,15 +768,15 @@ fn connect(ctx: &Ctx) -> Result<()> {
     // Узел держится до конца функции, а не до конца проводки — см. докстроку `peer_wiring`.
     let requests = enroll::Requests::default();
     let (_node, wiring) = peer_wiring(ctx, &requests)?;
-    // Дверь `connect` не только рассказывает, но и ДЕЛАЕТ — тем же исполнителем, что у `serve` и у окна (`door::serves`): клиенты у
+    // Дверь `connect` не только рассказывает, но и ДЕЛАЕТ — тем же исполнителем, что у `serve` и у окна (`control::serves`): клиенты у
     // двери одни, и держит её `connect` с задачи 14 наравне с ними. Без этой строки набранные `code`, `dial` и `requests` читали бы
     // «узел ещё не поднялся» при живом и работающем узле — то есть дверь была бы открыта и пуста.
-    door.answers(door::serves(ctx.kit.clone(), _node.clone(), one_c_connect::codes::Codes::default(), requests));
+    control.answers(control::serves(ctx.kit.clone(), _node.clone(), one_c_connect::codes::Codes::default(), requests));
     // Перемена в сеансе — за дверь, тем же снимком и по тому же доводу, что у `serve`: иначе `status` с другой машины читал бы
     // первый снимок вечно, то есть «связи нет» при живой связи.
     let on_state = {
-        let (door, card) = (door.clone(), card.clone());
-        move |st: session::State| door.show(status_view(&card, &st))
+        let (control, card) = (control.clone(), card.clone());
+        move |st: session::State| control.show(status_view(&card, &st))
     };
     let mut s =
         session::start_with_enabled(ctx.cfg.clone(), ctx.kit.clone(), ctx.sink.clone(), Arc::new(AtomicBool::new(true)), wiring, on_state);
@@ -855,7 +855,7 @@ fn serve(ctx: &Ctx) -> Result<()> {
     // первого мига, а не с того, как поднялось обслуживание (публикация одна
     // умеет ждать порт секундами). Отдельного `open` ниже больше нет —
     // второй подъём двери не дался бы и самому себе.
-    let door = single_instance::acquire(&ctx.kit, false)?;
+    let control = single_instance::acquire(&ctx.kit, false)?;
     // Та же проводка замка проекта, что у `connect` — см. комментарий там.
     project::set_lock_target(ctx.kit.state());
     // Холодный замок готовности — тот же вердикт и в том же месте по порядку,
@@ -876,7 +876,7 @@ fn serve(ctx: &Ctx) -> Result<()> {
     let _off = OffOnExit(&ctx.kit);
     // Первый снимок — сразу, не дожидаясь первой же перемены в сеансе: до неё дверь отвечала бы умолчанием, то есть «не обслуживает» при поднятом обслуживании.
     let card = ctx.cfg.current().name.clone();
-    door.show(status_view(&card, &session::State::Off));
+    control.show(status_view(&card, &session::State::Off));
     // Без сеанса на стенде никто больше базу не публикует (см. спеку
     // «HTTP-сервис базы ведёт коннектор») — поднимаем её перед тем, как
     // начать слушать, тем же сервисом, что умрёт вместе с этим процессом
@@ -898,12 +898,12 @@ fn serve(ctx: &Ctx) -> Result<()> {
     let requests = enroll::Requests::default();
     let (_node, wiring) = peer_wiring(ctx, &requests)?;
     // Дверь учится ДЕЛАТЬ, а не только рассказывать: `code` и `dial` с этой машины идут к ЭТОМУ узлу (задача 6 плана). Решает за неё
-    // бек целиком (`door::serves`) — тот же самый, что ставит себе окно, потому что клиенты у двери одни.
-    door.answers(door::serves(ctx.kit.clone(), _node.clone(), one_c_connect::codes::Codes::default(), requests));
+    // бек целиком (`control::serves`) — тот же самый, что ставит себе окно, потому что клиенты у двери одни.
+    control.answers(control::serves(ctx.kit.clone(), _node.clone(), one_c_connect::codes::Codes::default(), requests));
     // Состояние сеанса здесь прежде никому не отдавали (`|_| {}`), и отдавать было некому: экрана у этой сборки нет. Теперь его спрашивают дверью, и снимок обновляется на каждую перемену — так `status` с другой машины видит связь, а не последнее, что успел напечатать терминал.
     let on_state = {
-        let (door, card) = (door.clone(), card.clone());
-        move |st: session::State| door.show(status_view(&card, &st))
+        let (control, card) = (control.clone(), card.clone());
+        move |st: session::State| control.show(status_view(&card, &st))
     };
     let mut s =
         session::start_with_enabled(ctx.cfg.clone(), ctx.kit.clone(), ctx.sink.clone(), Arc::new(AtomicBool::new(true)), wiring, on_state);
@@ -941,12 +941,12 @@ fn serve(ctx: &Ctx) -> Result<()> {
 /// **Одно место на обе, и не за фичей `gui`** (круг правок 1 задачи 9). Прежде здесь стоял `#[cfg(not(feature = "gui"))]` — от того, что зовущим был один `serve`, которого в сборке с окном нет. Но `connect` есть в ОБЕИХ сборках, а вопрос у него тот же самый, и гейт означал бы, что в сборке с окном набранный `connect` о связи молчит, а в сборке без окна рассказывает. Предмет, существующий только в одной сборке при одном вопросе у обеих, — ровно то, что эта ветка снимала десять задач подряд.
 ///
 /// **Почему `Enroll::default()` здесь честен.** Потоков отдельных карточек эти подкоманды не видят вовсе (`peer_wiring` молчит про `Out::Flow`: показать их на экране им негде), а ждущие заявки, которые они с задачи 7 копят, в СНИМОК не входят по другой причине — снимок рассказывает про связь, а заявку спрашивают отдельным вопросом (`Ask::Requests`), и говорить о ней дважды, да ещё разными словами, значило бы завести вторую меру. Единственное, что эти двое про связь знают, — состояние транспорта, и оно сюда и приходит. Карточка без состояния контракта строки не получает: `contract_word` отдаёт `None`, и дверь слова за неё не выдумывает.
-fn status_view(card: &str, st: &session::State) -> door::StatusView {
+fn status_view(card: &str, st: &session::State) -> control::StatusView {
     use one_c_connect::contract::{contract_of, contract_word, Enroll};
     let word = contract_of(Some(st), &Enroll::default()).and_then(contract_word);
-    // `Some`, а не `None`: эта подкоманда о связи СООБЩАЕТ — пустой список здесь значит «связей нет», и это правда, а не незнание (разница названа типом, см. `door::StatusView::cards`).
-    let cards = word.map(|w| vec![door::CardState { name: card.to_string(), word: w.to_string() }]).unwrap_or_default();
-    door::StatusView { serving: true, cards: Some(cards), kit: None }
+    // `Some`, а не `None`: эта подкоманда о связи СООБЩАЕТ — пустой список здесь значит «связей нет», и это правда, а не незнание (разница названа типом, см. `control::StatusView::cards`).
+    let cards = word.map(|w| vec![control::CardState { name: card.to_string(), word: w.to_string() }]).unwrap_or_default();
+    control::StatusView { serving: true, cards: Some(cards), kit: None }
 }
 
 #[cfg(test)]
@@ -1142,7 +1142,7 @@ mod tests {
     ///
     /// Без `#[cfg]` с круга правок 1 задачи 9: снимок складывают двое (`serve` и `connect`), и второй живёт в ОБЕИХ сборках. Гейт здесь означал бы, что в сборке с окном эту меру не гоняет никто.
     #[test]
-    fn the_doors_of_serve_and_connect_name_the_link_with_the_shared_dictionary() {
+    fn serve_and_connect_name_the_link_with_the_shared_dictionary() {
         let up = status_view("Ромашка", &session::State::Up { since: std::time::Instant::now() });
         assert!(up.serving, "набранные serve и connect обслуживают — иначе они бы не стартовали");
         let cards = up.cards.expect("обе подкоманды о связи СООБЩАЮТ, а не молчат");

@@ -646,7 +646,7 @@ static BUSY: std::sync::LazyLock<Mutex<HashMap<String, String>>> = std::sync::La
 /// серилизации не остаётся вовсе.
 ///
 /// **Это замок ровно на ОДИН ресурс — замок проекта.** Порты
-/// (`ports::test_port`) и управляющая дверь (`door::tests::test_door`) —
+/// (`ports::test_port`) и управляющая дверь (`control::tests::test_control`) —
 /// другие ресурсы машины, и у них свои механизмы: общий сторож на всё
 /// выстроил бы тысячу с лишним тестов в одну очередь.
 #[cfg(test)]

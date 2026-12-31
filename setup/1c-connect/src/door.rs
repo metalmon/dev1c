@@ -475,19 +475,12 @@ pub fn may(
     asking: &crate::access::Asking,
     what: crate::access::Ability,
 ) -> crate::access::Verdict {
-    // Один матч на все четыре случая: из него разом выходят и тождество, и книга зачислений. Разведи их по двум вопросам — и
-    // однажды тождество досталось бы одному случаю, а книга другому.
-    //
-    // Книга допуска читается ОДИН раз, и спрашивают её теперь оба одинаково: она нужна только затем, чтобы назвать дальний конец
-    // карточки с базой на той стороне, и беда чтения для обоих — «дальний конец неизвестен», а не «доступа нет» (разбор у
-    // заголовка).
-    //
-    // **Это чтение сегодня без нужды обоим, и цена принята владельцем** (сомнение 3 задачи 2б): дальний конец нужен только там, где
-    // карточка смотрит на чужую базу. Лишнее чтение файла на вызов уйдёт вместе с переходником: книга станет своим файлом, и
-    // читать её будет то же самое одно чтение.
-    let read = crate::enrolled::Book::open(kit.state());
-    let (id, enrolled) = match &asking.who {
-        crate::access::Asker::Mine => (crate::access::Identity::Me, read.ok()),
+    // Один матч на все четыре случая: из него выходит тождество. Книга допуска здесь больше не читается вовсе (задача 6.4): она
+    // приезжала в переходник только затем, чтобы назвать дальний конец карточки с базой на той стороне по зачисленной стороне с
+    // базой, — а такой стороны не бывает (`enrolled::OnePair`), дальний конец называет партнёр. Ушло и «лишнее чтение файла на
+    // вызов», цену которого принимал владелец (сомнение 3 задачи 2б).
+    let id = match &asking.who {
+        crate::access::Asker::Mine => crate::access::Identity::Me,
         crate::access::Asker::Admitted(proof) => {
             // **Доказательство годится, только пока жив разговор, и только для СВОЕЙ карточки** — и спрашивается это у самого
             // доказательства (`Admitted::vouches_for`), а не своим выражением. Дверь — место, где доказательство становится
@@ -500,12 +493,10 @@ pub fn may(
             let Some(key) = proof.vouches_for(card) else {
                 return crate::access::Verdict::NoAccess;
             };
-            // **Беда чтения книги допуска стороне больше не отказ** (задача 6.2, шаг 6). Прежде отказ стоял здесь по существу: книга
-            // была источником самого права стороны, и приговора из непрочитанного файла не бывает. Источник переехал на ребро, и
-            // причина отказа ушла вместе с ним: книга нужна теперь только затем, чтобы назвать дальний конец чужой базы
-            // (`access::reach_of`), а негодный `enrolled.toml` отнимал бы у стороны ребро, записанное в ДРУГОМ файле. Правило стало
-            // то же, что у местного агента, — и это не послабление: право по-прежнему требует записанного ребра.
-            (crate::access::Identity::Key(key), read.ok())
+            // **Книга допуска стороне здесь ни отказ, ни довод** (задача 6.2, шаг 6; задача 6.4). Прежде отказ стоял по существу:
+            // книга была источником самого права стороны, и приговора из непрочитанного файла не бывает. Источник переехал на ребро,
+            // и правило стало то же, что у местного агента, — право требует записанного ребра, и ничего больше.
+            crate::access::Identity::Key(key)
         }
         // Ключ без доказательства и вовсе безымянный — оба отказ, и оба по одному правилу: приговора на руках нет.
         crate::access::Asker::Unproven(_) | crate::access::Asker::ByAddress => return crate::access::Verdict::NoAccess,
@@ -530,10 +521,10 @@ pub fn may(
         Ok(book) => book,
         Err(_) => return crate::access::Verdict::NoAccess,
     };
-    let book = crate::access::from_live(granted, cfg, enrolled.as_ref(), partners.as_ref());
+    let book = crate::access::from_live(granted, cfg, partners.as_ref());
     // Своего разбора «до чего дотягивается эта карточка» у двери нет: он был вторым местом, решавшим то же самое, и молча отнимал у
     // местного агента право на файлы его же каталога проекта на карточке с базой на той стороне (Critical ревью задачи 2б).
-    let reach = crate::access::reach_of(&book, cfg, enrolled.as_ref(), partners.as_ref(), card);
+    let reach = crate::access::reach_of(&book, cfg, partners.as_ref(), card);
     // Приговор — ОДИН и целиком отсюда. Временной верхней границы над ним больше нет: она сужала то, что меняет базу, по слову
     // карточки, а слова этого не стало (задача 6.3) — право писать своим агентам живёт ровно в книге, и второй меры над ним не
     // осталось ни одной.
@@ -591,12 +582,11 @@ pub fn granted_for(
     card: &crate::cfg::CardId,
     asking: &crate::access::Asking,
 ) -> Result<crate::access::Abilities, String> {
-    let enrolled = crate::enrolled::Book::open(kit.state()).ok();
     let partners = crate::enrolled::Partners::open(kit.state()).ok();
     let granted = crate::access::AccessBook::granted(kit.state()).map_err(|e| format!("{NO_RIGHTS_TEXT}: {e}"))?;
     // Номер базы читается у ТОЙ ЖЕ книги, что приедет в переходник, и читается ДО него: иначе перевод «карточка → номер» пришлось
     // бы делать дважды или выводить на месте — ровно то, что задача 6.1 сняла.
-    let reach = crate::access::reach_of(&granted, cfg, enrolled.as_ref(), partners.as_ref(), card);
+    let reach = crate::access::reach_of(&granted, cfg, partners.as_ref(), card);
     let id = match &asking.who {
         crate::access::Asker::Mine => crate::access::Identity::Me,
         crate::access::Asker::Admitted(proof) => {
@@ -628,7 +618,7 @@ pub fn granted_for(
             return Ok(crate::access::Abilities::from([what]));
         }
     };
-    let book = crate::access::from_live(granted, cfg, enrolled.as_ref(), partners.as_ref());
+    let book = crate::access::from_live(granted, cfg, partners.as_ref());
     // Набор сужается объявлением той стороны тем же пересечением, каким сужается приговор (`access::can`): ребёнок рождается на
     // правах, которые обе стороны признали, — иначе объявленное «только чтение» доехало бы до вызовов, но не до рождения.
     let mine: crate::access::Abilities = crate::access::Ability::EVERY
@@ -2623,8 +2613,8 @@ mod tests {
     fn two_enrolled(stand: &Stand, a: iroh::EndpointId, b: iroh::EndpointId) -> crate::cfg::CardId {
         let card = crate::cfg::Cfg::load_unchecked(&stand.kit).expect("настройки стенда").by_name("Ромашка").expect("карточка").id();
         let mut book = crate::enrolled::Book::open(stand.kit.state()).expect("книга допуска");
-        book.enroll(&card, a, "Заказчик", true, crate::wire::Side::WithAgents, None).expect("первое зачисление");
-        book.enroll(&card, b, "Подрядчик", false, crate::wire::Side::WithAgents, None).expect("второе зачисление");
+        book.enroll(&card, a, "Заказчик", true).expect("первое зачисление");
+        book.enroll(&card, b, "Подрядчик", false).expect("второе зачисление");
         card
     }
 
@@ -3180,8 +3170,16 @@ mod tests {
         let src = include_str!("door.rs");
         let product = src.split(concat!("mod te", "sts {")).next().expect("у door.rs есть текст до проб");
         let code: String = product.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-        assert_eq!(code.matches(".vouches_for(").count(), 2, "вопросов у двери два — «можно ли» и «что выдано», — и каждый спрашивает годность у доказательства");
-        assert_eq!(code.matches(concat!(".ali", "ve()")).count(), 0, "своей проверки живости у двери нет: её держит `Admitted::vouches_for`");
+        assert_eq!(
+            code.matches(".vouches_for(").count(),
+            2,
+            "вопросов у двери два — «можно ли» и «что выдано», — и каждый спрашивает годность у доказательства"
+        );
+        assert_eq!(
+            code.matches(concat!(".ali", "ve()")).count(),
+            0,
+            "своей проверки живости у двери нет: её держит `Admitted::vouches_for`"
+        );
     }
 
     /// **Пара B: сторона получает доступ, хотя записи зачисления у владельца базы нет и быть не может.**

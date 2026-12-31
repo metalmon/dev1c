@@ -1695,10 +1695,12 @@ where
             // подробность с путями остаётся нам (Important 5).
             Err(why) => return ours_to_blame(w, Refuse::new(code::LOCK, BOOK_UNREADABLE), why).await,
         };
-        // **Разрешение годится только для той пары, для которой его дали.** Иначе ключ, которому разрешили присылать свою
-        // базу (пара B), после переключения карточки на «База здесь» назвался бы стороной с агентами и получил бы НАШУ базу — без
-        // нового вопроса человеку.
-        if let Some(p) = seen.filter(|p| p.side == side) {
+        // **Сверки «для той ли пары дано разрешение» здесь больше нет — пара одна, и держит это разбор книги** (задача 6.4, карта
+        // дорог Н-2). Прежде запись помнила сторону, и разрешение, данное стороне с базой (пара B), не годилось вернувшемуся как
+        // сторона с агентами после переключения «Где база». Записей со стороной «с базой» книга теперь не читает вовсе
+        // (`enrolled::OnePair` — отказ разбора с названием нового порядка), а зачисляет только того, кто назвался стороной с
+        // агентами (проверка выше, до развилки). Сравнивать осталось не с чем: обе половины сравнения — одно и то же значение.
+        if let Some(p) = seen {
             // Снимка из книги (`p.peer_write` в прежнем своём смысле — итог,
             // замороженный в миг зачисления) в этом счёте больше нет, и это
             // Critical повторного ревью: наш собственный запрет в него попасть
@@ -1915,16 +1917,6 @@ where
     // до экрана, ни до книги: показывать и записывать чужую базу по карточке, у которой база здесь, было нечем оправдать.
     let shown_base = card.on_wire();
 
-    // **Признак базы ТОЙ стороны — и он не только для диалога.** Пара B: база у звонящего, агенты здесь, и вызов этих агентов назовёт
-    // его базу (`wire::Msg::McpOpen`). Назвать её он может только сам, и называет РОВНО ЗДЕСЬ, в заявке: возврат заявки не несёт и базу
-    // не называет вовсе (`Why::Return`). Не унести этот ключ в книгу допуска значило бы узнать его один раз и забыть — именно так до
-    // 24.11 и было: вызов по принятой карточке отвечал «по этой карточке ещё не подключались», пока `status` говорил «подключено»
-    // (разбор — `2026-11-17-live-run-checklist.md`). В паре A базы у той стороны нет, и называть ей нечего.
-    // **Ключа чужой базы в книгу больше не уезжает: его неоткуда взять** (находка ревью задачи 6.4). Нёс его звонящий во второй
-    // паре — там база стояла у него, и вызов его агентов назвал бы её, — а пары этой не существует. Назвавшийся стороной с базой
-    // до этого места не доходит: сторона спрошена выше и отказана словами.
-    let theirs = None;
-
     // Шаг четвёртый: человек. `enroll_wait` уходит ДО диалога — иначе зовущая
     // сторона просидит минуты в тишине и сочтёт её обрывом.
     write_msg(w, &Msg::EnrollWait).await?;
@@ -1985,7 +1977,7 @@ where
             // Карточка приезжает в гашение доводом, и это та самая, по которой код и нашёлся (`cards.by_base` выше): сверку
             // «код от этой карточки» `redeem` делает под своим замком заново (задача 6.2б, находка ревью). Здесь она сойтись
             // обязана всегда — карточку назвал сам код, — и несошедшаяся значит, что книгу между двумя чтениями переписали.
-            let gone = match crate::access::redeem(book.state(), card.id(), &secret, says_name.as_str(), peer, side, SystemTime::now()) {
+            let gone = match crate::access::redeem(book.state(), card.id(), &secret, says_name.as_str(), peer, SystemTime::now()) {
                 Ok(Awaiting::Base(_)) => None,
                 Ok(Awaiting::OtherCard) => Some(Refuse::new(code::TICKET_FOREIGN, OTHER_CARD_TEXT)),
                 // Срок мог выйти ровно здесь: между проверкой и этой строкой стоит решение
@@ -2004,22 +1996,20 @@ where
             // В книгу уходит ровно ОДНО — чужое объявление (`ceiling.allows()` ниже): своё мы спросим у настроек и книги рёбер
             // заново, когда ответ понадобится, а чужое больше неоткуда взять (`Party::peer_write`, там и довод).
             let write = card.write;
-            // Сторона уезжает в книгу вместе с разрешением: человек разрешил ЭТО, а не похожее. Переключит он потом «Где
-            // база» у карточки — и прежнее разрешение заговорило бы о другом (находка проверки безопасности 11.11, вторая волна).
-            // Тем же вызовом и тем же замком уезжает признак её базы (`theirs` выше): строка одна, писатель один, щели между
-            // «зачислил» и «запомнил базу» не бывает.
-            if let Err(why) = book.enroll(card.id(), peer, says_name.clone(), ceiling.allows(), side, theirs.as_ref()) {
+            // Ни стороны, ни признака чужой базы в книгу не уезжает (задача 6.4): пара одна, и зачисляется здесь всегда сторона с
+            // агентами — иного `Book::enroll` не выражает (`enrolled::OnePair`). Прежде сторона ехала с разрешением затем, чтобы
+            // после переключения «Где база» прежнее разрешение не заговорило о другом; теперь переключение меняет НАШУ сторону, а
+            // чужая одна и та же всегда — и собеседника, назвавшегося иначе, отказ встречает до развилки (проверка выше).
+            if let Err(why) = book.enroll(card.id(), peer, says_name.clone(), ceiling.allows()) {
                 return ours_to_blame(w, Refuse::new(code::NOT_ALLOWED, NOT_WRITTEN), why).await;
             }
             // Исход несёт НАШУ карточку проводным ключом в обеих парах: по нему принимающая сторона числит поток за карточкой
             // (`peer::answering` → `Cards::mine_named`), и отзыв этой карточки рвёт именно его.
             let base = BaseFields { write, ..card.on_wire() };
-            // А на провод наша база уезжает только там, где она у нас есть: в паре B её тут нет вовсе, и поле пустое — той стороне
-            // неоткуда узнать о базе, которой не бывает.
-            let said = match side {
-                Side::WithAgents => Some(base.clone()),
-                Side::WithBase => None,
-            };
+            // На провод уезжают поля НАШЕЙ базы — у принимающей она есть всегда (`Cards::pile`): пустым это поле ехало только во
+            // второй паре, которой больше нет. Поле кадра остаётся `Option` — снять его значит править протокол у обеих сторон разом,
+            // и это своя задача (тот же довод, что у поля базы в заявке ниже).
+            let said = Some(base.clone());
             // **Грамота владельцу базы уезжает ЗДЕСЬ, и только в паре B** (задача 6.2б). Там база у звонящего, права по ней выдаёт
             // он, а ввести его код может только эта сторона — дозваниваться ей нечем. Гасит код он сам, получив этот кадр, тем же
             // одним `access::redeem`, что и мы в паре A: второй дороги рождения ребра не заводится.
@@ -3265,7 +3255,6 @@ mod tests {
                     &secret_of(&code),
                     "ноутбук",
                     iroh::SecretKey::from_bytes(&[74; 32]).public(),
-                    Side::WithAgents,
                     SystemTime::now(),
                 )
                 .unwrap();
@@ -3355,8 +3344,8 @@ mod tests {
         let (mine, theirs, _book, asked, _code) = talk(
             "separate",
             |book, peer, base, _state| {
-                book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
-                book.enroll(&"b2".into(), base.id(), "Кто-то ещё", true, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
+                book.enroll(&"b2".into(), base.id(), "Кто-то ещё", true).unwrap();
                 (
                     // Код не понадобится вовсе: зачисление есть, непогашенных
                     // кодов нет, и предъявлять второму подключению нечего.
@@ -3389,7 +3378,7 @@ mod tests {
             "second-card",
             |book, peer, base, _state| {
                 // К первой карточке этот ключ уже зачислен.
-                book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
                 // А для второй человек только что выдал код.
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
                 plant_code(book.state(), "b2", &ticket);
@@ -3508,7 +3497,7 @@ mod tests {
         let (mine, theirs, book, asked, _code) = talk(
             "revoked",
             |book, peer, base, state| {
-                book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
                 let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
                 plant_code(book.state(), "b1", &ticket);
                 // Окно в соседнем процессе: своя книга на тот же файл.
@@ -3750,24 +3739,33 @@ mod tests {
         assert!(cards.serving_named(&there).is_none(), "а по карточке без базы — нет: отдавать нечего, и это не наша база");
     }
 
-    /// **Разрешение годится только для той пары, для которой его дали** (находка проверки безопасности 11.11, вторая волна).
+    /// **Разрешение прежней сборки, данное стороне с базой, вернувшегося ключа не впускает** (находка проверки безопасности 11.11,
+    /// вторая волна; носитель сменён задачей 6.4).
     ///
     /// Падало так: человек разрешил стороне, у которой база была на ЕЁ компьютере, потом переключил у карточки «Где база» на
-    /// «Здесь». Ключ возвращается, называет себя стороной с агентами — и прежнее разрешение, записанное о другом, пускает его к
-    /// НАШЕЙ базе без нового вопроса. Разрешение помнит свою сторону (`enrolled::Enrolled::side`), и чужой оно не отвечает.
+    /// «Здесь». Ключ возвращается, называет себя стороной с агентами — и прежнее разрешение, записанное о другом, пускало бы его к
+    /// НАШЕЙ базе без нового вопроса. До 6.4 запись помнила свою сторону и чужой не отвечала; теперь стороны у записи нет, а запись
+    /// прежней сборки со стороной «с базой» книга отвергает разбором с называнием нового порядка (`enrolled::OnePair`) — и
+    /// вернувшийся ключ незачислен. Утверждение то же, носитель другой.
     ///
-    /// **Предмет пробы ЖИВ и после схлопывания оси** (задача 6.4): переключатель «Где база» никуда не делся, значит и переключить
-    /// его человек может по-прежнему — а с ним меняется и наша сторона. Зеркальный случай (разрешение дано стороне с агентами, а
-    /// ключ возвращается стороной с базой) из пробы снят: его отказ приходит теперь РАНЬШЕ и от другого ответчика — назвавшись
-    /// стороной с базой карточке, у которой база здесь, собеседник получает несовпадение сторон (`Mismatch::BothHaveBase`), и
-    /// держит это сторож закона сторон. Две меры на один отказ тут и были бы дефектом.
+    /// **Предмет пробы ЖИВ и после схлопывания оси**: переключатель «Где база» никуда не делся, значит и переключить его человек
+    /// может по-прежнему — а с ним меняется и наша сторона. Зеркальный случай (разрешение дано стороне с агентами, а ключ
+    /// возвращается стороной с базой) из пробы снят: его отказ приходит РАНЬШЕ и от другого ответчика — назвавшись стороной с
+    /// базой карточке, у которой база здесь, собеседник получает несовпадение сторон, и держит это сторож закона сторон. Две меры
+    /// на один отказ тут и были бы дефектом.
     #[tokio::test]
     async fn a_grant_for_one_side_is_not_honoured_for_the_other() {
         {
-            let (name, granted, comes) = ("granted-there-comes-here", Side::WithBase, Side::WithAgents);
-            let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
-                // Разрешение в книге есть — выдано для ОДНОЙ стороны.
-                book.enroll(&"b1".into(), peer, "Разработчик", true, granted, None).unwrap();
+            let name = "granted-there-comes-here";
+            let mut talk = Alone::with(name, Decision::Allow, |_book, peer, state| {
+                // Запись прежней сборки — руками: `Book::enroll` такой больше не выражает, и это ровно то, что проверяется.
+                std::fs::write(
+                    state.join("enrolled.toml"),
+                    format!(
+                        "[[enrolled]]\ncard = \"b1\"\nkey = \"{peer}\"\nsays_name = \"Разработчик\"\nside = \"WithBase\"\nwrite = true\n"
+                    ),
+                )
+                .unwrap();
                 // Карточка лежит в куче принимающих: иначе отказ был бы про кучу, а не про разрешение.
                 Cards::here(vec![a_card("Ромашка", "b1", true)])
             })
@@ -3776,7 +3774,7 @@ mod tests {
             let hello = Msg::Hello {
                 proto_min: PROTO,
                 proto_max: PROTO,
-                side: comes,
+                side: Side::WithAgents,
                 says_name: "Разработчик".into(),
                 ceiling: Ceiling::Full,
                 why: Why::Return(Some("b1".into())),
@@ -3831,7 +3829,7 @@ mod tests {
             |book, peer, _state| {
                 // Зачислены ОБЕ: иначе названная карточка отсеялась бы допуском, и мерить было бы нечего.
                 for id in ["b1", "b2"] {
-                    book.enroll(&id.into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                    book.enroll(&id.into(), peer, "Разработчик", true).unwrap();
                 }
                 Cards::here(vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)])
             },
@@ -4065,7 +4063,7 @@ mod tests {
                 // «пишем, только если переменилось», и тест прошёл бы, даже
                 // если обновления потолка не было вовсе. Теперь переменилось
                 // оба раза, и каждое направление доказано своим заходом.
-                book.enroll(&"b1".into(), peer, "Разработчик", !write, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", !write).unwrap();
                 vec![a_card("Ромашка", "b1", true)]
             })
             .await;
@@ -4106,7 +4104,7 @@ mod tests {
         // Правду о том, что мы ей объявляем, говорит первое, и только оно.
         for (name, ours, stored) in [("ours-shut-stored-open", false, true), ("ours-open-stored-shut", true, false)] {
             let mut talk = Alone::new(name, Decision::Allow, |book, peer, _state| {
-                book.enroll(&"b1".into(), peer, "Разработчик", stored, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", stored).unwrap();
                 vec![a_card("Ромашка", "b1", ours)]
             })
             .await;
@@ -4139,7 +4137,7 @@ mod tests {
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 // Допуск и код — живые: отказ ниже не про них. Без этого тест
                 // нельзя было бы отличить от «кода не выдавали».
-                book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
                 plant_code(book.state(), "b1", &ticket);
                 Cards::Unreadable(OURS.into())
@@ -4201,7 +4199,7 @@ mod tests {
             // Код по этой карточке выдан и жив, допуск у стороны есть: отказ ниже не про них.
             let mut secret = None;
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
-                book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
                 let ticket = Ticket::issue(peer, None, vec![]).unwrap();
                 plant_code(book.state(), "b1", &ticket);
                 secret = Some(hex::encode(&*ticket.secret));
@@ -4258,7 +4256,7 @@ mod tests {
             let aside = |card: Card| Cards::Read { accepting: Vec::new(), not_accepting: vec![card] };
             let mut talk = Alone::with(name, Decision::Allow, |book, peer, _state| {
                 // Незачисленный к ЭТОЙ карточке — но зачисленный к соседней: книга непуста, и отказ не от того, что в ней нет ничего.
-                book.enroll(&if enrolled { "b1".into() } else { "b2".into() }, peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+                book.enroll(&if enrolled { "b1".into() } else { "b2".into() }, peer, "Разработчик", true).unwrap();
                 aside(a_card("Ромашка", "b1", true))
             })
             .await;
@@ -4296,8 +4294,8 @@ mod tests {
     #[tokio::test]
     async fn a_returning_side_gets_one_base_or_words_but_never_a_list() {
         let two = |book: &mut Book, peer: EndpointId, _state: &std::path::Path| {
-            book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
-            book.enroll(&"b2".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+            book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
+            book.enroll(&"b2".into(), peer, "Разработчик", true).unwrap();
             vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)]
         };
 
@@ -4336,7 +4334,7 @@ mod tests {
         // карточку сама. Так эта беда и залечивается сама собой у того, у кого
         // карточка к партнёру одна.
         let mut talk = Alone::new("returns-unnamed-one", Decision::Allow, |book, peer, _state| {
-            book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+            book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
             vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)]
         })
         .await;
@@ -4358,7 +4356,7 @@ mod tests {
     #[tokio::test]
     async fn a_returning_side_whose_card_is_no_longer_allowed_is_refused_in_words() {
         let mut talk = Alone::new("returns-revoked", Decision::Allow, |book, peer, _state| {
-            book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+            book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
             vec![a_card("Ромашка", "b1", true), a_card("Василёк", "b2", true)]
         })
         .await;
@@ -4398,7 +4396,7 @@ mod tests {
     #[tokio::test]
     async fn a_return_is_not_made_to_wait_for_a_request_issued_for_another_card() {
         let mut talk = Alone::new("returns-while-ticket", Decision::Allow, |book, peer, _state| {
-            book.enroll(&"b1".into(), peer, "Разработчик", true, Side::WithAgents, None).unwrap();
+            book.enroll(&"b1".into(), peer, "Разработчик", true).unwrap();
             // А для ВТОРОЙ карточки человек только что выдал код — он живой и
             // ждёт свою сторону. К этому потоку он не имеет никакого
             // отношения.

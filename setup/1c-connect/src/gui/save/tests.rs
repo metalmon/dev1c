@@ -2420,7 +2420,7 @@ fn access_of(ui: &Ui, card: &str) -> (iroh::EndpointId, crate::ticket::Ticket) {
     let key = iroh::SecretKey::generate().public();
     let ticket = crate::ticket::Ticket::issue(key, None, vec![]).unwrap();
     let mut book = crate::enrolled::Book::open(ui.kit.state()).unwrap();
-    book.enroll(&id, key, "Бухгалтер", true, crate::wire::Side::WithAgents, None).unwrap();
+    book.enroll(&id, key, "Бухгалтер", true).unwrap();
     // Код выдаётся той же дорогой, какой его пишет продукт (`access::issue_code`): с задачи 3 он лежит недородившимся ребром книги
     // доступа, а не записью книги зачислений.
     let c = ui.cfg.by_name(card).expect("карточка фикстуры");
@@ -3287,7 +3287,7 @@ fn the_book_is_reread_after_the_person_allows() {
         // файл, пока окно держит свой снимок.
         let peer = a_request_peer();
         let mut conversation = crate::enrolled::Book::open(&state).unwrap();
-        conversation.enroll(&card, peer, "Заказчик", true, crate::wire::Side::WithAgents, None).unwrap();
+        conversation.enroll(&card, peer, "Заказчик", true).unwrap();
         assert_eq!(
             crate::gui::enrollment(cx).book.as_ref().unwrap().of(&card).len(),
             0,
@@ -3314,10 +3314,7 @@ fn the_book_is_reread_when_a_request_arrives() {
         let state = ui_of(cx).kit.state().to_path_buf();
         crate::gui::enroll_of(cx, |e| e.book = Some(crate::enrolled::Book::open(&state).unwrap()));
         let peer = a_request_peer();
-        crate::enrolled::Book::open(&state)
-            .unwrap()
-            .enroll(&"Клевер".into(), peer, "Сосед", false, crate::wire::Side::WithAgents, None)
-            .unwrap();
+        crate::enrolled::Book::open(&state).unwrap().enroll(&"Клевер".into(), peer, "Сосед", false).unwrap();
         assert_eq!(crate::gui::enrollment(cx).book.as_ref().unwrap().of(&"Клевер".into()).len(), 0, "иначе тест проверяет не то");
 
         take_request(cx, gone_pending(a_request()));
@@ -3461,10 +3458,7 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
         let state = ui_of(cx).kit.state().to_path_buf();
         // Ключ, которого среди карточек нет вовсе: так выглядит книга после того,
         // как у карточки отняли её строку `id`.
-        crate::enrolled::Book::open(&state)
-            .unwrap()
-            .enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false, crate::wire::Side::WithAgents, None)
-            .unwrap();
+        crate::enrolled::Book::open(&state).unwrap().enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false).unwrap();
 
         crate::gui::save::reread_book(cx);
         let said = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось соединения")).count();
@@ -3530,7 +3524,7 @@ fn a_revoke_by_another_process_leaves_the_window_within_one_tick() {
         let card = ui_of(cx).cfg.current().id();
         let key = iroh::SecretKey::from_bytes(&[11u8; 32]).public();
         let mut book = crate::enrolled::Book::open(ui_of(cx).kit.state()).expect("книга допуска завелась");
-        book.enroll(&card, key, "Заказчик", true, crate::wire::Side::WithAgents, None).expect("зачисление записалось");
+        book.enroll(&card, key, "Заказчик", true).expect("зачисление записалось");
         crate::gui::enroll_of(cx, |e| e.book = Some(book));
 
         // Чужой процесс — своя `Book` на тот же файл, ровно как набранный `1c-connect revoke`.

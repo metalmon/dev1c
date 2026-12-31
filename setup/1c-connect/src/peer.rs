@@ -1553,11 +1553,11 @@ async fn accepting(node: Node, channels: Channels, kit: Kit, tx: UnboundedSender
 /// **Чего здесь нет нарочно.** Ни одного правила моста: ни белого списка инструментов, ни подмешивания своих, ни пересоздания ребёнка.
 /// Мост стоит на той стороне, у базы, и это и есть граница работы — «меняется труба, а не механизм» (спека протокола, раздел «MCP»).
 ///
-/// **Куда вести вызов, решает `enrolled::route`, и решает это ОДИНАКОВО для карточки, которая звонила, и для той, которая звонок
-/// приняла.** Кто кому позвонил при знакомстве, не решает, кто потом может спросить базу: достижимость узлов iroh симметрична, а
-/// «где база» и «где агенты» — две независимые вещи (спека серверного режима 29.10). Второго списка партнёров под это не заводится:
-/// у звонившей карточки ключ и признак базы лежат рядом с партнёром (`Partners::route_of`), у принявшей — в книге допуска, рядом с
-/// ключом той стороны и её `side` (`Party::base`); обе памяти уже были, и обе спрашивает одна функция.
+/// **Куда вести вызов, решает `enrolled::route`, и спрашивает он одну память — партнёра звонившей карточки** (`Partners::route_of`).
+/// Сюда соединение приходит только у карточки с базой на той стороне (`listen::Toward::Channel`), а такая карточка звонит сама:
+/// звонит тот, у кого агенты (замысел, раздел 5). До 6.4 функция спрашивала и вторую память — книгу допуска принявшей карточки, где
+/// лежал признак базы зачисленной стороны (пара B), — и это было верно для своего времени (живой прогон 24.11); второй памяти не
+/// стало вместе с парой (`enrolled::OnePair`).
 async fn pipe_calls(
     kit: &Kit,
     tx: &UnboundedSender<Out>,
@@ -1589,11 +1589,10 @@ async fn open_calls(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<(), common::Event> {
     let partners = Partners::open(kit.state()).map_err(common::Event::Fail)?;
-    // Книга открывается ЗДЕСЬ, а не держится снимком: `open` перечитывает файл под замком, и список зачисленных у неё свежий.
-    // Решение о ДОПУСКЕ по этому списку не принимается (на это есть `enrolled_to`, читающий диск под каждый вопрос) — здесь
-    // решается, куда уходит НАШ вызов, а отозванная сторона отсечётся там, где допуск и спрашивают: у себя (`Admission::of`).
-    let book = Book::open(kit.state()).map_err(common::Event::Fail)?;
-    let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| common::Event::Warn(w.to_string()))?;
+    // Книга допуска здесь больше не читается (задача 6.4): дальний конец называет только партнёр звонившей карточки, а у
+    // зачисленной стороны базы не бывает (`enrolled::OnePair`). Сюда соединение приходит только у карточки с базой на той стороне
+    // (`listen::Toward::Channel`), то есть у той, что звонила сама.
+    let route = crate::enrolled::route(partners.route_of(card)).map_err(|w| common::Event::Warn(w.to_string()))?;
     let Some(channel) = channels.of(route.key) else {
         return Err(common::Event::Warn("Вызов агента некуда вести: связь с той стороной сейчас не держится.".to_string()));
     };
@@ -1691,9 +1690,18 @@ async fn sync_folder(
     // каким её зовёт профиль, и решить, исходники это или документы. Приговор «можно ли» спрашивают ниже и у двери.
     let developer = crate::access::works_as_developer(&crate::access::granted_here(kit.state(), card)?);
     let root = crate::folder::exchange::folder_of(conn, developer)?;
+    // **У карточки с базой ЗДЕСЬ дальнего конца нет, и говорится это своими словами, а не «ещё не подключались»** (задача 6.4,
+    // карта дорог Н-2). Дальний конец называет партнёр звонившей карточки; к принимающей приходят, и зачисленных к ней сторон может
+    // быть сколько угодно — выбрать, с кем из них меняться, здесь нечем. До 6.4 владелец базы на «Обменять папку» читал ложь
+    // «по этой карточке ещё не подключались» при живом подключении: фильтр по стороне в `route` закрывал дорогу молча.
+    //
+    // Вопрос этот — обмена, не вызова: поток вызовов до карточки с базой здесь не доходит вовсе (`listen::Toward::Child`), и
+    // ставить меру в `route` значило бы ставить её на дороге, которой у второго зовущего нет.
+    if conn.base_is_here() {
+        return Err(crate::folder::exchange::STARTS_WHERE_THE_AGENTS_ARE.to_string());
+    }
     let partners = Partners::open(kit.state()).map_err(|e| e.to_string())?;
-    let book = Book::open(kit.state()).map_err(|e| e.to_string())?;
-    let route = crate::enrolled::route(partners.route_of(card), &book.of(card)).map_err(|w| w.to_string())?;
+    let route = crate::enrolled::route(partners.route_of(card)).map_err(|w| w.to_string())?;
     let channel = channels.of(route.key).ok_or(crate::folder::exchange::NOT_HELD)?;
     // Допуск: живой управляющий поток этой карточки к этому ключу. Потолок,
     // который он отдаёт, обмену НЕ годится — и с задачи 4а уже не потому, что
@@ -3045,10 +3053,10 @@ mod tests {
 
         let owner = iroh::SecretKey::from_bytes(&[41u8; 32]).public();
         let stranger = iroh::SecretKey::from_bytes(&[43u8; 32]).public();
-        let mut enrolled = crate::enrolled::Book::open(kit.state()).expect("пустая книга допуска");
-        enrolled
-            .enroll(&card, owner, "станция", true, crate::wire::Side::WithBase, Some(&crate::wire::CardRef::new("trade-7c21")))
-            .expect("зачисление владельца базы к этой карточке");
+        // Владелец базы — партнёр звонившей карточки, а не зачисленная сторона (задача 6.4): к нему звонят, он принимает.
+        let mut partners = Partners::open(kit.state()).expect("пустая книга партнёров");
+        partners.remember(&card, &Partner { key: owner, relay: None, direct: vec![] }).expect("партнёр записан");
+        partners.remember_base_id(&card, &crate::wire::CardRef::new("trade-7c21")).expect("и признак его базы");
 
         let live = Live::default();
         live.remember(owner, Some(card.clone()), None, Ceiling::Full, true);

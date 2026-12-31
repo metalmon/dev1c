@@ -9888,20 +9888,8 @@ mod tests {",
     #[test]
     fn an_accepting_card_shows_its_code_and_the_parties_it_enrolled() {
         let parties = vec![
-            crate::enrolled::Party {
-                side: crate::wire::Side::WithAgents,
-                key: a_key(7),
-                says_name: "Ромашка-бухгалтерия".into(),
-                peer_write: true,
-                base: None,
-            },
-            crate::enrolled::Party {
-                side: crate::wire::Side::WithAgents,
-                key: a_key(9),
-                says_name: "".into(),
-                peer_write: false,
-                base: None,
-            },
+            crate::enrolled::Party { key: a_key(7), says_name: "Ромашка-бухгалтерия".into(), peer_write: true },
+            crate::enrolled::Party { key: a_key(9), says_name: "".into(), peer_write: false },
         ];
         let card = accepting_card();
         let b = accepting_block(&card, Some("КОД-СТРОКА"), Some(&parties), &Agents::default())
@@ -10349,13 +10337,7 @@ mod tests {",
     #[test]
     fn the_card_shows_the_right_that_holds_now_and_names_who_limited_it() {
         let said = |c: &Connection, peer_write: bool| {
-            let party = vec![crate::enrolled::Party {
-                side: crate::wire::Side::WithAgents,
-                key: a_key(7),
-                says_name: "Ромашка".into(),
-                peer_write,
-                base: None,
-            }];
+            let party = vec![crate::enrolled::Party { key: a_key(7), says_name: "Ромашка".into(), peer_write }];
             accepting_block(c, None, Some(&party), &Agents::default()).expect("блок есть").parties[0].access
         };
 

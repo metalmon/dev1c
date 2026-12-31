@@ -993,6 +993,89 @@ fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
     });
 }
 
+/// **Запись базы заводит САМО сохранение карточки с базой здесь, а не только выдача кода или прав** (задача 6.5, шаг 3).
+///
+/// Чем это куплено: до этой правки `put_base` продуктовых зовущих не имел вовсе, а `base_for_card` звали только выдача кода
+/// (`codes::issue`) и выдача прав (`save::set_profile`) — и две дороги складывались в замок, из-за которого ось `base_here` не
+/// снялась задачей 6.4: единственным ответчиком на «где база» должна стать запись книги, а у свежей карточки записи нет, пока
+/// человек не нажал ни «Выдать код», ни профиль. Теперь создатель у записи — «Сохранить», и запись есть у всякой сохранённой
+/// карточки с базой здесь.
+///
+/// Свежая карточка (`add_connection`) записи ещё НЕ получает: у неё нет каталога базы, и база без каталога — не база. Запись
+/// рождается первым «Сохранить», которое каталог и приносит.
+///
+/// Поля записи читаются текстом файла, а не книгой: состав записей наружу книга не отдаёт
+/// (`access::tests::the_fields_of_a_base_are_read_by_nobody_outside_the_book`), и проба обязана это уважать.
+#[test]
+fn a_fresh_card_gets_its_base_record_on_save() {
+    in_app(|cx| {
+        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.current = String::new();
+        let made = add_connection(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
+        let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
+        let state = ui_of(cx).kit.state().to_path_buf();
+        assert!(
+            crate::access::AccessBook::granted(&state).unwrap().base_of(&key).is_none(),
+            "свежая карточка без каталога базы записи ещё не имеет"
+        );
+
+        let mut host = ui_of(cx).cfg.by_name(&made).unwrap().clone();
+        host.base_path = "C:\\Bases\\Buh".into();
+        host.db_user = "Администратор".into();
+        save_host(cx, host).unwrap();
+
+        let book = crate::access::AccessBook::granted(&state).unwrap();
+        assert!(book.base_of(&key).is_some(), "сохранённая карточка с базой здесь получила запись базы");
+        let text = std::fs::read_to_string(state.join(crate::access::FILE)).unwrap();
+        // Печать toml вправе выбрать и буквальную строку в апострофах, и обычную с удвоенной косой — проба спрашивает каталог, а не стиль.
+        assert!(text.contains("C:\\Bases\\Buh") || text.contains("C:\\\\Bases\\\\Buh"), "каталог базы — в записи:\n{text}");
+        assert!(text.contains(&format!("name = {made:?}")), "имя карточки — в записи:\n{text}");
+    });
+}
+
+/// Имя записи — копия имени карточки, и переименование ведёт его за собой тем же единственным писателем (`base_for_card`),
+/// не меняя номера: номером ключуются коды и держатели.
+#[test]
+fn renaming_a_saved_card_renames_its_base_record_and_keeps_the_number() {
+    in_app(|cx| {
+        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.current = String::new();
+        let made = add_connection(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
+        let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
+        let mut host = ui_of(cx).cfg.by_name(&made).unwrap().clone();
+        host.base_path = "C:\\Bases\\Buh".into();
+        save_host(cx, host).unwrap();
+        let state = ui_of(cx).kit.state().to_path_buf();
+        let before = crate::access::AccessBook::granted(&state).unwrap().base_of(&key).expect("запись заведена сохранением");
+
+        rename(ui_of(cx), &made, "Бухгалтерия").unwrap();
+
+        assert_eq!(crate::access::AccessBook::granted(&state).unwrap().base_of(&key), Some(before), "номер тот же");
+        let text = std::fs::read_to_string(state.join(crate::access::FILE)).unwrap();
+        assert!(text.contains("name = \"Бухгалтерия\""), "имя записи сменилось вместе с именем карточки:\n{text}");
+        assert!(!text.contains(&format!("name = {made:?}")), "прежнего имени в записи не осталось:\n{text}");
+    });
+}
+
+/// **Карточке с базой на другом компьютере записи не заводится** — чужой базы как записи не бывает (мантра замысла), и ничего,
+/// что ключуется записью (код, права агентам), такой карточке через сохранение не открывается: расширения нет (правило ветки 8).
+#[test]
+fn a_card_with_the_base_elsewhere_gets_no_record_on_save() {
+    in_app(|cx| {
+        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.current = String::new();
+        let made = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
+        let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
+        let host = ui_of(cx).cfg.by_name(&made).unwrap().clone();
+        save_host(cx, host).unwrap();
+        let state = ui_of(cx).kit.state().to_path_buf();
+        assert!(
+            crate::access::AccessBook::granted(&state).unwrap().base_of(&key).is_none(),
+            "у карточки с базой на другом компьютере записи базы нет"
+        );
+    });
+}
+
 /// Ослаблена ТОЛЬКО полнота полей карточки: правила СПИСКА переименование
 /// держат целиком. Файл с двумя карточками к одной базе (или с вложенными
 /// папками) человек может завести руками, и смена имени в таком файле

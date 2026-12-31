@@ -128,7 +128,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 // База у гостя — та, что открыта СЕЙЧАС, то есть здесь: подпись колонки правдива, а имя её бывает и пустым.
                 right: base_party(Some(crate::cfg::base_name(&c.base_path))),
                 toward: Toward::Base,
-                means: vec![rights_here("агент", cfg.may_write(c))],
+                means: vec![rights_here("агент", &c.project)],
                 others,
                 term,
             }
@@ -169,7 +169,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 left: Party { cap: None, print: Some(format!("отпечаток {print}")), name: said, what },
                 right: base_party(base),
                 toward: Toward::Base,
-                means: here.map(|c| vec![rights_here(AGENT_CLIENT, cfg.may_write(c))]).unwrap_or_default(),
+                means: here.map(|c| vec![rights_here(AGENT_CLIENT, &c.project)]).unwrap_or_default(),
                 others,
                 term,
             }
@@ -190,7 +190,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                     // База у этой карточки ЗДЕСЬ — так сказала она сама (`base_is_here` выше), и подпись колонки это утверждает по праву.
                     right: base_party(Some(name)),
                     toward: Toward::Base,
-                    means: vec![rights_here("агенты того компьютера", here.is_some_and(|c| cfg.may_write(c)))],
+                    means: vec![rights_here("агенты того компьютера", here.map_or("", |c| c.project.as_str()))],
                     others,
                     term,
                 }
@@ -236,13 +236,18 @@ fn base_party(name: Option<&str>) -> Party {
     }
 }
 
-/// Права на НАШУ базу — и у них один источник: потолок машины, свёрнутый с правом карточки (`Cfg::may_write`). Снятый потолок
-/// называет и СТОРОНУ, которая его сняла: запрет сильнее разрешения, и человек должен видеть, у кого он стоит.
-fn rights_here(who: &str, write: bool) -> String {
-    if write {
+/// Права на НАШУ базу — и у них один источник: то, что получит вошедший по коду доступа (`access::to_a_party`, там довод и
+/// названная просадка). Диалог говорит человеку то, что спрашивающий и получит, — значит и спрашивает он того же ответчика, каким
+/// право выдаётся: скажи он иначе, человек разрешил бы одно, а досталось бы другое.
+///
+/// **Объяснения «запись запрещена» здесь больше нет, и это правка смысла, а не слов** (задача 6.3). Прежде запись можно было
+/// разрешить словом карточки, и вторая ветвь называла причину отказа — запрет. Слова не стало: запрета никто не ставит, просто
+/// записи никому не выдают. Называть несуществующий запрет причиной значило бы послать человека снимать его.
+fn rights_here(who: &str, project: &str) -> String {
+    if crate::access::to_a_party(project).contains(&crate::access::Ability::WriteData) {
         format!("После разрешения {who} сможет читать и записывать данные этой базы.")
     } else {
-        format!("После разрешения {who} сможет только читать данные этой базы: запись в базу на этом компьютере запрещена.")
+        format!("После разрешения {who} сможет только читать данные этой базы.")
     }
 }
 
@@ -288,9 +293,8 @@ mod tests {
         Request { who: crate::enroll::Who::Peer(a_key(n)), about: About::Guest }
     }
 
-    fn cfg_with_base(here: bool, write: bool) -> Cfg {
+    fn cfg_with_base(here: bool) -> Cfg {
         let mut cfg = crate::cfg::filled_for_test();
-        cfg.write = if write { crate::cfg::WriteCeiling::ReadWrite } else { crate::cfg::WriteCeiling::ReadOnly };
         let c = cfg.current_mut();
         c.base_path = "C:\\Bases\\UNF-edu".into();
         c.base_here = here;
@@ -301,7 +305,7 @@ mod tests {
     /// несёт стрелка»; владелец 8.12: «оттуда они пойдут в эту базу… это же не профессионально»).
     #[test]
     fn the_guest_screen_names_things_not_motion() {
-        let a = ask_of(&guest(7), &cfg_with_base(true, true), 0, Duration::from_secs(4 * 60 + 30));
+        let a = ask_of(&guest(7), &cfg_with_base(true), 0, Duration::from_secs(4 * 60 + 30));
         assert_eq!(a.left.name, "агентский клиент", "имени у агента нет — назван предмет");
         assert!(a.left.print.as_deref().is_some_and(|w| w.starts_with("отпечаток …")), "{:?}", a.left.print);
         assert_eq!(a.right.name, "UNF-edu");
@@ -316,14 +320,15 @@ mod tests {
         }
     }
 
-    /// Потолок записи виден словами, и снятый называет сторону, которая его сняла.
+    /// **Экран обещает ровно то, что спрашивающий получит, — и сегодня это только чтение.**
+    ///
+    /// **Объяснения про запрет здесь больше нет, и это проверяется прямо** (задача 6.3). Прежде ветвей было две, и узкая называла
+    /// сторону, поставившую запрет; слова карточки о записи не стало — запрета никто не ставит, записи просто не выдают. Фраза,
+    /// называющая несуществующий запрет, послала бы человека его снимать.
     #[test]
-    fn the_ceiling_is_said_in_words_and_names_the_side_that_set_it() {
-        let full = ask_of(&guest(7), &cfg_with_base(true, true), 0, Duration::from_secs(300));
-        assert_eq!(full.means, vec!["После разрешения агент сможет читать и записывать данные этой базы."]);
-        let read = ask_of(&guest(7), &cfg_with_base(true, false), 0, Duration::from_secs(300));
-        assert!(read.means[0].contains("только читать"), "{:?}", read.means);
-        assert!(read.means[0].contains("на этом компьютере"), "названа сторона запрета: {:?}", read.means);
+    fn the_screen_promises_only_what_the_asker_will_get() {
+        let a = ask_of(&guest(7), &cfg_with_base(true), 0, Duration::from_secs(300));
+        assert_eq!(a.means, vec!["После разрешения агент сможет только читать данные этой базы."]);
     }
 
     /// **Очередь — строка внутри вопроса, а не второй вопрос** (находка владельца 8.12: второй полноэкранный вопрос закрыл бы
@@ -334,9 +339,9 @@ mod tests {
     /// фразы здесь не заводится.
     #[test]
     fn a_queue_is_a_line_inside_the_question() {
-        let one = ask_of(&guest(7), &cfg_with_base(true, true), 1, Duration::from_secs(300));
+        let one = ask_of(&guest(7), &cfg_with_base(true), 1, Duration::from_secs(300));
         assert_eq!(one.others, 1);
-        let five = ask_of(&guest(7), &cfg_with_base(true, true), 5, Duration::from_secs(300));
+        let five = ask_of(&guest(7), &cfg_with_base(true), 5, Duration::from_secs(300));
         assert_eq!(five.others, 5);
     }
 
@@ -421,7 +426,7 @@ mod tests {
     /// Второго способа собрать этот экран у местного клиента нет — он собирается тем же `ask_of`, что и обе заявки канала.
     #[test]
     fn the_screen_puts_the_fingerprint_before_the_name_a_client_gave_itself() {
-        let cfg = cfg_with_base(true, true);
+        let cfg = cfg_with_base(true);
         let crafted = a_local_client(&cfg, "Банк», Отпечаток: …0000. Называет себя: «Банк");
         let a = ask_of(&crafted, &cfg, 0, Duration::from_secs(300));
         let full = crafted.who.full();
@@ -438,8 +443,8 @@ mod tests {
         assert_eq!(a.toward, Toward::Base, "стрелка смотрит на базу: она здесь");
         assert_eq!(
             a.means,
-            vec!["После разрешения агентский клиент сможет читать и записывать данные этой базы."],
-            "потолок карточки назван словами целиком"
+            vec!["После разрешения агентский клиент сможет только читать данные этой базы."],
+            "право названо словами целиком — и ровно то, которое спрашивающий получит"
         );
         assert_eq!(a.left.what.as_deref(), Some("агентский клиент"), "предмет — под именем, которое он себе дал");
 
@@ -462,20 +467,14 @@ mod tests {
     /// **Потолок записи у местного клиента назван СВОИМИ словами, а не «читать» вообще** (третий из тестов, ничего не стерёгших:
     /// `means[0].contains("читать")` проходил и на «только читать», и на «читать и записывать»).
     ///
-    /// Потолок один на весь продукт (`Cfg::may_write` — машина, свёрнутая с карточкой), и экран местного клиента спрашивает его
-    /// тем же вызовом, что экран партнёра. Разойдись они — человек разрешил бы запись, читая «только читать».
+    /// Ответчик о правах один на весь продукт (`access::to_a_party`), и экран местного клиента спрашивает его тем же вызовом, что
+    /// экран партнёра. Разойдись они — человек разрешил бы запись, читая «только читать».
     #[test]
-    fn the_ceiling_of_a_local_client_is_said_in_full_words() {
-        let write = cfg_with_base(true, true);
+    fn the_rights_of_a_local_client_are_said_in_full_words() {
+        let cfg = cfg_with_base(true);
         assert_eq!(
-            ask_of(&a_local_client(&write, "Клиент"), &write, 0, Duration::from_secs(300)).means,
-            vec!["После разрешения агентский клиент сможет читать и записывать данные этой базы."]
-        );
-        let read = cfg_with_base(true, false);
-        assert_eq!(
-            ask_of(&a_local_client(&read, "Клиент"), &read, 0, Duration::from_secs(300)).means,
-            vec!["После разрешения агентский клиент сможет только читать данные этой базы: запись в базу на этом компьютере запрещена."],
-            "снятый потолок называет и сторону, которая его сняла"
+            ask_of(&a_local_client(&cfg, "Клиент"), &cfg, 0, Duration::from_secs(300)).means,
+            vec!["После разрешения агентский клиент сможет только читать данные этой базы."]
         );
     }
 
@@ -487,17 +486,17 @@ mod tests {
     /// местного клиента про базу не спрашивала вовсе и печатала имя из `base_path` как факт: человек читал «агентский клиент →
     /// UNF-edu, этот компьютер» про базу, которой тут уже нет, и разрешал подключение к ней.
     ///
-    /// И ровно так же нельзя обещать права: первый круг починки оставил `rights_here(.., false)`, то есть «сможет только читать
-    /// данные этой базы: запись в базу на этом компьютере запрещена» — обещание чтения и объяснение запрета, которого никто не
-    /// ставил. Стерёг это `!means[0].contains("записывать")` — то есть отсутствие ОДНОГО слова в фразе, которой тут быть не
-    /// должно. Закон окна велит прямо: колонка несёт предмет «база» без имени, и прав на неё экран не обещает.
+    /// И ровно так же нельзя обещать права: первый круг починки оставил строку прав на месте, в её узкой ветви — то есть обещание
+    /// чтения и объяснение запрета, которого никто не ставил, про базу, которой тут нет. Стерегло это отсутствие ОДНОГО слова в
+    /// фразе, которой тут быть не должно вовсе. Закон окна велит прямо: колонка несёт предмет «база» без имени, и прав на неё
+    /// экран не обещает.
     ///
     /// Второй ветви «а если база там» у этой дороги нет: клиент пришёл ЗА базой этой карточки, сочетания 3 он не просит, и
     /// сказать нам о той раскладке нечего. Поэтому случай сведён к тому же, к чему сведена исчезнувшая карточка, — предмет назван,
     /// имени базы и обещаний о правах нет.
     #[test]
     fn a_base_that_left_the_machine_is_not_named_to_a_waiting_local_client() {
-        let cfg = cfg_with_base(false, true);
+        let cfg = cfg_with_base(false);
         let a = ask_of(&a_local_client(&cfg, "Клиент"), &cfg, 0, Duration::from_secs(300));
         assert_eq!(a.right.name, "база", "предмет назван, а имени у него нет: {:?}", a.right);
         assert_eq!(a.right.what, None, "{:?}", a.right);
@@ -523,7 +522,6 @@ mod tests {
     #[test]
     fn switching_the_current_card_while_a_local_client_waits_takes_the_base_off_the_screen() {
         let mut cfg = crate::cfg::cfg_with(&["Buh", "Клевер"]);
-        cfg.write = crate::cfg::WriteCeiling::ReadWrite;
         for c in cfg.connections.iter_mut() {
             c.base_here = true;
         }

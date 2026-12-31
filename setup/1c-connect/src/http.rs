@@ -8,7 +8,7 @@
 //!
 //! **Второго пути к базе здесь нет** (анти-цель спеки). Запрос уходит в тот
 //! же `bridge::pipe_jsonrpc`, что обслуживает местного агента и гостя, —
-//! значит выключатель, потолок записи, страж публикации и журнал действуют и
+//! значит выключатель, выданные права, страж публикации и журнал действуют и
 //! на этой дороге, и действуют они одной мерой, а не похожей.
 //!
 //! **Личность клиента — его ключ** (`agentkey::Keys`), и только он: ключ
@@ -1172,24 +1172,27 @@ mod tests {
         no_latin(&raw);
     }
 
-    /// **Потолок «только чтение» действует и на этой дороге** (проверка 3
-    /// спеки). Своего ослабления у неё нет: поток приносит потолок ТОЙ стороны,
-    /// а той стороны здесь нет вовсе — значит действует потолок машины, и
-    /// ребёнку он уезжает ключом `--access` при сборке команды.
+    /// **Выданное право действует и на этой дороге** (проверка 3 спеки). Своего
+    /// объявления у неё нет: поток приносит объявление ТОЙ стороны, а той
+    /// стороны здесь нет вовсе — значит решает одно выданное, и ребёнку оно
+    /// уезжает ключом `--access` при сборке команды.
     ///
     /// Сверяется сама команда, а не признак рядом с ней: признак мог бы
-    /// совпасть, а ключ до ребёнка не доехать — и потолок остался бы словом в
-    /// настройках.
+    /// совпасть, а ключ до ребёнка не доехать — и право осталось бы словом в
+    /// книге рёбер.
     #[test]
-    fn the_read_only_ceiling_reaches_the_child_of_this_road_too() {
+    fn the_granted_right_reaches_the_child_of_this_road_too() {
         let kit = common::kit::Kit::at(std::path::Path::new("."));
-        for (access, want) in [("read_only", "read_only"), ("read_write", "read_write")] {
-            let cfg = crate::cfg::filled_for_test().with_access(access);
-            // То же, что делает `Serve::serve` с потоком агентского клиента.
-            let tightened = crate::session::tightened(&cfg, crate::session::agent_client_ceiling());
-            let cmd = crate::bridge::mcp_command(&tightened, &kit);
+        let cfg = crate::cfg::filled_for_test();
+        // Своего объявления у этой дороги нет вовсе (`session::agent_client_ceiling`): человек и клиент на одной машине. Значит
+        // ключ ребёнка выводится из ВЫДАННОГО — и проба берёт два набора, которые об этом расходятся. Прежде здесь щёлкалась
+        // настройка рядом с базой; её не стало (задача 4б-4b), и ужесточать настройки на месте больше нечем.
+        assert_eq!(crate::session::agent_client_ceiling(), crate::wire::Ceiling::Full, "вводная: эта дорога о себе ничего не запрещает");
+        for (profile, want) in [(crate::access::Profile::Developer, "read_only"), (crate::access::Profile::BusinessUser, "read_write")] {
+            let allowed = profile.abilities().expect("состав");
+            let cmd = crate::bridge::mcp_command(&cfg, &kit, &allowed);
             let argv: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-            assert!(argv.windows(2).any(|w| w == ["--access", want]), "{access}: {argv:?}");
+            assert!(argv.windows(2).any(|w| w == ["--access", want]), "{profile:?}: {argv:?}");
         }
     }
 

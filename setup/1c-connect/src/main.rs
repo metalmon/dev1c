@@ -302,7 +302,31 @@ fn run() -> Result<()> {
             | Cmd::Peers { .. }
             | Cmd::Revoke { .. }
     );
-    let cfg = if read_only { cfg::Cfg::load_unchecked(&kit)? } else { cfg::Cfg::load(&kit)? };
+    // **Отказ чтения у долгоживущих команд обязан оставить СЛЕД НА ДИСКЕ, а не только слова в консоль** (ruling ведущего, второй
+    // круг ревью 6.3; замер: до этой правки такой отказ давал НОЛЬ строк журнала).
+    //
+    // Чем опасен случай, и он уже был замерен владельцем 24.11 на соседнем отказе: `serve` сказал всё верно в консоль, ушёл с кодом
+    // 1, а в журнале не было ни строки — и тому, кто поднял `serve` задачей планировщика, искать беду было негде. Та же дыра жила
+    // здесь, этажом выше: подъём журналит свои отказы (`gui::launch`, `serve`/`connect` ниже), а отказ ЧТЕНИЯ случается раньше них
+    // всех — `ctx` ещё нет, и журналить было некому.
+    //
+    // **Печатаются слова по-прежнему ОДНИМ местом** (`main`, рамка `journal::stopped`): здесь только след, без второй печати той же
+    // строки — запрет на двойное произнесение тот же, что у `say_aloud`.
+    //
+    // Разряд команд — те, у кого человека у экрана может не быть вовсе: `serve` и `connect`. Остальные набирают руками и читают
+    // отказ там же, где набрали; писать им в журнал значило бы засорять его тем, что уже прочитано.
+    let cfg = {
+        let read = if read_only { cfg::Cfg::load_unchecked(&kit) } else { cfg::Cfg::load(&kit) };
+        match read {
+            Ok(c) => c,
+            Err(e) => {
+                if matches!(cmd, Cmd::Serve | Cmd::Connect) {
+                    journal::record_stop(&kit, &format!("{e:#}"));
+                }
+                return Err(e);
+            }
+        }
+    };
     let ctx = make_ctx(kit, cfg, cli.dry_run, cli.yes);
     let ops = ops_host::host();
     // Срок заглушки лицензии вышел — разовые команды, меняющие машину, не
@@ -585,7 +609,6 @@ fn use_connection(ctx: &Ctx, name: Option<&str>) -> Result<()> {
     // (`cfg.rs`): между чтением и записью человек может успеть править файл
     // руками.
     let mut cfg = ctx.cfg.clone();
-    cfg.switch_current(name).map_err(|e| anyhow::anyhow!("{e}"))?;
     let path = ctx.kit.state_path(cfg::FILE);
     anyhow::ensure!(
         path.exists(),
@@ -594,9 +617,11 @@ fn use_connection(ctx: &Ctx, name: Option<&str>) -> Result<()> {
         path.display()
     );
     let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: файл не прочитан — {e}", path.display()))?;
-    let text = common::toml_render::set(&text, "", "current", &format!("{name:?}"));
+    // Перевод желания на язык старых настроек — ОДНО место на программу, и живёт оно рядом с переходником, который это желание
+    // читает (`access::connect_my_agents_to`). Своей правки корневого ключа у подкоманды больше нет: она была второй.
+    let text = one_c_connect::access::connect_my_agents_to(&mut cfg, &text, name).map_err(|e| anyhow::anyhow!("{e}"))?;
     common::kit::write_text(&path, &text).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    println!("Теперь текущее соединение — «{name}».");
+    println!("Агенты подключены к базе «{name}».");
     Ok(())
 }
 
@@ -950,6 +975,35 @@ mod tests {
             assert!(!branch.contains(name), "{name} в оконной ветви: его отказ уйдёт мимо показа слов, и человек не увидит ничего");
         }
         assert!(branch.contains("gui::launch_window(hidden)"), "оконная ветвь обязана отдавать подъём единственному пути");
+    }
+
+    /// **Отказ ЧТЕНИЯ настроек у долгоживущих команд оставляет след на диске.**
+    ///
+    /// Чем опасен случай (ruling ведущего, второй круг ревью 6.3; замер до правки — ноль строк журнала). Подъём журналит свои
+    /// отказы, но отказ чтения случается раньше всех них: `ctx` ещё нет. Для `serve` и `connect` человека у экрана может не быть
+    /// вовсе — их поднимают задачей планировщика, — и такой отказ был виден только в консоли, которой никто не читает. Человек
+    /// увидел бы лишь, что агенты до базы не достают.
+    ///
+    /// Сторож ТЕКСТОВЫЙ по тому же доводу, что у соседа выше: отказ чтения и выход из процесса в прогоне не воспроизводятся. Держит
+    /// он три вещи — что след оставляется, что оставляется он ровно у этих двух команд и что СЛОВА отсюда не печатаются (печать одна
+    /// на программу, рамкой `journal::stopped`; вторая была бы двойным произнесением).
+    #[test]
+    fn a_failed_read_leaves_a_trace_for_the_long_running_commands() {
+        const SRC: &str = include_str!("main.rs");
+        let from = SRC.find("let cfg = {").expect("чтение настроек на месте");
+        let to = from + SRC[from..].find("let ctx = make_ctx").expect("сборка обихода на месте");
+        let read = &SRC[from..to];
+        let code: String = read.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+
+        assert!(code.contains("record_stop"), "след на диске обязан остаться:\n{code}");
+        for long_running in ["Cmd::Serve", "Cmd::Connect"] {
+            assert!(code.contains(long_running), "{long_running} поднимают задачей планировщика — его отказу нужен журнал:\n{code}");
+        }
+        // Набранные руками команды в журнал не пишут: человек читает отказ там же, где набрал, а журнал — не свалка прочитанного.
+        for typed in ["Cmd::Check", "Cmd::Verify", "Cmd::Status", "Cmd::Export"] {
+            assert!(!code.contains(typed), "{typed} набирают руками — его отказ уже прочитан:\n{code}");
+        }
+        assert!(!code.contains("eprintln!"), "слова печатает одно место на программу, и это не здесь:\n{code}");
     }
 
     #[test]

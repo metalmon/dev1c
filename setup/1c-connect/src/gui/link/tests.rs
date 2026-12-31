@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// значило бы повторить одно и то же шестнадцать раз. Тесты САМОГО
 /// зачисления зовут `super::row` и `super::list` со своими фактами.
 fn row(c: &Connection, current: bool, l: Option<&State>) -> Row {
-    super::row(&crate::cfg::Cfg::default(), c, current, l, &Enroll::default())
+    super::row(c, current, l, &Enroll::default())
 }
 
 fn list(cfg: &Cfg, link: &dyn Fn(&str) -> Option<State>) -> Vec<Entry> {
@@ -41,7 +41,7 @@ fn the_switch_going_off_drops_the_set() {
     // на безусловном сбросе, то есть на сломанном коде.
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -58,7 +58,7 @@ fn the_switch_going_off_drops_the_set() {
 
             // Путь первый: щелчок по переключателю.
             assert!(!flip_enabled_only(cx), "щелчок выключил");
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             assert!(!serving(cx.global::<Ui>(), conn(cx)));
             let f = readiness(cx);
@@ -99,7 +99,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
     in_app_with(
         |ui| {
             ui.tx = tx;
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -111,7 +111,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
             assert!(f.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
 
             cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             assert!(!serving(cx.global::<Ui>(), conn(cx)));
             assert!(readiness(cx).facts.is_empty(), "набор выключенного обслуживания остался на экране");
@@ -149,7 +149,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
 fn the_hour_belongs_to_a_full_set() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -169,7 +169,7 @@ fn the_hour_belongs_to_a_full_set() {
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
             assert!(readiness(cx).facts_at.is_some());
             cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             let f = readiness(cx);
             assert!(f.facts.is_empty());
@@ -205,7 +205,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
     let why = "порт 7771 занят, кем — не видно".to_string();
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             with_params_file(ui);
         },
         |cx| {
@@ -244,7 +244,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
 }
 
 /// Обратная сторона: живой сеанс вторым поверх себя не поднимается —
-/// слушатели в локальном режиме держат порты весь срок процесса, и
+/// у карточки с базой здесь слушатели держат порты весь срок процесса, и
 /// щелчок переключателем их не рвёт (Zed не переподключается сам).
 /// А показанный `Failed` — тот же конец сеанса, только увиденный раньше,
 /// чем поток отдал `done`: щелчок, попавший в это окно, тоже не должен
@@ -253,7 +253,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
 fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             with_params_file(ui);
         },
         |cx| {
@@ -280,7 +280,7 @@ fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
 fn flip_enabled_only_touches_the_flag_and_nothing_else() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             let session = doomed_session(cx.global::<Ui>());
@@ -322,6 +322,60 @@ fn autostart_does_not_enable_while_the_gate_holds() {
 /// меню значка, которого на машине без рабочего стола нет; «нет записи — выключено». Отдай ей власть над `serve`, и подкоманда там
 /// печатала бы «порты … Ctrl+C — отключиться», держала замок и не поднимала ни сеанса, ни публикации, ни моста — МОЛЧА, потому что
 /// `gate` пуст и строке взяться негде. Этот тест падает, если галочка снова начнёт править `serve`.
+/// **На вопрос «можно ли начать обслуживать» в программе ОДИН ответ, и проба держит его на КРУГЕ** (ruling ведущего, второй круг
+/// ревью 6.3).
+///
+/// Чем опасен случай. Решение об обслуживании принимают пять дорог: подкоманда `serve` в обеих сборках, автозапуск окна,
+/// переключатель в окне и пункт лотка. Спрашивай они порознь — разошлись бы на живом человеке, у которого в файле опечатка: одному
+/// отказали бы, другому нет. Все пять спрашивают ОДИН холодный замок (`gate::gate_now`), и проба идёт от ТЕКСТА файла до ответа
+/// обеих дорог, доступных без рабочего стола: самого замка и решения подкоманды `serve`.
+///
+/// Две клетки, и вторая — главная: **опечатка в имени карточки находкой является, а права не снимает**, и обслуживание за неё не
+/// отбирают ни на одной дороге. Первая — запрет записи: отбирают на обеих, и ОДНИМИ словами.
+#[test]
+fn one_answer_about_serving_on_every_road() {
+    use crate::gui::Start;
+    let base = crate::cfg::filled_for_test();
+    let card = |tail: &str| {
+        format!(
+            "[[connection]]\nname = \"Buh\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
+             \"Администратор\"\nproject = {:?}\n{tail}\n",
+            base.current().base_path,
+            base.current().project
+        )
+    };
+    let read = |text: String| toml::from_str::<crate::cfg::Cfg>(&text).expect("окно обязано открыться и на таком файле");
+    // Замок считается тем же выражением, что в продукте, но без похода на диск: всё, за чем надо на диск, у замка доводами.
+    let gate = |cfg: &crate::cfg::Cfg| {
+        crate::gate::cold_gate(
+            cfg,
+            true,
+            true,
+            &common::op::OpState::Done(String::new()),
+            Ok(std::path::Path::new("1cv8.exe")),
+            true,
+            &crate::licence::State::Valid,
+        )
+    };
+
+    // 1. Запрет записи — отбирают на ОБЕИХ дорогах, и слова у отказа одни.
+    let forbidding = read(format!("current = \"Buh\"\n\n{}", card("write = \"read_only\"")));
+    let locked = gate(&forbidding).expect("замок заперт: в файле лежит снятое право");
+    assert_eq!(
+        serving_at_start(Start::Serve, Some(&locked), true),
+        Err(locked.as_str()),
+        "подкоманда отказывает ТЕМИ ЖЕ словами, что показывает замок"
+    );
+    assert!(!autostart_enabled(Some(&locked), true), "и автозапуск не обслуживает, сколько бы галочек ни стояло");
+
+    // 2. **Опечатка в имени карточки — находка есть, а права она не снимает: не отбирают ни на одной дороге.**
+    let typo = read(format!("current = \"Ландыш\"\n\n{}", card("")));
+    assert_eq!(typo.read_notes.len(), 1, "вводная: находка о названном запасном выборе есть: {:?}", typo.read_notes);
+    assert_eq!(gate(&typo), None, "замок открыт: опечатка в имени не есть снятое право");
+    assert_eq!(serving_at_start(Start::Serve, None, false), Ok(true), "подкоманда обслуживает");
+    assert!(autostart_enabled(None, true), "и автозапуск с галочкой — тоже");
+}
+
 #[test]
 fn a_typed_serve_serves_whatever_the_autostart_checkbox_says() {
     use crate::gui::Start;
@@ -377,7 +431,7 @@ fn the_gate_reason_reaches_the_bridge() {
 fn a_failed_publication_tells_the_agent_what_really_happened() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -408,17 +462,18 @@ fn a_failed_publication_tells_the_agent_what_really_happened() {
 #[test]
 fn serving_means_the_flag_the_bridge_reads() {
     let mut ui = Ui::for_test();
-    assert_eq!(ui.cfg.current().mode, "tunnel");
+    // База на том компьютере: обслуживание и есть сеанс дозвона (до 6.4 эту половину держал режим «tunnel»).
+    ui.cfg.current_mut().base_here = false;
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
     ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!serving(&ui, &d), "туннель поднят, а обслуживание погашено — это не «обслуживаем»");
+    assert!(!serving(&ui, &d), "канал поднят, а обслуживание погашено — это не «обслуживаем»");
     ui.enabled.store(true, Ordering::Relaxed);
     assert!(serving(&ui, &d));
     d.link = State::Off;
-    assert!(!serving(&ui, &d), "в туннеле без сеанса вызову некуда ехать");
-    // В локальном режиме слушатели подняты всегда — говорит только флаг.
-    ui.cfg.current_mut().mode = "local".into();
+    assert!(!serving(&ui, &d), "без сеанса дозвона вызову некуда ехать");
+    // У карточки с базой здесь слушатели подняты всегда — говорит только флаг.
+    ui.cfg.current_mut().base_here = true;
     assert!(serving(&ui, &d));
     ui.enabled.store(false, Ordering::Relaxed);
     assert!(!serving(&ui, &d));
@@ -432,7 +487,7 @@ fn serving_means_the_flag_the_bridge_reads() {
 fn a_failed_publication_douses_serving() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -474,12 +529,66 @@ fn a_latching_gate_reaches_the_tray_even_with_nothing_to_douse() {
 /// «Сохранить». Сценарий заказчика: человек правит toml руками, условие
 /// пропадает, окно на показе перечитывает файл и пересчитывает ворота —
 /// карточка говорит «MCP выключены», и агента обслуживать больше нельзя.
+/// **Настройки перестали читаться — замок заперт и ОСТАЁТСЯ заперт через пересчёты.**
+///
+/// Чем опасен случай, и он менялся дважды. Сперва ветвь «не прочлось» молчала вовсе (`if let Ok(…)`): окно оставалось со снимком,
+/// которого на диске нет, замок не защёлкивался, обслуживание шло по настройкам, которых никто не может прочесть. Потом я защёлкнул
+/// замок своей рукой — и **следующий же пересчёт его отпирал**, потому что считает замок по настройкам В ПАМЯТИ, а они устарели
+/// ровно оттого, что чтение отказало. Разряд назван у `Ui::unreadable`: поставить состояние и тут же пересчитать его из источника,
+/// который как раз и устарел.
+///
+/// **Поэтому проба идёт ДАЛЬШЕ мига защёлкивания** — два пересчёта подряд, и второй при заведомо исправных настройках в памяти:
+/// прежняя редакция держала только миг и на липкость была слепа. Ответ спрашивается у ДВЕРИ, а не у поля: переключатель заперт
+/// (`panel::switch_locked`), то есть человек правда не включит.
+///
+/// Гаснет повод ровно от удавшегося чтения — последняя клетка: приняли настройки, и замок отперся сам.
+#[test]
+fn unreadable_settings_keep_the_gate_shut_through_every_recount() {
+    in_app_with(
+        |ui| {
+            ui.cfg.current_mut().base_here = true;
+        },
+        |cx| {
+            conn_of(cx, |d| {
+                d.link = State::Up { since: Instant::now() };
+                d.gate = None;
+            });
+            assert!(cx.global::<Ui>().enabled.load(Ordering::Relaxed), "фикстура заводит обслуживание включённым");
+
+            mark_unreadable(cx, "файл параметров не читается");
+
+            let d = conn(cx);
+            assert_eq!(d.gate.as_deref(), Some("файл параметров не читается"), "замок заперт, и причина названа");
+            assert_eq!(d.link, State::Off, "карточка и переключатель показывают «выключено»");
+            assert!(!cx.global::<Ui>().enabled.load(Ordering::Relaxed), "обслуживание погашено, а не только названо");
+
+            // **Главное: пересчёты замок НЕ отпирают.** Второй идёт после того, как в памяти заведомо исправные настройки, — ровно
+            // то положение, в котором прежняя починка и разваливалась.
+            refresh_gate(cx);
+            assert!(conn(cx).gate.is_some(), "первый пересчёт замка не отпирает");
+            cx.global_mut::<Ui>().cfg = crate::cfg::filled_for_test();
+            refresh_gate(cx);
+            let gate = conn(cx).gate.clone();
+            assert_eq!(gate.as_deref(), Some("файл параметров не читается"), "и второй — тоже, причина та же");
+            // Спрашивается ДВЕРЬ, а не поле: человек не включит переключатель, сколько бы ни пересчитывали.
+            assert!(crate::gui::panel::switch_locked(gate.as_deref(), false, false), "переключатель заперт");
+
+            // А удавшееся чтение повод гасит. Спрашивается ИМЕННО ПОВОД, а не открытость замка: в каталоге пробы не выполнены и
+            // прочие холодные условия (ни платформы, ни инструментов), и замок останется заперт ими — но уже не этим.
+            crate::gui::adopt_cfg(cx, crate::cfg::filled_for_test());
+            assert_eq!(cx.global::<Ui>().unreadable, None, "удавшееся чтение снимает липкий повод");
+            refresh_gate(cx);
+            assert_ne!(conn(cx).gate.as_deref(), Some("файл параметров не читается"), "и держать замок этим больше не на чем");
+        },
+    );
+}
+
 /// Раньше замок правил одни слова в отказе, а флаг оставался поднятым.
 #[test]
 fn a_gate_that_latches_douses_serving_once() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             conn_of(cx, |d| {
@@ -526,7 +635,7 @@ fn the_gate_never_switches_serving_back_on() {
 }
 
 // Задача 1 плана `2026-11-03-interface`: строка списка «Связь» — слово
-// состояния, отметка «текущее», признак записи.
+// состояния, отметка «подключена», признак записи.
 
 /// Спека, «Связь»: «нет» своей строки не имеет вовсе. «Ждёт разрешения» —
 /// слово протокола, которого в программе нет, и `row` его сейчас не отдаёт
@@ -534,12 +643,12 @@ fn the_gate_never_switches_serving_back_on() {
 /// докстрока `row` объясняет словами, а не тестом: `State` их не различает
 /// вовсе, проверять нечего.
 ///
-/// Соединение нарочно НЕ локальное (`mode = "tunnel"`): умолчание
-/// `Connection::default()` — локальный режим (30.10), а у него своя пара
-/// слов, проверенная отдельным тестом ниже.
+/// Карточка нарочно с базой на том компьютере (`base_here: false`): умолчание
+/// `Connection::default()` — база здесь, а у такой карточки своя пара слов,
+/// проверенная отдельным тестом ниже.
 #[test]
 fn row_folds_eight_contract_states_into_five_words() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).state, "подключено");
     assert_eq!(row(&c, false, Some(&State::Connecting)).state, "подключается");
     assert_eq!(row(&c, false, Some(&State::Retrying(String::new()))).state, "подключается снова");
@@ -556,7 +665,7 @@ fn row_folds_eight_contract_states_into_five_words() {
 /// только открыл, улетела первой строкой наверх списка.
 #[test]
 fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
-    let c = Connection { mode: "tunnel".into(), role: "accept".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, true, Some(&State::Off)).state, "не подключено");
 }
 
@@ -566,7 +675,7 @@ fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
 /// протокольный стенд-ин, как был `Off`. Три состояния — три разных слова.
 #[test]
 fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
-    let c = Connection { mode: "tunnel".into(), role: "accept".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let off = row(&c, true, Some(&State::Off)).state;
     let connecting = row(&c, true, Some(&State::Connecting)).state;
     let retrying = row(&c, true, Some(&State::Retrying(String::new()))).state;
@@ -587,7 +696,7 @@ fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
 /// больше не на чём.
 #[test]
 fn a_connection_with_no_known_state_is_not_waiting_for_permission() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).state, "не подключено");
 }
 
@@ -598,7 +707,7 @@ fn a_connection_with_no_known_state_is_not_waiting_for_permission() {
 /// Вопрос владельца 3.11, из которого эта проверка и взялась.
 #[test]
 fn a_local_connection_speaks_about_tools_not_about_a_link() {
-    let local = Connection { mode: "local".into(), ..Default::default() };
+    let local = Connection::default();
     assert_eq!(row(&local, true, Some(&State::Up { since: Instant::now() })).state, "включено");
     assert_eq!(row(&local, true, None).state, "выключено");
 }
@@ -630,26 +739,26 @@ fn none(_: &str) -> Option<State> {
     None
 }
 
-/// Одна роль (все соединения принимают) — подписей не бывает: список
+/// Один род (все соединения принимают) — подписей не бывает: список
 /// короткий специально, он проверяет только отсутствие подписей.
 fn cfg_all_accept() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Лютик".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), ..Default::default() },
+            Connection { name: "Лютик".into(), ..Default::default() },
         ],
         ..Default::default()
     }
 }
 
-/// По одному соединению на каждую из трёх групп — ровно то смешение,
-/// которое спрашивал владелец 3.11.
+/// По одному соединению на каждую из двух групп — ровно то смешение,
+/// которое спрашивал владелец 3.11 (третья группа, «всё на одной машине»,
+/// снята с ключом `mode` задачей 6.4).
 fn cfg_accept_dial_local() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), role: "dial".into(), ..Default::default() },
-            Connection { name: "Эта машина".into(), mode: "local".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -667,67 +776,20 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
             _ => None,
         })
         .collect();
-    // Слово — из словаря закона окна: «всё на одной машине», не «на этой
-    // машине» (находка 4, брифа задачи 4 плана «Окно в okta-ui») — то же
-    // слово, что у `LOCAL_ANSWER`/`topology_answers`.
-    assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам", "Всё на одной машине"]);
+    // Подписей две: третья, «Всё на одной машине», снята с ключом `mode` (задача 6.4) — такой карточки больше нет.
+    assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам"]);
 }
 
-/// Задача 7 плана «Карточка публикации и удаление»: карточка с неизвестной
-/// ролью в файле (правка руками, опечатка) — не «принимаю подключения» по
-/// умолчанию замыкания `category`, а своя, честная группа. `role()` у такой
-/// карточки отдаёт `Err`, и прежний код читал это как «не dial», то есть
-/// молча клал её в первую группу — экран обещал бы человеку то, чего в
-/// файле нет (находка ревью: `Connection::validate` эту карточку отказом не
-/// пропустит, а значит сюда она попадает только из непрочитанного заново
-/// списка — то же окно, что уже открыто, пока файл правят руками).
-#[test]
-fn a_card_with_an_unreadable_role_does_not_stand_under_the_accepting_caption() {
-    // Четвёртая подпись `list` — та же строка, что видит человек. Названа
-    // здесь один раз, чтобы правка слова не требовала трёх правок в тесте:
-    // стережётся ГРУППА, а не формулировка.
-    const UNKNOWN_CAPTION: &str = "Непонятно, как подключаются";
-    let cfg = Cfg {
-        connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Сервер".into(), mode: "tunnel".into(), role: "сервер".into(), ..Default::default() },
-        ],
-        ..Default::default()
-    };
-    let l = list(&cfg, &none);
-    let mut seen_unknown_caption = false;
-    let mut row_group: Option<&'static str> = None;
-    for e in &l {
-        match e {
-            Entry::Caption(c) => {
-                if *c == UNKNOWN_CAPTION {
-                    seen_unknown_caption = true;
-                }
-            }
-            Entry::Row(r) if r.name == "Сервер" => {
-                row_group = Some(if seen_unknown_caption { UNKNOWN_CAPTION } else { "до своей подписи" })
-            }
-            Entry::Row(_) => {}
-        }
-    }
-    assert_eq!(row_group, Some(UNKNOWN_CAPTION), "строка с нераспознанной ролью стоит не под своей подписью: {l:?}");
-    let captions: Vec<&str> = l
-        .iter()
-        .filter_map(|e| match e {
-            Entry::Caption(c) => Some(*c),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(captions, vec!["Принимаю подключения", UNKNOWN_CAPTION], "«Сервер» не должен считаться принимающим");
-}
+// **Проба про карточку с непонятным словом о том, кто кому звонит, снята вместе с четвёртой подписью списка** (задача 6.4):
+// настройки, в которой это слово можно написать, не существует, и группа «Непонятно, как подключаются» осталась бы пустой навсегда.
 
-/// Две карточки, по одной на accept и dial — ровно столько, чтобы подписи
+/// Две карточки, по одной на «принимаю» и «подключаюсь сам» — ровно столько, чтобы подписи
 /// были нужны (`show_captions`).
 fn cfg_accept_and_dial() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Василёк".into(), mode: "tunnel".into(), role: "accept".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), role: "dial".into(), ..Default::default() },
+            Connection { name: "Василёк".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -774,7 +836,10 @@ fn two_cards_of_different_roles_stand_under_their_own_captions() {
 fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
     let issued = |name: &str| {
         if name == "Василёк" {
-            Enroll { code_issued: true, ..Enroll::default() }
+            // Ждущая строка строится ВИСЯЩЕЙ ЗАЯВКОЙ: выданный код перестал быть
+            // состоянием контракта задачей 3 (`contract::Contract`, там довод), а
+            // предмет этой пробы — подпись опустевшей группы, а не повод ожидания.
+            Enroll { waiting: true, ..Enroll::default() }
         } else {
             Enroll::default()
         }
@@ -803,27 +868,25 @@ fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
 #[test]
 fn the_two_onboarding_answers_set_the_topology() {
     let a = onboarding_answers();
-    assert_eq!(a[0], ("Подключаюсь сам — у меня есть код", "dial"));
-    assert_eq!(a[1], ("Принимаю подключения — код выдаю я", "accept"));
+    assert_eq!(a[0], (crate::gui::panel::base_here_label(true), BASE_HERE_ANSWER), "первым — «База здесь»");
+    assert_eq!(a[1], (crate::gui::panel::base_here_label(false), BASE_THERE_ANSWER), "вторым — «База на том компьютере»");
+    // Значения — слова, какими `base_here` пишется точечной записью (`parse_key`): ось карточки одна, и ответ называет её.
+    assert_eq!([a[0].1, a[1].1], ["true", "false"]);
 }
 
-/// **Вопрос «Это соединение» — ТРИ ответа, и порядок у них один на все места,
-/// где его задают** (находка владельца 8.12 на живом окне: «а у нас не должно
-/// быть ещё локальное подключение, всё на этой машине?»). Задают его двое —
-/// переключатель раскрытой карточки и меню «+ Новое соединение», — и до
-/// правки меню знало два ответа из трёх, а порядок жил только в отрисовке
-/// карточки.
+/// **Вопрос «База и агенты» задают двое — переключатель раскрытой карточки и меню «+ Новое соединение», — и перечень у него ОДИН**
+/// (находка владельца 8.12 на живом окне: «а у нас не должно быть ещё локальное подключение, всё на этой машине?»; до той правки
+/// меню знало не все ответы, а порядок жил только в отрисовке карточки).
 ///
-/// Слова здесь не переписываются: проверяется, что словарь отдаёт их из тех
-/// же источников (`LOCAL_ANSWER`, `onboarding_answers`), иначе копия слов
-/// разошлась бы с оригиналом молча.
+/// **Вопросов было два, остался один, и второго перечня нет вовсе** (задача 6.4): «Это соединение» снято с ключом `mode`, и меню
+/// заведения спрашивает то же, что переключатель карточки, — где база. Проба сторожит именно единственность: онбординг обязан
+/// отдавать ТО ЖЕ, что переключатель, иначе человек, ответивший на пустой «Связи», открыл бы карточку и не узнал своего ответа.
 #[test]
-fn the_topology_question_has_three_answers_in_one_order() {
+fn the_topology_question_has_one_list_of_answers() {
+    assert_eq!(topology_answers(), onboarding_answers(), "два места, один вопрос — и перечень обязан быть один");
     let a = topology_answers();
-    let [dial, accept] = onboarding_answers();
-    assert_eq!(a[0], (LOCAL_ANSWER.0, LOCAL_ANSWER.1), "первым — «Всё на одной машине»");
-    assert_eq!(a[1], accept, "вторым — «Принимаю подключения»");
-    assert_eq!(a[2], dial, "третьим — «Подключаюсь сам»");
+    assert_eq!(a[0].0, crate::gui::panel::base_here_label(true), "слова — те же, что на кнопке переключателя карточки");
+    assert_ne!(a[1].0, a[0].0, "и второй ответ не повторяет первый словом");
 }
 
 /// Онбординг кончается СОСТОЯНИЕМ, а не флагом (спека: «Кончается онбординг
@@ -862,76 +925,17 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
     assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
 }
 
-/// Выданный код — то же ожидание, что и пришедшая заявка: человек ждёт,
-/// чтобы с той стороны подключились. Своего слова он не получает.
-#[test]
-fn an_issued_code_reads_as_waiting_for_permission_too() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
-    let issued = Enroll { code_issued: true, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &issued).state, "ждёт разрешения");
-    // Код выдан, а связь уже поднялась — слово говорит про связь: ожидание
-    // кончилось, и напоминать о нём незачем.
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &issued).state, "подключено");
-}
-
-/// Карточка с ВЫДАННЫМ кодом стоит в списке первой строкой — так же, как
-/// карточка с висящей заявкой: ждут здесь одного и того же, и возвращать
-/// человека к ожиданию должно самое заметное место.
-///
-/// Теста на МЕСТО этой строки не было вовсе, а решало его показанное слово:
-/// `list` сравнивала готовую строку с литералом «ждёт разрешения». Правка
-/// формулировки молча выключила бы правило — поэтому здесь не проверяется ни
-/// одного слова, только место (`waits_for_answer` — решение по состоянию).
-/// Красноту доказывает подмена слова в `contract_word` на закоммиченном
-/// коде: прежняя `list` отправляла строку под подпись её группы, этот тест
-/// падал, а соседний, что проверяет слово, оставался зелёным.
-#[test]
-fn an_issued_code_puts_the_card_first_whatever_the_word_says() {
-    let cfg = cfg_accept_dial_local();
-    // Код выдан НЕ первой карточке списка: иначе тест прошёл бы и без
-    // правила — она и так стоит первой.
-    let issued = |name: &str| Enroll { code_issued: name == "Клевер", ..Default::default() };
-    let l = super::list(&cfg, &none, &issued);
-    let Some(Entry::Row(first)) = l.first() else {
-        panic!("карточка с выданным кодом обязана стоять первой строкой, выше всех подписей: {l:?}");
-    };
-    assert_eq!(first.name, "Клевер");
-    // Подпись опустевшей группы не показывается — то же правило, что у
-    // висящей заявки (находка 31).
-    assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
-
-    // А локальная карточка наверх не всплывает за ВЫДАННЫЙ КОД: кода у неё не
-    // бывает вовсе, и застрявший в файле признак не вправе её поднимать.
-    // Стуком — всплывает, и это другой случай: его проверяет
-    // `a_local_card_keeps_its_own_two_words_whatever_the_book_says`.
-    let everyone = |_: &str| Enroll { code_issued: true, ..Default::default() };
-    let l = super::list(&cfg, &none, &everyone);
-    let names: Vec<&str> = l
-        .iter()
-        .take_while(|e| matches!(e, Entry::Row(_)))
-        .map(|e| match e {
-            Entry::Row(r) => r.name.as_str(),
-            Entry::Caption(c) => c,
-        })
-        .collect();
-    assert!(!names.contains(&"Эта машина"), "локальная карточка ожиданием не бывает: {l:?}");
-}
-
 /// Отказ — исход, а не ошибка (спека зачисления, шаг пятый): он держится
 /// словом на строке, а не пропадает молча. Новая заявка его перебивает —
 /// иначе человек, которого позвали второй раз, читал бы прошлый свой отказ
 /// вместо приглашения ответить.
 #[test]
 fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let declined = Enroll { declined: true, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &declined).state, "отклонено");
+    assert_eq!(super::row(&c, false, None, &declined).state, "отклонено");
     let again = Enroll { declined: true, waiting: true, ..Default::default() };
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, None, &again).state,
-        "ждёт разрешения",
-        "новая заявка важнее прошлого исхода"
-    );
+    assert_eq!(super::row(&c, false, None, &again).state, "ждёт разрешения", "новая заявка важнее прошлого исхода");
 }
 
 /// Зачисленная, но сейчас не подключённая сторона — это «не подключено», а
@@ -941,9 +945,9 @@ fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
 /// живёт она рядом с ним (`contract::tests::being_enrolled_is_not_a_contract_state`).
 #[test]
 fn being_enrolled_is_not_a_word_on_the_row() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let enrolled = Enroll { enrolled: 3, ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &enrolled).state, "не подключено");
+    assert_eq!(super::row(&c, false, None, &enrolled).state, "не подключено");
 }
 
 /// Жизнь карточки — это её управляющий поток, а не транспорт рабочего места.
@@ -955,13 +959,13 @@ fn being_enrolled_is_not_a_word_on_the_row() {
 /// слово, то есть врали про три из четырёх.
 #[test]
 fn each_card_shows_the_life_of_its_own_stream() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let with = |f: Flow| Enroll { flow: Some(f), ..Default::default() };
 
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Calling)).state, "подключается");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Up)).state, "подключено");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Broken)).state, "разорвано");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &with(Flow::Retrying)).state, "подключается снова");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Calling)).state, "подключается");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Up)).state, "подключено");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Broken)).state, "разорвано");
+    assert_eq!(super::row(&c, false, None, &with(Flow::Retrying)).state, "подключается снова");
 }
 
 /// Поток карточки важнее транспорта: там, где он есть, он и есть правда о
@@ -972,22 +976,14 @@ fn each_card_shows_the_life_of_its_own_stream() {
 /// значило бы сказать «не подключено» там, где сеанс поднят.
 #[test]
 fn the_cards_own_stream_outranks_the_machines_transport() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let up = State::Up { since: Instant::now() };
 
     let broken_stream = Enroll { flow: Some(Flow::Broken), ..Default::default() };
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, Some(&up), &broken_stream).state,
-        "разорвано",
-        "поток карточки важнее поднятого транспорта"
-    );
+    assert_eq!(super::row(&c, false, Some(&up), &broken_stream).state, "разорвано", "поток карточки важнее поднятого транспорта");
 
     let no_stream = Enroll::default();
-    assert_eq!(
-        super::row(&crate::cfg::Cfg::default(), &c, false, Some(&up), &no_stream).state,
-        "подключено",
-        "потока нет — слово берёт транспорт"
-    );
+    assert_eq!(super::row(&c, false, Some(&up), &no_stream).state, "подключено", "потока нет — слово берёт транспорт");
 }
 
 /// Висящая заявка перебивает даже живой поток: от неё ждут ДЕЙСТВИЯ
@@ -995,21 +991,21 @@ fn the_cards_own_stream_outranks_the_machines_transport() {
 /// карточке, по которой первая уже подключена).
 #[test]
 fn a_waiting_request_still_wins_over_a_live_stream() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let both = Enroll { waiting: true, flow: Some(Flow::Up), ..Default::default() };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &both).state, "ждёт разрешения");
+    assert_eq!(super::row(&c, false, None, &both).state, "ждёт разрешения");
 }
 
 /// Локальной карточке зачислять некого — её пара слов не слушает `Enroll`
-/// вовсе. Без этой защиты застрявший в файле выданный код сказал бы про
+/// вовсе. Без этой защиты застрявший в файле исход сказал бы про
 /// соединение, у которого оба конца здесь, «ждёт разрешения».
 #[test]
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
-    let c = Connection { mode: "local".into(), ..Default::default() };
-    let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, code_issued: true, enrolled: 2, flow: Some(Flow::Up) };
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &noisy).state, "выключено");
-    assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
-    assert!(!super::waits_for_answer(&c, None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
+    let c = Connection::default();
+    let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, enrolled: 2, flow: Some(Flow::Up) };
+    assert_eq!(super::row(&c, false, None, &noisy).state, "выключено");
+    assert_eq!(super::row(&c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
+    assert!(!super::waits_for_answer(None, &noisy), "а про связь локальная карточка не ждёт ничего и ждать не может");
 
     // **Единственное, что локальная карточка у `Enroll` всё-таки слушает, — СТУК** (круг правок 2 задачи 5 работы 7.12; правка
     // задачи 3 плана локального одобрения). К ней он приходит законно: база здесь, и пускает его владелец базы. «Выключено»
@@ -1021,22 +1017,22 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
     // Пока «висит ли стук» отвечали два выражения, второй род молча проваливался под слово «включено» — находка ревью 10.12, и
     // ровно тот случай, ради которого ритуал одобрения на этой дороге и заведён.
     for knocking in [Enroll { agent_waiting: true, ..Enroll::default() }, Enroll { waiting: true, ..Enroll::default() }] {
-        assert_eq!(super::row(&crate::cfg::Cfg::default(), &c, false, None, &knocking).state, "ждёт разрешения", "{knocking:?}");
+        assert_eq!(super::row(&c, false, None, &knocking).state, "ждёт разрешения", "{knocking:?}");
         assert_eq!(
-            super::row(&crate::cfg::Cfg::default(), &c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
+            super::row(&c, false, Some(&State::Up { since: Instant::now() }), &knocking).state,
             "ждёт разрешения",
             "и при поднятых слушателях тоже: ответа ждут от человека, а не от программы ({knocking:?})"
         );
         // И строка такой карточки идёт ПЕРВОЙ — тем же правилом, каким её поднимает всякая ждущая ответа заявка.
-        assert!(super::waits_for_answer(&c, None, &knocking), "стук поднимает строку списка: {knocking:?}");
+        assert!(super::waits_for_answer(None, &knocking), "стук поднимает строку списка: {knocking:?}");
     }
 }
 
 /// **Окно рассказывает управляющей двери о связи КАЖДОЙ карточки, и теми же словами, что строка списка** (задача 9: прежде оно клало
 /// `cards: None` — «о связи пока не сообщаю», потому что класть было нечего).
 ///
-/// Три карточки и три разных случая в одном снимке: текущая держит транспорт и получает его слово; соседняя туннельная о связи
-/// молчит (своего потока у неё нет, транспорт — не её), и строки у неё нет вовсе; локальная не о связи вообще — у неё своя пара слов
+/// Три карточки и три разных случая в одном снимке: текущая держит транспорт и получает его слово; соседняя звонящая о связи
+/// молчит (своего потока у неё нет, транспорт — не её), и строки у неё нет вовсе; карточка с базой здесь не о связи вообще — у неё своя пара слов
 /// на экране («включено»/«выключено»), и пусти её в снимок, `status` назвал бы это «подключено».
 ///
 /// Слово сверяется с общим словарём, а не с литералом: сверка с «подключено» буквой пережила бы подмену словаря, ради единственности
@@ -1046,9 +1042,9 @@ fn the_window_tells_the_door_the_state_of_every_card() {
     let mut ui = Ui::for_test();
     ui.cfg = cfg_with(&["Ромашка", "Клевер", "Своя"]);
     for c in &mut ui.cfg.connections {
-        c.mode = "tunnel".into();
+        c.base_here = false;
     }
-    ui.cfg.connections[2].mode = "local".into();
+    ui.cfg.connections[2].base_here = true;
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
 
@@ -1081,7 +1077,6 @@ fn a_word_and_a_colour_are_set_together() {
     use crate::gui::facts::Dot;
     let expected = |k: Contract| match k {
         Contract::No => (None, Dot::Off),
-        Contract::CodeIssued => (Some("ждёт разрешения"), Dot::Warn),
         Contract::Waiting => (Some("ждёт разрешения"), Dot::Warn),
         Contract::Allowed => (Some("подключается"), Dot::Warn),
         Contract::Up => (Some("подключено"), Dot::Up),
@@ -1096,7 +1091,7 @@ fn a_word_and_a_colour_are_set_together() {
     }
     // Состояния контракта нет вовсе — обслуживание не поднято. Слово ставит `row`, цвет — та же серая точка, что у `Contract::No`.
     assert_eq!(dot_of(None), Dot::Off);
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).dot, Dot::Off, "«не подключено» — серая точка");
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).dot, Dot::Up, "«подключено» — зелёная");
     assert_eq!(row(&c, false, Some(&State::Failed(String::new()))).dot, Dot::Down, "«разорвано» — красная");

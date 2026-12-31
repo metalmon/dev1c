@@ -629,8 +629,9 @@ pub fn backoff(attempt: u32) -> Duration {
 /// **Зовёт всегда одна и та же сторона** — та, что вставляла код при
 /// заведении (спека). Принимающая не звонит никогда, даже зная адрес: иначе
 /// «кто кого зовёт» переставало бы быть свойством заведения и становилось
-/// гонкой. Поэтому у этой функции нет ни развилки по роли, ни признака
-/// направления: её зовёт только зовущая сторона, и роль записана в карточке.
+/// гонкой. Поэтому у этой функции нет ни развилки по тому, кто кого зовёт, ни признака направления: её зовёт только звонящая
+/// сторона, а звонит та, у которой агенты. Отдельной настройкой это не спрашивается: в карточке записано место базы, и звонящий из
+/// него выводится.
 ///
 /// Один круг — дело вызывающего (`round`): дозвониться, открыть управляющий
 /// поток, провести зачисление, держать. Так здесь остаётся ровно правило
@@ -694,6 +695,22 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
     use tokio::io::AsyncWriteExt;
+
+    /// Выдать код доступа карточке на стенде — ТОЙ ЖЕ дорогой, какой его пишет продукт (`access::issue_code`).
+    ///
+    /// С задачи 3 выданный код лежит недородившимся ребром книги доступа, а не записью книги зачислений. Подкладывать ребро руками
+    /// значило бы строить положение, которого продукт не производит, — поэтому здесь зовётся настоящая выдача, и права доступа ей
+    /// складывает тот же один состав (`access::allowed_by`), что и продукту.
+    fn plant_code(state: &std::path::Path, card: &str, ticket: &Ticket) {
+        crate::access::issue_code(
+            state,
+            crate::access::base_for_test(state, &card.into()),
+            crate::access::allowed_by(true, ""),
+            &ticket.secret,
+            ticket.until,
+        )
+        .unwrap();
+    }
 
     /// Предел ожидания сети в тесте: упавший шаг обязан выглядеть упавшим, а
     /// не зависшим прогоном.
@@ -1006,7 +1023,7 @@ mod tests {
         let peer = caller.id();
         let mut book = Book::open(&db).unwrap();
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let code = ticket.to_code();
         let cards = Cards::here(vec![a_card("Ромашка", "b1")]);
 
@@ -1022,8 +1039,11 @@ mod tests {
                 let channel = theirs.keep(conn);
                 let mut control = channel.answer().await.unwrap();
                 let (w, r) = control.halves();
-                let out = accept_side(w, r, peer, &mut book, &cards, Ceiling::Full, |_| async { Decision::Allow }).await;
-                seen.push(out);
+                // Объявление той стороны этой пробе безразлично: она мерит круги канала, а не права. Снимается оно сразу, чтобы
+                // ниже разбирался один исход (`enroll::Ended`, там довод, зачем они ездят вместе).
+                let said = crate::enroll::Limits::wide_for(&cards);
+                let out = accept_side(w, r, peer, &mut book, &cards, &said, |_| async { Decision::Allow }).await;
+                seen.push(out.map(|e| e.outcome));
                 if round == 1 {
                     control.bye(Refuse::new(code::MCP_OFF, SERVING_OFF)).await;
                 }
@@ -1070,8 +1090,9 @@ mod tests {
                         None,
                     )
                     .await
+                    .map(|e| e.outcome)
                     {
-                        Ok(Outcome::Enrolled(_) | Outcome::EnrolledHere(_) | Outcome::Already(_)) => {
+                        Ok(Outcome::Enrolled(_) | Outcome::Already(_)) => {
                             enrolled.store(true, Ordering::SeqCst);
                             Round::Held(hold(control.ear(), |_| {}).await)
                         }
@@ -1115,7 +1136,7 @@ mod tests {
         let peer = caller.id();
         let mut book = Book::open(&db).unwrap();
         let ticket = Ticket::issue(base.id(), None, vec![]).unwrap();
-        book.issue(&"b1".into(), &ticket).unwrap();
+        plant_code(book.state(), "b1", &ticket);
         let code = ticket.to_code();
         let cards = Cards::here(vec![a_card("Ромашка", "b1")]);
 
@@ -1126,7 +1147,10 @@ mod tests {
             let channel = theirs.keep(conn);
             let mut control = channel.answer().await.unwrap();
             let (w, r) = control.halves();
-            let out = accept_side(w, r, peer, &mut book, &cards, Ceiling::Full, |_| async { Decision::Deny }).await;
+            // Объявление той стороны снимается сразу — довод тот же, что у близнеца этой пробы выше.
+            let out = accept_side(w, r, peer, &mut book, &cards, &crate::enroll::Limits::wide_for(&cards), |_| async { Decision::Deny })
+                .await
+                .map(|e| e.outcome);
             // Тем же выходом, каким уходят откуда угодно. Прощаться тут
             // нечем: отказ уже сказан словами в `enroll_no`.
             control.end(None).await;
@@ -1161,10 +1185,9 @@ mod tests {
                         None,
                     )
                     .await
+                    .map(|e| e.outcome)
                     {
-                        Ok(Outcome::Enrolled(_) | Outcome::EnrolledHere(_) | Outcome::Already(_)) => {
-                            Round::Held(hold(control.ear(), |_| {}).await)
-                        }
+                        Ok(Outcome::Enrolled(_) | Outcome::Already(_)) => Round::Held(hold(control.ear(), |_| {}).await),
                         Ok(Outcome::NotEnrolled(no)) => Round::NotEnrolled(no),
                         Err(why) => Round::Failed(why),
                     }

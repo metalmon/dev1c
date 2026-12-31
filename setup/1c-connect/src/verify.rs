@@ -104,11 +104,10 @@ fn about_the_base(what: &str) -> bool {
 /// историю» и «не настроен ни один установленный агент (Zed, pi, Claude Code, Codex)». Обе беды — про работу разработчика, и
 /// человеку, который пришёл за своими документами и за агентом ПО КАНАЛУ, делать с ними нечего.
 ///
-/// **Ось уже была, набор её не спрашивал.** Профиль по контракту соединения задаёт «смысл папки ЭТОГО соединения и набор
-/// инструментов для него» (`2026-11-01-connection-contract.md`), и порог у него один на программу — `folder::developer`. Его уже
-/// спрашивают подпись папки, обмен и состав кнопок вкладки (`gui::panel::tools_actions`), а факты считали своё — и выходили две
-/// меры на один вопрос: кнопки выгрузки нет, а факт про её историю кричит. Та же болезнь и тем же лечением, что у базы
-/// (`about_the_base`).
+/// **Ось уже была, набор её не спрашивал.** Профиль задаёт смысл каталога проекта и набор инструментов для него, и порог «это
+/// разработчик» один на программу — `access::works_as_developer`. Его уже спрашивают подпись папки, обмен и состав кнопок вкладки
+/// (`gui::panel::tools_actions`), а факты считали своё — и выходили две меры на один вопрос: кнопки выгрузки нет, а факт про её
+/// историю кричит. Та же болезнь и тем же лечением, что у базы (`about_the_base`).
 ///
 /// Список — не вкус: сюда входит ровно то, что имеет смысл при ВЫГРУЗКЕ исходников (история в папке, строки анализатора в ней же)
 /// и при локальном агенте на этой же машине (записи 1С у Zed, pi, Claude Code, Codex). Папка бизнес-пользователя при этом не
@@ -1325,7 +1324,7 @@ pub fn cheap(ctx: &Ctx, ports: PortUse, sessions: usize) -> Vec<Check> {
         }
     }
     // Профиль — вторая ось того же отсева, и стоит она тем же одним местом (довод — в `for_the_developer`).
-    if !crate::folder::developer(h.toolset().unwrap_or("business")) {
+    if !works_as_developer_now(ctx) {
         v.retain(|c| !for_the_developer(&c.what));
     }
     v
@@ -1480,7 +1479,18 @@ pub fn gather(ctx: &Ctx, ports: PortUse, deadline: std::time::Instant) -> Vec<Ch
     if h.base_is_here() {
         facts.extend([publication, extension, descriptor, web_check]);
     }
-    arrange(facts, h.base_is_here(), crate::folder::developer(h.toolset().unwrap_or("business")))
+    arrange(facts, h.base_is_here(), works_as_developer_now(ctx))
+}
+
+/// Работают ли агенты этой машины по текущей карточке как разработчик — для отсева разработческих фактов.
+///
+/// Порог один на программу (`access::works_as_developer`), а права берутся с ребра: поля карточки у них больше нет (задача 4б-3).
+/// **Беда чтения книги — «не разработчик», и это фейл-клоузд по-здешнему:** набор фактов тогда УЖЕ, то есть человеку покажут
+/// меньше, а не наговорят лишнего про инструменты, которых у него может не быть.
+fn works_as_developer_now(ctx: &Ctx) -> bool {
+    crate::access::granted_here(ctx.kit.state(), &ctx.cfg.current().id())
+        .map(|allowed| crate::access::works_as_developer(&allowed))
+        .unwrap_or(false)
 }
 
 /// Раскладка набора по фиксированным местам (`order`) — отдельной функцией,
@@ -1519,18 +1529,15 @@ fn arrange(mut facts: Vec<Check>, base_here: bool, developer: bool) -> Vec<Check
 /// задачи 7 — `password` до той правки маскировался без проверки, `db_password`
 /// рядом — уже правильно).
 ///
-/// Туннельные поля (`server`, `password` рабочего места) снимаются целиком,
-/// не маской, когда СВОЕМУ режиму соединения среда не нужна
-/// (`mode_needs_env`) — тем же правилом, что раньше решало за `[host]`: в
-/// локальном режиме туннельных полей в toml обычно нет вовсе, и печатать
-/// умолчание образца («192.168.1.10:3393», которого никто не задавал) нельзя
-/// (находка соседней сессии 2026-10-21). Правило читает `mode` ИЗ ТОГО ЖЕ
-/// соединения, не из `host` снаружи: у соединения, склеенного из прежнего
-/// `[host]`, `mode` ровно тот же (клон), а у настоящего `[[connection]]`
-/// своё умолчание «local» (`Connection::default`) — тот же довод, что и у `[host]`,
-/// применённый к каждому соединению по отдельности, а не только к первому.
-/// `db_password` эта оговорка не касается ни там, ни тут: это пароль
-/// пользователя БАЗЫ, не рабочего места, и он нужен независимо от режима.
+/// **Снимать тут больше нечего, кроме пароля базы, и это следствие переезда среды.** Здесь стоял абзац про поля, которые
+/// снимаются целиком, а не маской, — адрес среды и пароль рабочего места, — и про правило, выбиравшее это по своему ответу «нужна
+/// ли соединению среда». Ни полей, ни правила, ни того ответчика не существует: среда уехала из программы 11.11 (план
+/// `2026-11-11-env-removal.md`), а её ключи остались в карточке только затем, чтобы разбор не отказал файлу, который вчера
+/// работал, — они не читаются и не печатаются (`skip_serializing`, довод у самих полей `gone_*`). Печатать в отчёт нечего, потому
+/// что в карточке этого нет.
+///
+/// Замечено снятием `mode` (задача 6.4): абзац пережил свою причину на полтора месяца и описывал поведение, которого в теле
+/// функции не было ни строки. Разряд названный — **проза лжёт убедительнее кода**, и ловится она сличением с телом, а не чтением.
 fn redact(h: &mut crate::cfg::Connection) {
     if !h.db_password.is_empty() {
         h.db_password = "…".into();
@@ -1578,7 +1585,7 @@ mod tests {
             media_fact(Some("FAT32".into()), "E:\\"),
             base_fact("C:\\нет-такого-каталога-для-теста-one-truth", false),
             db_user_fact(""),
-            undecryptable_fact(&cfg_with_undecryptable("tunnel", &["db_password"])),
+            undecryptable_fact(&cfg_with_undecryptable(&["db_password"])),
             web_server_fact(None, None),
             web_fact(1818, false, false),
             publication_responds_fact("http://x", false, None),
@@ -1621,7 +1628,7 @@ mod tests {
     fn the_set_never_says_it_did_not_check() {
         // Срок уже вышел («остаток» для дорогих фактов — 0), и ни один из
         // них не откатывается к «не проверено»: такого исхода больше нет.
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         assert!(!checks.is_empty());
         assert!(!format!("{checks:?}").contains("не проверено"), "{checks:?}");
@@ -1697,23 +1704,31 @@ mod tests {
         assert!(!report.contains("секрет_базы_2"), "{report}");
     }
 
-    fn test_ctx(mode: &str) -> Ctx {
-        let mut cfg = crate::cfg::filled_for_test();
-        cfg.current_mut().mode = mode.to_string();
-        // Профиль назван вслух: образец описывает машину РАЗРАБОТЧИКА (своя папка исходников, своя база), и набор у неё полный.
-        // Без этой строки профиль пуст, то есть бизнес-пользователь, и из набора законно ушли бы факты разработчика
-        // (`for_the_developer`) — тесты ниже проверяют не это, а состав и порядок полного набора.
-        cfg.current_mut().profile = "developer".to_string();
+    /// Каталог состояния, в книге рёбер которого права агентам ВЫДАНЫ профилем «Разработчик» — один на процесс.
+    ///
+    /// Профиль назван вслух и прежде: образец описывает машину РАЗРАБОТЧИКА (своя папка исходников, своя база), и набор у неё
+    /// полный; без этого из набора законно ушли бы факты разработчика (`for_the_developer`), а тесты ниже проверяют не это, а
+    /// состав и порядок полного набора. С задачи 4б-3 профиль живёт не в карточке, а на ребре — значит и назвать его надо там,
+    /// настоящим писателем (`access::grant_to_my_agents`), а не присвоением поля.
+    fn granted_state_dir() -> std::path::PathBuf {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("verify-test-granted-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("каталог состояния стенда");
+            let base = crate::access::base_for_test(&dir, &crate::cfg::filled_for_test().current().id());
+            let allowed = crate::access::Profile::Developer.abilities().expect("состав профиля");
+            crate::access::grant_to_my_agents(&dir, base, allowed).expect("выдача прав агентам стенда");
+            dir
+        })
+        .clone()
+    }
+
+    fn test_ctx() -> Ctx {
+        let cfg = crate::cfg::filled_for_test();
         // Адрес среды задан полем и ведёт на закрытый локально порт: провал
         // мгновенный, как в ops_host::gitea_probe_on_a_closed_port_is_down.
         let sink: common::Sink = std::sync::Arc::new(|_: common::Event| {});
-        Ctx {
-            kit: common::kit::Kit::at(std::env::temp_dir().join(format!("verify-test-missing-kit-{}", std::process::id()))),
-            cfg,
-            dry_run: true,
-            sink,
-            prompt: Box::new(common::AlwaysDefault),
-        }
+        Ctx { kit: common::kit::Kit::at(granted_state_dir()), cfg, dry_run: true, sink, prompt: Box::new(common::AlwaysDefault) }
     }
 
     #[test]
@@ -1747,12 +1762,10 @@ mod tests {
 
     #[test]
     fn every_fact_has_a_name_in_order() {
-        for mode in ["tunnel", "local"] {
-            let ctx = test_ctx(mode);
-            let checks = run(&ctx, PortUse::WeDont);
-            let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
-            assert_eq!(names, order(), "mode {mode}");
-        }
+        let ctx = test_ctx();
+        let checks = run(&ctx, PortUse::WeDont);
+        let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(names, order());
     }
 
     /// Дорогие факты — те, кому `gather` отдаёт остаток общего срока, а не
@@ -1770,7 +1783,7 @@ mod tests {
     /// нему, какой бы группе времени не хватило.
     #[test]
     fn a_short_deadline_drops_no_fact_and_places_cheap_facts_first_in_order() {
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
         assert_eq!(names, order(), "короткий срок уронил факт(ы): {names:?}");
@@ -1829,16 +1842,14 @@ mod tests {
     /// набором — тем самым кодом, которым раскладывает настоящий `gather`.
     #[test]
     fn arrange_puts_a_shuffled_set_back_into_the_fixed_order() {
-        for mode in ["tunnel", "local"] {
-            let names = order();
-            // Перемешиваем: разворачиваем набор, а не просто берём его
-            // же порядок — иначе совпадение могло бы быть случайным.
-            let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
-            shuffled.reverse();
-            let arranged = arrange(shuffled, true, true);
-            let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
-            assert_eq!(got, names, "mode {mode}");
-        }
+        let names = order();
+        // Перемешиваем: разворачиваем набор, а не просто берём его
+        // же порядок — иначе совпадение могло бы быть случайным.
+        let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
+        shuffled.reverse();
+        let arranged = arrange(shuffled, true, true);
+        let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(got, names);
     }
 
     /// **Набор карточки без базы — без чужой машины.** Замечание владельца 7.12 на живом окне: «Если база там, то что за
@@ -1879,8 +1890,10 @@ mod tests {
         let kept: Vec<&str> = order().into_iter().filter(|n| names.contains(n)).collect();
         assert_eq!(kept, names, "порядок оставшихся фактов не меняется");
 
-        let mut ctx = test_ctx("tunnel");
-        ctx.cfg.current_mut().profile = String::new();
+        // Бизнес-пользователь — это каталог состояния, в котором прав разработчика НЕ выдано: профиля как поля карточки больше
+        // нет, и подменить его присвоением нельзя (задача 4б-3). Каталога этого не существует вовсе — книга рёбер пуста.
+        let mut ctx = test_ctx();
+        ctx.kit = common::kit::Kit::at(std::env::temp_dir().join("verify-test-no-rights-dir"));
         let got: Vec<String> = cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect();
         for gone in [PROJECT, ANALYZER, EDITOR_MCP] {
             assert!(!got.iter().any(|w| w == gone), "«{gone}» в наборе бизнес-пользователя: {got:?}");
@@ -1914,7 +1927,7 @@ mod tests {
 
     /// `cheap()` сама по себе — какие имена она отдаёт, без дорогих фактов.
     fn cheap_fact_names() -> Vec<String> {
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect()
     }
 
@@ -1924,7 +1937,7 @@ mod tests {
     /// `bridge::configurator_count()` (до минуты между ними).
     #[test]
     fn cheap_uses_the_session_count_it_is_given_not_its_own() {
-        let ctx = test_ctx("local");
+        let ctx = test_ctx();
         let busy = cheap(&ctx, PortUse::WeDont, 3);
         let open = busy.iter().find(|c| c.what == OPEN_SESSION).expect("факт открытых сеансов");
         assert!(open.detail.contains("3 открыто сеанса"), "{open:?}");
@@ -2100,7 +2113,7 @@ mod tests {
         let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
         assert!(at(DB_USER) < at(PUBLICATION) && at(DB_USER) < at(WEB), "{names:?}");
 
-        let mut ctx = test_ctx("local");
+        let mut ctx = test_ctx();
         ctx.cfg.current_mut().db_user = String::new();
         let checks = run(&ctx, PortUse::WeDont);
         // Причина — пустой пользователь, а не «публикация не отвечает»:
@@ -2359,7 +2372,7 @@ mod tests {
         assert!(!d.hint.contains("install"), "{d:?}");
         assert!(d.detail.contains("веб-сервер"), "{d:?}");
 
-        let mut ctx = test_ctx("local");
+        let mut ctx = test_ctx();
         ctx.cfg.current_mut().publication = "webserver".into();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         let d = checks.iter().find(|c| c.what == DESCRIPTOR).expect("факт дескриптора");
@@ -2753,9 +2766,8 @@ mod tests {
     /// карточку, которой в списке нет, сито считает требующей среды
     /// (`cfg::blocking_undecryptable`), и фикстура проверяла бы не то, что
     /// заявляет.
-    fn cfg_with_undecryptable(mode: &str, fields: &[&str]) -> crate::cfg::Cfg {
+    fn cfg_with_undecryptable(fields: &[&str]) -> crate::cfg::Cfg {
         let mut c = crate::cfg::filled_for_test();
-        c.current_mut().mode = mode.to_string();
         let name = c.current().name.clone();
         c.undecryptable = fields.iter().map(|f| crate::cfg::Undecryptable::new(&name, f)).collect();
         c
@@ -2764,14 +2776,14 @@ mod tests {
     /// Ревью задачи 7, Important 2: тот же замок, что держит переключатель (`gate::cold_gate`), теперь и в наборе фактов — одно сито (`cfg::blocking_undecryptable`) на обе поверхности. `db_password` проваливает факт в любом режиме, `password` — только в туннельном.
     #[test]
     fn undecryptable_fact_counts_the_only_secret_there_is() {
-        assert!(undecryptable_fact(&cfg_with_undecryptable("tunnel", &[])).ok, "расшифровалось — зелёный");
-        let c = undecryptable_fact(&cfg_with_undecryptable("tunnel", &["db_password"]));
+        assert!(undecryptable_fact(&cfg_with_undecryptable(&[])).ok, "расшифровалось — зелёный");
+        let c = undecryptable_fact(&cfg_with_undecryptable(&["db_password"]));
         assert!(!c.ok && c.detail.contains("db_password") && !c.hint.is_empty(), "{c:?}");
         // Задача 10: деталь факта называет карточку — отчёт прикладывают к
         // обращению, и без имени он не говорит, какую из них править.
         assert!(c.detail.contains("Buh"), "{c:?}");
         // Пароль пользователя базы нужен в любом сочетании: сита по режиму больше нет (11.11, пароля рабочего места не стало).
-        assert!(!undecryptable_fact(&cfg_with_undecryptable("local", &["db_password"])).ok, "{c:?}");
+        assert!(!undecryptable_fact(&cfg_with_undecryptable(&["db_password"])).ok, "{c:?}");
     }
 
     /// Пара «имя — состояние» в том виде, в каком факт её принимает от реестра.

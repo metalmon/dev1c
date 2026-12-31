@@ -987,7 +987,7 @@ fn refuse(door: &Door, conn: &Connection, short: &str, no: Shut) {
 /// ревью.** Разрешённый гость читается напрямую, как читался всегда: ни
 /// предела первой строке, ни копии через `duplex`. Иначе выходило так:
 /// законная просьба `tools/call` в одну строку длиннее `FIRST_LINE` — агент
-/// пишет код в 1С, потолок машины полный — упиралась в предел, заведённый ради
+/// пишет код в 1С, запись ему выдана — упиралась в предел, заведённый ради
 /// НЕЗНАКОМЦА, и рвала гостю всё соединение, да ещё словами, писанными не ему.
 /// Прямо против `rubbish_from_a_guest_kills_only_its_own_stream`.
 ///
@@ -1006,11 +1006,13 @@ async fn one_call(door: Door, conn: Connection, who: EndpointId, control: channe
     };
     let (send, recv, hold) = channel::into_pipe(control);
     let serve = open.serve();
+    // Ключ гостя едет на обслуживание вместе с потоком: им решался допуск, им же дверь спрашивает «можно ли» на каждый вызов
+    // (`door::may`). Второго тождества у этого разговора нет и быть не может — узел один.
     let mut task = Falls(if door.0.guests.allowed(who) {
-        serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send)))
+        serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send), who))
     } else {
         let recv = gated(door.clone(), conn.clone(), who, short_key(&who.to_string()), recv);
-        serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send)))
+        serve.serve(Served::Mcp(McpServer::OneC), Incoming::Guest(tokio::io::join(recv, send), who))
     });
     tokio::select! {
         _ = &mut task.0 => {}
@@ -1995,7 +1997,7 @@ mod tests {
     ///
     /// Гейт стоял на каждом потоке каждого гостя, и законная просьба
     /// `tools/call` в одну строку длиннее предела (агент пишет код в 1С,
-    /// потолок машины полный) рвала разрешённому ВСЁ соединение, да ещё
+    /// запись ему выдана) рвала разрешённому ВСЁ соединение, да ещё
     /// словами, писанными незнакомцу. Прямо против соседнего сторожа
     /// `rubbish_from_a_guest_kills_only_its_own_stream`.
     ///

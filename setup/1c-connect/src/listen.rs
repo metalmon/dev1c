@@ -263,8 +263,8 @@ impl Toward {
     /// потому что узел (`peer::start`) поднимает и окно, и `connect`/`serve` (задача 4 плана «Сопряжение переезжает в бек»). До неё
     /// `serve` узла не поднимал, ручки не имел — и сторона без базы отказывала словами «связь держит окно программы». Отказ был
     /// правдой ровно пока окно было единственным местом, где живёт узел.
-    pub fn of(combo: crate::cfg::Combo, to_channel: ToChannel) -> Toward {
-        match Bridge::of(combo) {
+    pub fn of(c: &crate::cfg::Connection, to_channel: ToChannel) -> Toward {
+        match Bridge::of(c) {
             Bridge::Here => Toward::Child,
             Bridge::ThatSide => Toward::Channel(to_channel),
         }
@@ -280,8 +280,9 @@ impl Toward {
 /// (замер 25.11, раздел «Живой агент pi на местной модели» живого чек-листа): две дороги к одному ответу расходились, и расхождение
 /// выглядело как «продукт ничего не умеет».
 ///
-/// Своей меры здесь нет: ответ целиком берётся у сочетания (`Combo::base_is_here`), и спрашивается он словом, а не `bool` — иначе
-/// у двух читателей опять оказалось бы два словаря.
+/// Своей меры здесь нет: ответ целиком берётся у единственного ответчика оси (`Connection::base_is_here`), и наружу он отдаётся
+/// словом, а не `bool` — иначе у двух читателей опять оказалось бы два словаря. До 6.4 спрашивалось сочетание (`Combo`); ось
+/// осталась одна, и спрашивается сама карточка.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bridge {
     /// База на этой машине: мост поднимает своего ребёнка здесь.
@@ -291,8 +292,8 @@ pub enum Bridge {
 }
 
 impl Bridge {
-    pub fn of(combo: crate::cfg::Combo) -> Bridge {
-        if combo.base_is_here() {
+    pub fn of(c: &crate::cfg::Connection) -> Bridge {
+        if c.base_is_here() {
             Bridge::Here
         } else {
             Bridge::ThatSide
@@ -552,45 +553,34 @@ mod tests {
     /// Переехал сюда 12.11 вместе с решением: прежде он сверял промежуточный `session::Transport`, то есть ПЕРВУЮ половину
     /// развилки, а то, во что сеанс пересобирал её дальше, не сверял никто. Теперь сверяется сам ответ.
     ///
-    /// Отказа здесь больше нет ни у одного из пяти сочетаний (задача 4 плана «Сопряжение переезжает в бек»): ручка канала есть
+    /// Отказа здесь больше нет ни у одного сочетания (задача 4 плана «Сопряжение переезжает в бек»): ручка канала есть
     /// всегда, потому что узел поднимает и окно, и `connect`/`serve`. «Ручки нет» перестало быть выразимым — вместе с `Option` у
     /// второго параметра и с `Result` у ответа.
     #[test]
     fn where_a_connection_is_led_follows_the_one_axis_that_says_where_the_base_is() {
-        use crate::cfg::Combo::*;
+        let card = |base_here: bool| crate::cfg::Connection { base_here, ..Default::default() };
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
-        for combo in [Alone, AcceptBaseHere, DialBaseHere] {
-            assert!(matches!(Toward::of(combo, channel.clone()), Toward::Child), "{combo:?}: база здесь — свой мост");
-        }
-        for combo in [AcceptBaseThere, DialBaseThere] {
-            assert!(
-                matches!(Toward::of(combo, channel.clone()), Toward::Channel(_)),
-                "{combo:?}: база на другом компьютере — труба в канал"
-            );
-        }
+        assert!(matches!(Toward::of(&card(true), channel.clone()), Toward::Child), "база здесь — свой мост");
+        assert!(matches!(Toward::of(&card(false), channel.clone()), Toward::Channel(_)), "база на той стороне — труба в канал");
     }
 
     /// Та же ось, но спрошенная словом (`Bridge`) — и это ТОТ ЖЕ вопрос, который задаёт поток подкоманды `mcp`
     /// (`ops_host::run_mcp`). Сторож стоит на расхождении двух дорог: до 25.11 порт спрашивал ось, а поток не спрашивал её вовсе
     /// и поднимал своего ребёнка даже там, где базы нет, — агент читал «0 инструментов» (замер живого `pi` 25.11). Таблица
-    /// называет все пять сочетаний: новое шестое покраснеет здесь, а не у человека на второй машине.
+    /// называет ОБА значения оси, какие есть: новое покраснеет здесь, а не у человека на второй машине.
     #[test]
     fn both_roads_to_the_bridge_ask_one_question_where_the_base_is() {
-        use crate::cfg::Combo::*;
+        let card = |base_here: bool| crate::cfg::Connection { base_here, ..Default::default() };
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
-        for combo in [Alone, AcceptBaseHere, DialBaseHere] {
-            assert_eq!(Bridge::of(combo), Bridge::Here, "{combo:?}");
-        }
-        for combo in [AcceptBaseThere, DialBaseThere] {
-            assert_eq!(Bridge::of(combo), Bridge::ThatSide, "{combo:?}");
-        }
+        assert_eq!(Bridge::of(&card(true)), Bridge::Here, "база здесь");
+        assert_eq!(Bridge::of(&card(false)), Bridge::ThatSide, "база на другом компьютере");
         // И обе дороги читают ответ одинаково: `Toward` собран из `Bridge`, а не из второй копии условия.
-        for combo in [Alone, AcceptBaseHere, DialBaseHere, AcceptBaseThere, DialBaseThere] {
-            let same = match Toward::of(combo, channel.clone()) {
+        for base_here in [true, false] {
+            let same = match Toward::of(&card(base_here), channel.clone()) {
                 Toward::Child => Bridge::Here,
                 Toward::Channel(_) => Bridge::ThatSide,
             };
-            assert_eq!(same, Bridge::of(combo), "{combo:?}: порт и поток обязаны отвечать одно");
+            assert_eq!(same, Bridge::of(&card(base_here)), "{base_here}: порт и поток обязаны отвечать одно");
         }
     }
 
@@ -1155,7 +1145,11 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (log, _seen) = recording_sink();
-        let rules = bridge::Rules::for_mcp(Arc::new(AtomicBool::new(true)), crate::wire::Ceiling::Full);
+        let rules = bridge::Rules::for_mcp(
+            Arc::new(AtomicBool::new(true)),
+            common::kit::Kit::at(std::env::temp_dir().join("onec-listen-rules-no-such-dir")),
+            crate::access::Asking { who: crate::access::Asker::Mine, agreed: crate::access::Ability::every() },
+        );
         let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "listen::tests::__lingering_child", "--nocapture", "--quiet"]);
         cmd.env("LISTEN_LINGER", "1");

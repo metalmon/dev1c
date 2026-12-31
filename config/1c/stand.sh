@@ -368,8 +368,10 @@ ZEDDB
         fi
         if [ ! -e "$t/$CONNECT_TOML" ]; then
             u=$(id -un); n=${u#dev}
-            # The server fields stay at their defaults: in local mode there is
-            # no tunnel to raise. The base, its publication and the project
+            # The server fields stay at their defaults: the base is here and
+            # there is no second side to raise (the connector has no `mode`
+            # key any more — it refuses a leftover `mode = "local"`). The
+            # base, its publication and the project
             # are the stand's own, the same ones the agent's tools see.
             # publication = "auto": the connector writes its own default.vrd
             # and apache.conf under $HOME/dev1c/pub and runs its own Apache —
@@ -399,7 +401,6 @@ write = "read_write"
 
 [[connection]]
 name = "$u"
-mode = "local"
 base_path = "$HOME/base"
 base_here = true
 base_url = "http://localhost:$((8080 + n))/hs/mcp-1c"

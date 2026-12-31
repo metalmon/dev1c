@@ -428,7 +428,7 @@ pub enum Gitea {
 /// пишется. Отдаёт записанные строки для журнала; пусто — писать было нечего.
 pub fn write_derived_fields(kit: &Kit, cfg: &mut Cfg, dry_run: bool) -> Result<Vec<String>> {
     // Страж от воскрешения карточки-фантома, вторая дверь (Important 3 ревью
-    // всей ветки; первую, `tray::apply_access`, закрыла задача 6 тем же
+    // всей ветки; первую закрыла задача 6 тем же
     // приёмом — страж у ЗАЩИЩАЕМОЙ функции, а не у зовущего). Ниже стоит
     // `cfg.current_mut()`, а он на пустом списке ЗАВОДИТ первое соединение
     // по умолчанию — «Соединение 1», которого человек не заводил. На пустом
@@ -1943,35 +1943,6 @@ fn mcp_tick(kit: &Kit, alive: bool) -> (bool, Result<Cfg, String>) {
 /// читать диск (признак, toml) и стучаться в дверь, а 200 мс и так короче,
 /// чем человек успевает заметить разницу между своим действием и ответом
 /// моста. Стук замерен: 300 мкс на отладочной сборке Windows (200 подряд за 60 мс), то есть 0,15 % одного ядра при этом такте.
-/// Можно ли доверять «потолок записи — `read_write`», прочитанному
-/// терпимо (`toml_render::get`) из файла, который целиком НЕ прошёл
-/// `Cfg::load`. Отказ по умолчанию, не разрешение (круг исправления 4,
-/// проверка безопасности): `None` (файл не прочитался вовсе) — то же
-/// самое, что нераспознанное или отсутствующее значение, — не доверяем;
-/// доверяем ровно точному совпадению со строкой `"read_write"`. Решение
-/// ведущего круга исправления, не владельца: единственное, чему здесь
-/// можно довериться, — разрешающее значение буквально, всё прочее (в т.ч.
-/// хвостовой мусор, который `unquote` не снимает, регистр, опечатка) —
-/// небезопасный случай и повод ужесточить.
-///
-/// С 10.11 потолок записи — КОРНЕВОЙ ключ файла (свойство машины,
-/// докстрока `Cfg::write`), и спрашивается он ровно там. Прежде он жил в
-/// блоке каждого соединения, а которое из них текущее, терпимым чтением не
-/// узнать — приходилось доверять только когда разрешают ВСЕ блоки. Этого
-/// правила больше нет вместе с его поводом: у машины один потолок, и он
-/// назван в корне, где ни имён, ни блоков искать не надо.
-///
-/// Старый файл человека (корневого ключа ещё нет) этим чтением — отказ по
-/// умолчанию. Это верно: перенос потолка из карточки делает настоящий
-/// разбор (`TryFrom<CfgFile>`), а сюда дело доходит, только когда разбор
-/// УЖЕ провалился, — и выдавать право на запись в базу заказчика по
-/// догадке о форме непрочитанного файла нельзя. Дороже этого отказа в
-/// программе нет ничего; значит и снисхождения ему нет.
-fn trusts_read_write(file_text: Option<&str>) -> bool {
-    let Some(text) = file_text else { return false };
-    common::toml_render::get(text, "", "write").as_deref() == Some(crate::cfg::WriteCeiling::ReadWrite.as_str())
-}
-
 fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     let out = flag.clone();
@@ -2000,6 +1971,26 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
             }
             let (enabled, cfg) = mcp_tick(&kit, served == crate::door::Served::Mine);
             out.store(enabled, Ordering::Relaxed);
+            // **Права тоже перечитываются тактом, и по РАЗЛИЧИЮ будят пересборку ребёнка** (MEDIUM круга по ревью 4б-3).
+            //
+            // Чем это куплено: `rights_changed` дёргает окно, когда человек щёлкает профиль. **У процесса `serve` окна нет** — права
+            // меняет либо другой процесс (окно на той же машине, подкоманда), либо правка `access.toml` руками, и без этого такта он
+            // об этом не узнаёт вовсе: ребёнок доживал бы со старым `--toolset` до перезапуска.
+            //
+            // **Поколение растёт на РАЗЛИЧИИ, а не на такте** — ровно поэтому это не возвращает беду, которой боится докстрока
+            // `Live::set`: пять тиков в секунду на неизменных правах не бьют ничего. Сравнение лежит здесь, рядом с тем, которое
+            // такт уже делает для параметров, и той же формы.
+            //
+            // **Ошибка чтения — РАЗЛИЧИЕ В СТОРОНУ ОТКАЗА:** непрочитанная книга даёт пустой набор, пустой набор не равен прежнему,
+            // и ребёнок пересобирается — а страж (`bridge::mcp_command_guarded`) на пустых правах откажет и не поднимет его вовсе.
+            // Так беда файла доезжает до ребёнка отказом, а не тишиной.
+            //
+            // Общая причина, по которой это вообще нужно, та же, что у двух соседних находок: **вызовов `mcp-1c` никто не
+            // разбирает**, и ключи, с которыми ребёнок родился, там единственная мера. Конечная точка — дверь начнёт судить и эту
+            // дорогу по объявлению самого сервера (довод целиком у `door::granted_for`); тогда этот такт станет не нужен.
+            //
+            // Считается это ПОСЛЕ обновления параметров (ниже по такту): карточку называет живая ячейка, и на первом такте она ещё
+            // пуста — спроси права раньше, и первый же `serve` ронял бы только что рождённого ребёнка на «смене» с пустышки.
             match cfg {
                 Ok(cfg) => {
                     live.set(cfg);
@@ -2010,19 +2001,18 @@ fn watch_mcp(kit: Kit, live: crate::session::Live, log: Sink, alive: Alive) -> A
                         log(Event::Warn(format!("{}: не перечитан — {msg}", crate::cfg::FILE)));
                         last_parse_err = Some(msg);
                     }
-                    // Файл целиком не прошёл `Cfg::load` — но ужесточение
-                    // потолка записи обязано дойти до сеанса всё равно
-                    // (круг исправления 2 задачи 3, находка 3): терпимо
-                    // читаем один ключ `[host].write` из текста файла,
-                    // минуя полный разбор, и доверяем ему только при точном
-                    // совпадении — отказ по умолчанию, см. докстроку
-                    // `trusts_read_write` (круг исправления 4).
-                    let text = std::fs::read_to_string(kit.state_path(crate::cfg::FILE)).ok();
-                    if !trusts_read_write(text.as_deref()) {
-                        live.set(live.get().1.with_access("read_only"));
-                    }
+                    // Ужесточать тут больше нечего (задача 4б-4b). Прежде здесь терпимо вычитывался один корневой ключ `write` в
+                    // обход полного разбора — лишь затем, чтобы запрет записи дошёл до сеанса даже на негодном файле. Второй
+                    // меры не стало, и дорога отпала вместе с ней: право писать живёт в книге рёбер, которую этот же такт
+                    // перечитывает строкой ниже, и негодность `1c-connect.toml` на неё не влияет никак — это разные файлы.
+                    //
+                    // Это и есть выигрыш переезда, а не потеря: прежняя дорога была вторым, терпимым читателем настроек рядом со
+                    // строгим, и жила она ровно потому, что право хранилось в том же файле, что и всё остальное.
                 }
             }
+            // Права текущей базы — одной дорогой со всеми: сравнение живёт в `Live::note_rights`, здесь только его часы (разбор
+            // целиком выше по такту).
+            live.note_rights(kit.state());
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     });
@@ -2098,7 +2088,7 @@ pub fn run_mcp(server: McpServer, kit: Kit) -> Result<()> {
     // до нашего же местного порта, который держит коннектор (`listen::run` с `Toward::Channel`). Прежде этот путь спрашивал
     // развилку только у порта, а поток (`pi` ходит именно им, `editors::pi_entry`) поднимал ребёнка всегда — и агент получал
     // пустой список инструментов вместо вызовов к живой базе на той стороне.
-    if crate::listen::Bridge::of(crate::cfg::Combo::of(cfg.current())) == crate::listen::Bridge::ThatSide {
+    if crate::listen::Bridge::of(cfg.current()) == crate::listen::Bridge::ThatSide {
         let port = port_of(server, cfg.ports());
         crate::orphan::guard(log);
         let rt = tokio::runtime::Runtime::new()?;
@@ -2123,6 +2113,9 @@ pub fn run_mcp(server: McpServer, kit: Kit) -> Result<()> {
     crate::orphan::guard_owner(log.clone());
     // Живость коннектора — отсюда и больше ниоткуда: один вопрос, один
     // способ его задать (управляющая дверь, `allow::connector_alive`).
+    // База сравнения прав — синхронно, до запуска такта и до первого кадра от агента (довод и разряд дефекта целиком у
+    // `session::Live::seed_rights`): взятая первым тактом, она пропустила бы смену прав между рождением ребёнка и этим тактом.
+    live.seed_rights(kit.state());
     let enabled = watch_mcp(kit.clone(), live.clone(), log.clone(), {
         let kit = kit.clone();
         Arc::new(move || crate::allow::connector_alive(&kit))
@@ -2870,9 +2863,9 @@ mod tests {
     /// не менялась, — и показывает разницу в её решении между старым и
     /// новым `Ctx` на одной и той же паре карточек: документирует саму
     /// суть находки. Он остаётся зелёным независимо от того, какой `Cfg`
-    /// на самом деле собирает `tray::apply_switch_current` — за ЭТО отвечает
-    /// `gui::tray::tests::write_switch_current_builds_the_old_ctx_not_the_new_one`,
-    /// который гоняет настоящую проводку (`write_switch_current`) и падает,
+    /// на самом деле собирает `tray::apply_connect_agents` — за ЭТО отвечает
+    /// `gui::tray::tests::write_connect_agents_builds_the_old_ctx_not_the_new_one`,
+    /// который гоняет настоящую проводку (`write_connect_agents`) и падает,
     /// если она однажды соберёт `Ctx` из новой карточки.
     #[test]
     fn stopping_the_previous_publication_must_see_the_old_card_not_the_new_one() {
@@ -2893,7 +2886,7 @@ mod tests {
         assert_ne!(
             stop_own_publication(&publication_ctx(old, false)).ok(),
             Some(false),
-            "Ctx старой карточки — то, что обязан строить apply_switch_current"
+            "Ctx старой карточки — то, что обязан строить apply_connect_agents"
         );
     }
 
@@ -3173,7 +3166,7 @@ mod tests {
     /// `[host]`: задача 15 плана «Интерфейс» убрала прежнюю форму из модели,
     /// и этот файл человека — ровно та форма, которую она теперь принимает.
     const MINE: &str = concat!(
-        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nworkstation = \"dev2\"\nmode = \"tunnel\"\n",
+        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nworkstation = \"dev2\"\n",
         "# среда в офисе\nserver = \"10.0.0.5:4403\"\n",
         "project = \"C:\\\\proj\\\\Buh\"\nbase_url = \"http://localhost/Buh/hs/mcp-1c\"\n"
     );
@@ -3187,13 +3180,12 @@ mod tests {
         let t = crate::project::tempdir::Dir::new();
         // Репозиторий есть, служебных файлов нет — это и есть расхождение.
         std::fs::create_dir_all(t.path().join(".git")).unwrap();
-        let state = |mode: &str| {
+        let state = || {
             let mut cfg = crate::cfg::filled_for_test();
-            cfg.current_mut().mode = mode.into();
             cfg.current_mut().project = t.path().display().to_string();
             ProjectOp.state(&publication_ctx(cfg, true))
         };
-        match state("local") {
+        match state() {
             OpState::Drifted { from, to } => {
                 assert!(from.contains(".gitattributes"), "{from}");
                 assert_eq!(to, "служебные файлы проекта");
@@ -3292,7 +3284,7 @@ mod tests {
     #[test]
     fn install_writes_the_derived_port_not_this_sessions_resolved_pick() {
         let kit = TomlKit::new("resolved-pick");
-        let text = MINE.replace("mode = \"tunnel\"", "mode = \"local\"");
+        let text = MINE.to_string();
         let path = kit.put(&text);
         let mut cfg: Cfg = toml::from_str(&text).unwrap();
         assert_eq!(cfg.current().http_port, None, "поле человека пусто — установка впервые выбирает умолчание");
@@ -4140,99 +4132,86 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Круг исправления 2 задачи 3 (проверка безопасности), находка 3: файл
-    /// целиком может не пройти `Cfg::load` (опечатка в любом другом поле —
-    /// здесь: пустой `base_path`), а ужесточение потолка записи обязано
-    /// дойти до сеанса всё равно. Круг исправления 4 перевернул умолчание:
-    /// прежнее («ослабление не донесённое») читалось как «пусто или
-    /// нераспознанное — ужесточаем», а всё прочее нераспознанное (несчитанный
-    /// файл, мусор) молча оставляло прежнее, возможно широкое значение —
-    /// разрешение по умолчанию там, где файл уже известен негодным. Здесь —
-    /// сквозная проверка ОБРАТНОГО направления: прежнее значение
-    /// («read_write») остаётся нетронутым именно потому, что файл несёт
-    /// точное совпадение, а не потому, что совпало случайно. Точечные
-    /// случаи (несчитанный файл, мусор, хвостовой комментарий) — в
-    /// `trusts_read_write_denies_by_default` ниже, без треска потоков и
-    /// `sleep`.
+    /// **Смена прав на диске будит пересборку ребёнка в процессе БЕЗ ОКНА** (MEDIUM круга по ревью 4б-3).
+    ///
+    /// Чем опасен случай: `rights_changed` дёргает окно, когда человек щёлкает профиль. У процесса `serve` окна нет — права меняет
+    /// другой процесс или правка `access.toml` руками, — и без этого такта ребёнок доживал бы со старым `--toolset` до перезапуска.
+    /// Дверь тут не страхует: вызовов `mcp-1c` мост не разбирает вовсе, и ключ там единственная мера.
+    ///
+    /// Проба строит положение тем же путём, каким его строит продукт: права правятся настоящим писателем
+    /// (`access::grant_to_my_agents`, он же стоит за щелчком), а наблюдается то единственное, по чему мост и действует, —
+    /// поколение живой ячейки.
+    ///
+    /// **Держит она и обратную половину:** такт на НЕИЗМЕННЫХ правах поколения не бьёт. Это и есть довод, по которому новый вход не
+    /// возвращает беду, которой боится докстрока `Live::set`: пять тиков в секунду не рестартуют ребёнка.
+    ///
+    /// **Само сравнение живёт не здесь, а у `Live::note_rights`** (MEDIUM 4 второго круга по ревью): такт подкоманды `mcp` — лишь
+    /// одни из его часов, вторые у потока сеанса. Эта проба меряет часы подкоманды; что те же часы есть у сеанса, держит
+    /// `session::tests::a_session_notes_a_rights_change_without_any_window`.
     #[test]
-    fn watch_mcp_keeps_the_previous_read_write_only_on_an_exact_match_from_a_broken_file() {
-        let dir = mcp_test_dir("watch-mcp-write-ceiling");
+    fn watch_mcp_wakes_a_rebuild_when_the_rights_change_on_disk() {
+        let dir = mcp_test_dir("watch-mcp-rights");
+        let kit = Kit::at(&dir);
+        let store = crate::secrets::Store::file(kit.state());
+        let cfg = crate::cfg::filled_for_test();
+        std::fs::write(kit.state_path(crate::cfg::FILE), cfg.render(&store).unwrap()).unwrap();
+        crate::allow::write(&kit, true).unwrap();
+        let base = crate::access::base_for_test(kit.state(), &cfg.current().id());
+        crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::Developer.abilities().unwrap()).unwrap();
+
+        let (alive, _door) = a_serving_connector(&kit, "watch-rights");
+        let live = crate::session::Live::new(Cfg::default());
+        let log: Sink = Arc::new(|_| {});
+        let _enabled = watch_mcp(kit.clone(), live.clone(), log, alive);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let settled = live.get().0;
+
+        // Неизменные права — поколение стоит: такт сам по себе ребёнка не роняет.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(live.get().0, settled, "на неизменных правах такт поколения не бьёт");
+
+        // Сузили права ЧУЖОЙ рукой — такт обязан разбудить пересборку.
+        crate::access::grant_to_my_agents(kit.state(), base, crate::access::Profile::BusinessUser.abilities().unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_ne!(live.get().0, settled, "права сменились на диске — ребёнка обязаны пересобрать");
+    }
+
+    /// **Сломанный файл НЕ попадает в живую ячейку: там остаётся последний годный снимок.**
+    ///
+    /// Чем опасен случай: такт перечитывает настройки, и подсунь он сюда недочитанный `Cfg`, работающий мост поехал бы на пустых
+    /// полях — на базу, которой нет, и с пользователем, которого не называли.
+    ///
+    /// **Чего эта проба больше НЕ проверяет** (задача 4б-4b). Прежде она шла дальше: рядом с полным разбором жил второй, терпимый
+    /// читатель того же файла — он вычитывал корневой ключ `write` в обход `Cfg::load`, чтобы запрет записи доехал до сеанса даже
+    /// на негодном файле. Второй меры не стало, и эта дорога отпала вместе с ней: право писать лежит в книге рёбер, которую
+    /// такт перечитывает отдельно (`Live::note_rights`), и негодность `1c-connect.toml` на неё не влияет никак — это другой файл.
+    /// Второго читателя одного файла здесь больше нет, и это выигрыш переезда, а не потеря.
+    #[test]
+    fn watch_mcp_keeps_the_last_good_snapshot_when_the_file_breaks() {
+        let dir = mcp_test_dir("watch-mcp-broken-file");
         let kit = Kit::at(&dir);
         let path = kit.state_path(crate::cfg::FILE);
         let store = crate::secrets::Store::file(kit.state());
-        let write_cfg = |base_path: &str, write: &str| {
+        let write_cfg = |base_path: &str| {
             let mut cfg = crate::cfg::filled_for_test();
             cfg.current_mut().base_path = base_path.into();
-            // Потолок — КОРНЕВОЙ ключ файла с 10.11 (`Cfg::write`), и
-            // терпимое чтение смотрит именно туда.
-            let cfg = cfg.with_access(write);
             std::fs::write(&path, cfg.render(&store).unwrap()).unwrap();
         };
-        write_cfg("C:\\Bases\\Buh", "read_write");
+        write_cfg("C:\\Bases\\Buh");
         crate::allow::write(&kit, true).unwrap();
-        let (alive, _door) = a_serving_connector(&kit, "watch-ceiling");
+        let (alive, _door) = a_serving_connector(&kit, "watch-broken");
         let live = crate::session::Live::new(Cfg::default());
         let log: Sink = Arc::new(|_| {});
         let enabled = watch_mcp(kit.clone(), live.clone(), log, alive);
         std::thread::sleep(std::time::Duration::from_millis(400));
         assert!(enabled.load(Ordering::Relaxed));
-        assert_eq!(live.get().1.access(), "read_write", "файл годный — читается как есть");
+        assert_eq!(live.get().1.current().base_path, "C:\\Bases\\Buh", "файл годный — читается как есть");
 
-        // Файл ломается (путь с «..» не проходит validate(); пустой путь с
-        // 23.11 законен — полнота ушла к делу, `Connection::validate`), но
-        // write в нём — точное "read_write": единственное, чему здесь
-        // можно довериться. Прежнее значение (уже "read_write") остаётся
-        // нетронутым, не форсируется заново.
-        write_cfg("C:\\Bases\\..\\Buh", "read_write");
+        // Файл ломается: путь с «..» не проходит `validate()` (пустой путь с 23.11 законен — полнота ушла к делу,
+        // `Connection::validate`). В ячейке обязан остаться ПРЕЖНИЙ годный снимок, а не битый новый.
+        write_cfg("C:\\Bases\\..\\Buh");
         std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(live.get().1.access(), "read_write", "точное совпадение — прежнее значение сохраняется");
-        assert_eq!(live.get().1.current().base_path, "C:\\Bases\\Buh", "остальные поля — прежний годный Cfg, не битый новый");
-
-        // Тот же сломанный файл, но write в нём — мусор, не точное
-        // совпадение: отказ по умолчанию, ужесточаем, несмотря на то что
-        // прежнее значение было шире.
-        std::fs::write(&path, "write = мусор\n[host]\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(live.get().1.access(), "read_only", "нераспознанное значение — отказ по умолчанию, не прежнее широкое");
+        assert_eq!(live.get().1.current().base_path, "C:\\Bases\\Buh", "сломанный файл в ячейку не едет");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Круг исправления 4: та же проверка, что выше, но на уровне чистой
-    /// функции — без потоков и `sleep`. Случаи, которых ждал ведущий: файл
-    /// не прочитался, значение-мусор, точное "read_write", то же самое с
-    /// хвостовым комментарием (снимается `toml_render::get`, круг
-    /// исправления 4, пункт 2). С 10.11 все они — о КОРНЕВОМ ключе: потолок
-    /// стал свойством машины, и спрашивают его там.
-    #[test]
-    fn trusts_read_write_denies_by_default() {
-        assert!(!trusts_read_write(None), "файл не прочитался — не доверяем");
-        let one = "current = \"Buh\"\nwrite = \"read_write\"\n\n[[connection]]\nname = \"Buh\"\n";
-        assert!(trusts_read_write(Some(one)), "корневой ключ разрешает — доверяем");
-        assert!(
-            trusts_read_write(Some("write = \"read_write\" # вписал сам\n[[connection]]\nname = \"Buh\"\n")),
-            "хвостовой комментарий не должен мешать распознать точное совпадение"
-        );
-        assert!(!trusts_read_write(Some("write = мусор\n[[connection]]\nname = \"Buh\"\n")), "нераспознанное значение — не доверяем");
-        assert!(!trusts_read_write(Some("current = \"Buh\"\n[[connection]]\nname = \"Buh\"\n")), "ключа нет вовсе — не доверяем");
-
-        // Главное, ради чего эта функция переехала в корень: потолок машины
-        // один, и право на запись больше не собирается из ключей карточек.
-        // Файл человека, написанный до переезда (значение лежит в блоке,
-        // корневого ключа нет), — отказ: перенос делает настоящий разбор, а
-        // сюда дело доходит, только когда он уже провалился.
-        assert!(
-            !trusts_read_write(Some("current = \"Buh\"\n[[connection]]\nname = \"Buh\"\nwrite = \"read_write\"\n")),
-            "значение в блоке соединения потолком машины больше не считается"
-        );
-
-        // Круг починки 1 задачи 15 плана «Интерфейс» (ruling ведущего,
-        // Important): файл старой формы — секция `[host]` с точным
-        // разрешающим значением ВНУТРИ неё. Форма отвергнута моделью
-        // целиком, и доверие из неё взять нельзя — отказ, несмотря на
-        // точное совпадение: корневым этот ключ не является.
-        assert!(
-            !trusts_read_write(Some("[host]\nwrite = \"read_write\"\n")),
-            "файл старой формы не имеет права на снисхождение — отказ, а не терпимое чтение [host]"
-        );
     }
 }

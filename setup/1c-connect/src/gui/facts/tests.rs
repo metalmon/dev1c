@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn a_recalculation_keeps_the_previous_verdict_on_screen() {
     in_app_with(
-        |ui| ui.cfg.current_mut().mode = "local".into(),
+        |ui| ui.cfg.current_mut().base_here = true,
         |cx| {
             let gen = readiness(cx).facts_gen;
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
@@ -43,7 +43,7 @@ fn a_recalculation_keeps_the_previous_verdict_on_screen() {
 fn a_set_that_arrives_while_a_repeat_is_pending_is_applied_and_ends_the_chain() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             conn_of(cx, |d| d.busy = Some(Busy::Check));
@@ -80,7 +80,7 @@ fn a_set_that_arrives_while_a_repeat_is_pending_is_applied_and_ends_the_chain() 
 #[test]
 fn a_finished_check_becomes_the_verdict() {
     in_app_with(
-        |ui| ui.cfg.current_mut().mode = "local".into(),
+        |ui| ui.cfg.current_mut().base_here = true,
         |cx| {
             let gen = readiness(cx).facts_gen;
             let checks = vec![
@@ -160,7 +160,7 @@ fn the_check_button_does_not_race_the_tick() {
 fn the_window_thread_tick_only_raises_the_latch() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             // Сущность готовности рождается уже в приложении, поэтому своя
@@ -209,7 +209,7 @@ fn a_cheap_answer_asks_for_the_expensive_pass_without_overtaking_it() {
     let fresh = free.clone();
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             conn_of(cx, |d| d.gate = None);
@@ -357,7 +357,7 @@ fn a_busy_verdict_is_never_green_on_any_surface() {
     let up = State::Up { since: now };
 
     // Карточка: точка не зелёная, заголовок — состояние, а не проза.
-    let c = panel::card(None, &up, "local", &busy, None, now);
+    let c = panel::card(None, &up, true, &busy, None, now);
     assert_ne!(c.dot, Dot::Up, "«занято» показано зелёным: {:?}", c.title);
     assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Занято"));
     assert_ne!(c.title, "Доступ к 1С включён");
@@ -369,7 +369,7 @@ fn a_busy_verdict_is_never_green_on_any_surface() {
     assert!(why.contains(cause.fix), "{why}");
 
     // Подсказка значка — та же причина, теми же словами.
-    let tip = tray_tooltip(None, &up, "local", &busy, None, now);
+    let tip = tray_tooltip(None, &up, true, &busy, None, now);
     assert!(tip.contains("занято") && tip.contains(cause.what), "{tip}");
     assert_ne!(tip, "1c-connect: подключён");
 
@@ -377,7 +377,7 @@ fn a_busy_verdict_is_never_green_on_any_surface() {
     // пробе, и в окне: `tray_state_now` функция читающая, приложения GPUI ей
     // не нужно (закон фазы).
     let mut ui = Ui::for_test();
-    ui.cfg.current_mut().mode = "local".into();
+    ui.cfg.current_mut().base_here = true;
     let mut d = LinkData::new(None);
     d.link = up;
     assert_eq!(tray_state_now(&ui, &d, &crate::gui::EnrollmentData::default(), &busy, now), TrayState::Busy);
@@ -399,7 +399,7 @@ fn nothing_is_computed_after_the_switch_went_off() {
     // обслуживание живо; выключают до того, как ответ пришёл.
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -488,12 +488,12 @@ fn the_journal_speaks_only_when_the_verdict_changes() {
     assert!(verdict_line(&bad, &other).is_some());
 
     // Проводка: два одинаковых набора подряд — одна строка, не две.
-    // `mode = "local"` обязателен, иначе `serving` ложно (`Ui::for_test`
-    // туннельный), набор не применится и тест остался бы зелёным на
+    // База здесь названа вслух: у карточки с базой на том компьютере `serving`
+    // без сеанса ложно, набор не применился бы и тест остался бы зелёным на
     // сломанном коде.
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -522,7 +522,7 @@ fn the_badge_counts_only_bad_facts() {
     ];
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -544,18 +544,18 @@ fn the_badge_counts_only_bad_facts() {
 fn the_tray_says_it_is_checking_while_there_is_no_set_yet() {
     let now = Instant::now();
     let up = State::Up { since: now };
-    assert_eq!(tray_tooltip(None, &up, "local", &Verdict::Checking, None, now), "1c-connect: проверяю");
-    assert_eq!(panel::card(None, &up, "local", &Verdict::Checking, None, now).dot, Dot::Busy, "значок и подсказка обязаны говорить одно");
+    assert_eq!(tray_tooltip(None, &up, true, &Verdict::Checking, None, now), "1c-connect: проверяю");
+    assert_eq!(panel::card(None, &up, true, &Verdict::Checking, None, now).dot, Dot::Busy, "значок и подсказка обязаны говорить одно");
     // Посчитано и всё сошлось — прежняя подсказка про связь.
-    assert_eq!(tray_tooltip(None, &up, "tunnel", &Verdict::Ready, None, now), "1c-connect: подключён");
+    assert_eq!(tray_tooltip(None, &up, false, &Verdict::Ready, None, now), "1c-connect: подключён");
     // Режим подсказка спрашивает только ради слова про связь (находка 22):
     // вердикт она показывает в ОБОИХ режимах, и это Critical 1 финального
     // ревью — прежде здесь стояло «в туннельном режиме вердикт не
     // показываем», и это закрепляло дефект: значок желтел по вердикту, а
     // подсказка говорила «подключён».
     let bad = Verdict::NotReady(Check::fail("проект", "не разложен", "1c-connect install"));
-    let tip = tray_tooltip(None, &up, "local", &bad, None, now);
-    assert_eq!(tip, tray_tooltip(None, &up, "tunnel", &bad, None, now), "вердикт говорится одними словами в обоих режимах");
+    let tip = tray_tooltip(None, &up, true, &bad, None, now);
+    assert_eq!(tip, tray_tooltip(None, &up, false, &bad, None, now), "вердикт говорится одними словами в обоих режимах");
     assert!(tip.contains("не всё готово") && tip.contains("проект"), "{tip}");
     assert_eq!(tip, format!("1c-connect: {}", warn_reason(&bad).unwrap()), "значок и подсказка переключателя говорят разными словами");
 }
@@ -581,7 +581,7 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
     }
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             readiness_of(cx, |f| f.check_requested = true);
@@ -611,7 +611,7 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
 
     // А без нажатия — тихий, и отчёта нет: такт человеку журнал не сыплет.
     in_app_with(
-        |ui| ui.cfg.current_mut().mode = "local".into(),
+        |ui| ui.cfg.current_mut().base_here = true,
         |cx| {
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             cx.global_mut::<Ui>().tx = tx;
@@ -632,7 +632,7 @@ fn loudness_belongs_to_the_press_and_the_card_does_not_blink() {
 fn the_verdict_is_not_computed_while_serving_is_off() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(false, Ordering::Relaxed);
             ui.tray_shown = None;
         },
@@ -684,7 +684,7 @@ fn a_lost_readiness_thread_does_not_latch_forever() {
 fn a_verdict_reaches_the_tray_and_the_log() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.tray_shown = None;
         },
         |cx| {
@@ -742,7 +742,7 @@ fn the_set_is_not_recomputed_while_an_agent_click_is_in_flight() {
     // осталась бы зелёной.
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -776,7 +776,7 @@ fn the_set_is_not_recomputed_while_the_publication_is_being_raised() {
     // `conn(cx).publishing`).
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -822,7 +822,7 @@ fn a_licence_change_recomputes_readiness() {
         |ui| {
             // Обслуживание включено — иначе пересчёт и не начнётся (S9), и
             // доказательство ниже ничего бы не доказало.
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
             ui.tray_shown = None;
         },

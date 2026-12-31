@@ -2088,7 +2088,7 @@ pub fn run_mcp(server: McpServer, kit: Kit) -> Result<()> {
     // до нашего же местного порта, который держит коннектор (`listen::run` с `Toward::Channel`). Прежде этот путь спрашивал
     // развилку только у порта, а поток (`pi` ходит именно им, `editors::pi_entry`) поднимал ребёнка всегда — и агент получал
     // пустой список инструментов вместо вызовов к живой базе на той стороне.
-    if crate::listen::Bridge::of(crate::cfg::Combo::of(cfg.current())) == crate::listen::Bridge::ThatSide {
+    if crate::listen::Bridge::of(cfg.current()) == crate::listen::Bridge::ThatSide {
         let port = port_of(server, cfg.ports());
         crate::orphan::guard(log);
         let rt = tokio::runtime::Runtime::new()?;
@@ -3166,7 +3166,7 @@ mod tests {
     /// `[host]`: задача 15 плана «Интерфейс» убрала прежнюю форму из модели,
     /// и этот файл человека — ровно та форма, которую она теперь принимает.
     const MINE: &str = concat!(
-        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nworkstation = \"dev2\"\nmode = \"tunnel\"\n",
+        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nworkstation = \"dev2\"\n",
         "# среда в офисе\nserver = \"10.0.0.5:4403\"\n",
         "project = \"C:\\\\proj\\\\Buh\"\nbase_url = \"http://localhost/Buh/hs/mcp-1c\"\n"
     );
@@ -3180,13 +3180,12 @@ mod tests {
         let t = crate::project::tempdir::Dir::new();
         // Репозиторий есть, служебных файлов нет — это и есть расхождение.
         std::fs::create_dir_all(t.path().join(".git")).unwrap();
-        let state = |mode: &str| {
+        let state = || {
             let mut cfg = crate::cfg::filled_for_test();
-            cfg.current_mut().mode = mode.into();
             cfg.current_mut().project = t.path().display().to_string();
             ProjectOp.state(&publication_ctx(cfg, true))
         };
-        match state("local") {
+        match state() {
             OpState::Drifted { from, to } => {
                 assert!(from.contains(".gitattributes"), "{from}");
                 assert_eq!(to, "служебные файлы проекта");
@@ -3285,7 +3284,7 @@ mod tests {
     #[test]
     fn install_writes_the_derived_port_not_this_sessions_resolved_pick() {
         let kit = TomlKit::new("resolved-pick");
-        let text = MINE.replace("mode = \"tunnel\"", "mode = \"local\"");
+        let text = MINE.to_string();
         let path = kit.put(&text);
         let mut cfg: Cfg = toml::from_str(&text).unwrap();
         assert_eq!(cfg.current().http_port, None, "поле человека пусто — установка впервые выбирает умолчание");

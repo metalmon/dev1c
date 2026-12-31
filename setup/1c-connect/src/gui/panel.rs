@@ -194,8 +194,9 @@ pub struct Panel {
     card_shown: bool,
     /// Свёрнут ли узел дерева у каждого рода соединений.
     ///
-    /// Три, по числу родов (`link::by_group` раскладывает ровно по трём
-    /// корзинам, `link::GROUP_CAPTIONS`). Держит окно, а не орган: узел
+    /// Два, по числу родов (`link::by_group` раскладывает ровно по двум
+    /// корзинам, `link::GROUP_CAPTIONS`; третий род, «всё на одной машине»,
+    /// снят с ключом `mode` задачей 6.4). Держит окно, а не орган: узел
     /// ящика своего состояния не помнит — он рисует то, что дали, и просит
     /// обратного через `on_toggle`.
     ///
@@ -203,7 +204,7 @@ pub struct Panel {
     /// узлу давали `open(true)` и не давали `on_toggle`, и дерево не
     /// сворачивалось вовсе — даже стрелки у него не было. План коррекции
     /// назвал это первым в перечне того, чего человек не может сделать.
-    kinds_open: [bool; 3],
+    kinds_open: [bool; 2],
     /// Память хода полосы заголовка — простая структура `window::Where`
     /// (Ruling 10 журнала «Окно в okta-ui»): где мы сейчас, что было до и
     /// что отменено. Данные панели, как `selected`/`expanded` выше; в
@@ -316,13 +317,15 @@ pub const OFF_WORD: &str = "Доступ к 1С выключен";
 // подсказке переключателя (`switch_tooltip`) и в журнале, как и раньше.
 pub const GATE_WORD: &str = "Доступ к 1С не готов";
 
-pub fn card(progress: Option<&Running>, link: &State, mode: &str, ready: &Verdict, gate: Option<&str>, now: Instant) -> Card {
+pub fn card(progress: Option<&Running>, link: &State, base_here: bool, ready: &Verdict, gate: Option<&str>, now: Instant) -> Card {
     if let Some(r) = progress {
         let (_, clock) = gui::progress_text(r, now);
         let title = format!("{} · {}", r.phase.title(), clock);
         return Card { dot: Dot::Busy, title, cancel: gui::can_cancel(r.phase) };
     }
-    let local = mode == "local";
+    // Слова идут за местом базы (задача 6.4; прежде — за снятым ключом `mode`): база здесь — говорим о доступе к 1С, который
+    // держат слушатели этой машины; база на том компьютере — о дозвоне туда.
+    let local = base_here;
     let off_title = || OFF_WORD.to_string();
     let card = |dot, title: String| Card { dot, title, cancel: false };
     // Отказ — выше замка: красное «не подключён» человек должен увидеть и
@@ -334,9 +337,9 @@ pub fn card(progress: Option<&Running>, link: &State, mode: &str, ready: &Verdic
         return card(Dot::Off, GATE_WORD.to_string());
     }
     // Горячие факты — только у включённого обслуживания: инвариант
-    // «карточка = проверка» говорит про включённое. В локальном режиме
-    // `link` — показанное состояние переключателя (`local_display`), в
-    // туннельном — настоящий сеанс; «поднято» и там и там значит «считаем».
+    // «карточка = проверка» говорит про включённое. У карточки с базой здесь
+    // `link` — показанное состояние переключателя (`local_display`), у карточки
+    // с базой на том компьютере — настоящий сеанс; «поднято» и там и там значит «считаем».
     if link.is_up() {
         match ready {
             Verdict::Checking => return card(Dot::Busy, "Проверяю…".into()),
@@ -880,7 +883,7 @@ pub fn main_button(ui: &Ui, d: &LinkData, e: &EnrollmentData, selected: &str, di
         // Подключить агентов к ЭТОЙ базе человек по-прежнему может, и ровно одним органом — полозом на её строке (`Work::render`).
         return nothing();
     }
-    if c.mode == "local" {
+    if c.base_is_here() {
         // Замок (`LinkData::gate`) запирает только включение — выключить можно
         // всегда (`switch_locked`, тот же довод у переключателя сверху).
         // Заперт и не включено — предлагать нечего, и слот пуст: почему
@@ -905,7 +908,7 @@ pub fn main_button(ui: &Ui, d: &LinkData, e: &EnrollmentData, selected: &str, di
         // переключатель сверху, и тот же `LinkAct::Toggle`, что у меню.
         return Button { subject, label: "Отключиться", why: None, act: Some(LinkAct::Toggle) };
     }
-    if cfg::Combo::of(c) == cfg::Combo::DialBaseThere {
+    if !c.base_is_here() {
         // **Та сторона карточку ещё не помнит — «Подключиться» значит «по коду»**, и живёт это действие в ПОДВАЛЕ (владелец 10.11:
         // «Обсуждали же, что кнопка действия в футере»). Прошлый круг завёл для него отдельную кнопку посреди карточки, рядом с полем, и
         // подвал при этом пустовал — правило «действие в подвале» прочитано было как «в подвале не должно быть надписей».
@@ -929,37 +932,13 @@ pub fn main_button(ui: &Ui, d: &LinkData, e: &EnrollmentData, selected: &str, di
         }
         return Button { subject, label: "Подключиться", why: None, act: Some(LinkAct::Toggle) };
     }
-    // Принимающему подключаться не к кому — связь не его действие. Зато
-    // код его: «Выдать код» — настоящая кнопка с настоящим действием
-    // (`issue_code`), а не запертая с объяснением, почему ничего не будет.
-    // Место в порядке разрешения подписей спека называет прямо: «Разрешить»
-    // → «Подключиться» → «Выдать код» → «Сохранить».
-    //
-    // Замок (`LinkData::gate`) сюда не заглядывает нарочно: он про обслуживание
-    // агента — платформу, комплект, поля базы, — а выдача кода ничего из
-    // этого не трогает. Ей нужен один файл, ключ этой машины
-    // (`node::id_from_state`), и запирать её за незаполненный пароль базы
-    // значило бы не дать человеку даже начать договариваться с той стороной.
-    //
-    // «Ждёт входящих» спрашивается в одном месте (`link::waits_for_incoming`) — и это же единственная мера выдачи кода: по
-    // спеке сочетаний код выдают ОБА принимающих сочетания, и то, где стоит база, выдаче не указ (сочетание 3 — пара B).
-    if link::waits_for_incoming(c) {
-        // **Код уже выдан — в подвале предлагать нечего, и слот пуст.** Двух кнопок с одним смыслом на экране быть не должно: пока кода
-        // нет, выдать его — главное действие карточки, и живёт оно в подвале; как только код есть, он лежит в поле карточки, а перевыпуск
-        // («Выдать новый код») — действие второго плана, и ему место там же, у поля, а не на главной кнопке экрана.
-        //
-        // Часы спрашиваются здесь, а не передаются сверху: подвал — живой показ, он перерисовывается на каждом кадре, и «есть ли код
-        // прямо сейчас» — вопрос того же кадра. Решение о годности кода при этом по-прежнему одно на весь продукт (`live_code`), просто
-        // спрошено с теперешним временем.
-        if live_code(ui, e, &subject, SystemTime::now()).is_some() {
-            return nothing();
-        }
-        return Button { subject, label: "Выдать код", why: None, act: Some(LinkAct::ShowCode) };
-    }
-    // Кода не будет — предложить нечего, слот пуст. Слова о том, ПОЧЕМУ его
-    // не будет, карточка говорит у самого блока кода (`accepting_block::
-    // code_note` зовёт тот же `no_code_note`), то есть там, где человек и
-    // ищет код, — а не подсказкой у кнопки, которой нет.
+    // **Ветви «Выдать код» в подвале больше нет, и это следствие одной оси** (задача 6.4). Она стояла у принимающей карточки со
+    // второй стороной — там подключаться было не к кому, и код был её действием («Разрешить» → «Подключиться» → «Выдать код» →
+    // «Сохранить»). Карточка с базой здесь теперь одна на оба прежних случая, и главное её действие — выключатель доступа к 1С
+    // (ветвь `base_is_here` выше): без него человек с одной машиной не включил бы MCP из карточки вовсе. Выдача кода осталась
+    // действием второго плана и живёт в меню «…» у всякой карточки с базой здесь (`link_menu`: «Выдать код» / «Выдать новый код»)
+    // и у поля кода. Сюда карточка с базой здесь не доходит, а у карточки с базой на том компьютере кода не бывает — предложить
+    // нечего, слот пуст.
     nothing()
 }
 
@@ -1474,6 +1453,12 @@ impl Code {
 /// прямо над ней, и повторять его было бы третьей копией одного факта (закон окна 2).
 pub const REISSUE: &str = "Выдать новый код";
 
+/// Кнопка под пустым полем кода: первый код карточки (задача 6.4). До 6.4 первый код выдавала главная кнопка подвала у принимающей
+/// карточки со второй стороной, а в карточке стоял только перевыпуск; подвал у карточки с базой здесь теперь занят выключателем
+/// доступа к 1С, и выдача первого кода переехала в группу «Код» — тем же законным исключением, что перевыпуск: кнопка выдаёт то,
+/// что стоит в поле этой же группы (закон окна, «Группа „Код“»; у ключа агента та же кнопка и так стояла под пустым полем).
+pub const ISSUE: &str = "Выдать код";
+
 /// Та же кнопка, когда в поле стоит код АГЕНТА: перевыпускается всё равно код подключения, и подпись обязана это сказать —
 /// иначе человек прочитал бы её как «новый код агента» и одним щелчком погасил бы живой код, которым впускают вторую машину.
 ///
@@ -1707,22 +1692,22 @@ pub struct Accepting {
     /// владельца 10.11: личность доказывает отпечаток, а предупреждение, висящее всегда, читаться перестаёт. Поля с таким смыслом здесь
     /// никогда и не было.)
     pub parties: Vec<PartyRow>,
-    /// Подпись кнопки перевыпуска под полем. `None` — перевыпускать нечего,
-    /// и кнопки нет вовсе.
+    /// Кнопка под полем кода — подпись и действие. `None` — карточка кода не выдаёт, и кнопки нет вовсе.
     ///
     /// **Считается от того, ЧТО карточка умеет, а не от того, какой вид кода
     /// сейчас в поле** (Important 1 ревью задачи 5 работы 7.12). Прежде
     /// отрисовка спрашивала показанный `Code`, и у карточки «принимаю
     /// подключения» × «база здесь» выходила дыра: нажали «Пустить агента» —
     /// поле переключилось на код агента, кнопка исчезла, а в подвале пусто
-    /// (там «Выдать код» прячется, пока код жив). Перевыпустить живой код
+    /// (там «Выдать код» прятался, пока код жив). Перевыпустить живой код
     /// второй машины человек больше не мог ничем, кроме перезапуска
     /// программы.
     ///
-    /// Условие прежнее и целое: карточка код выдаёт (`code_note.is_none()`) И
-    /// код у неё уже есть. Пока кода нет, выдаёт его главная кнопка подвала, и
-    /// вторая кнопка рядом предлагала бы то же дело вторым органом.
-    pub reissue: Option<&'static str>,
+    /// **Два дела одной кнопки** (задача 6.4): кода ещё нет — «Выдать код» (`ISSUE`, `LinkAct::ShowCode`), код есть — перевыпуск
+    /// (`REISSUE`/`REISSUE_MACHINE`, `LinkAct::NewCode`). Первый код до 6.4 выдавала главная кнопка подвала; у карточки с базой здесь
+    /// подвал теперь занят выключателем доступа к 1С, и кнопка под полем стала единственной дорогой к первому коду из окна. Дело
+    /// едет вместе с подписью, а не выводится из неё: подпись — слова, действие — тип.
+    pub reissue: Option<(&'static str, LinkAct)>,
     /// Агенты — строками ТОГО ЖЕ списка: ждущий решения первым, за ним
     /// пущенные. Пусто — агентов не касались вовсе, и строк нет.
     ///
@@ -1749,7 +1734,7 @@ pub struct Accepting {
 /// Слова о том, почему у карточки не будет кода, и сам разбор случаев переехали в бек задачей 6 (`codes`): отказ стоит у единственной
 /// двери к выдаче, а дверей к ней теперь две — окно и набранный `1c-connect code`. Здесь они остаются под прежними именами, потому что
 /// произносят их поверхности окна (кнопка подвала, блок кода в карточке).
-pub use crate::codes::{no_code_note, DIALLING_NO_CODE_NOTE, LOCAL_NO_CODE_NOTE};
+pub use crate::codes::{no_code_note, DIALLING_NO_CODE_NOTE};
 
 /// Книга допуска не прочиталась — и так и говорится. Нуля на экране здесь быть не может: «Вы ещё никому не разрешили подключаться» в этом
 /// случае значило бы «никого не зачислили» там, где просто не прочитался файл (Important повторного ревью всей ветки; та же беда, которую
@@ -1783,7 +1768,7 @@ pub fn accepting_block(
     // Карточке, у которой база на ТОМ компьютере (сочетания 3 и 5), агента не предлагают вовсе: к чужой базе гостя не пускают
     // (решение владельца «только владелец базы пускает»), и дверь спрашивает это на каждом потоке (`guest::Door::admit`). У
     // сочетания 3 блок всё равно есть — но по первой половине условия, ради кода для второй машины, и агентских строк в нём нет.
-    let base_here = cfg::Combo::of(c).base_is_here();
+    let base_here = c.base_is_here();
     if !link::waits_for_incoming(c) && !base_here {
         return None;
     }
@@ -1809,13 +1794,11 @@ pub fn accepting_block(
     // тут же вернуло ей чужой код в поле (поймано своим же тестом в этом круге).
     let why_no_code = no_code_note(c);
     let issues_a_code = why_no_code.is_none();
-    // **У карточки «всё на одной машине» слов о том, что кода не будет, НЕТ ВОВСЕ** (владелец 8.12: «убрать эту страшилку»).
-    // Объяснение отсутствия человеку не давало ничего, а то, что он вставит в клиент, у него уже есть — код для агента: тот
-    // принимает и его (подсказка их клиента: «URL или вставьте iroh-тикет с вашего моста»).
-    // Имя называет СОЧЕТАНИЕ, а не «местное что-то»: ниже в этой же функции переносится `local` — адрес и ключ для агента, — и
-    // два разных `local` в одном теле читались бы как одно (мелочь ревью задачи 4).
-    let alone = cfg::Combo::of(c) == cfg::Combo::Alone;
-    let code_note = why_no_code.filter(|_| !pastes_a_code(c) && !alone);
+    // Карточки «всё на одной машине», у которой слов о коде не было вовсе (владелец 8.12: «убрать эту страшилку»), с 6.4 не бывает:
+    // ключ `mode` снят, и карточка с базой здесь код выдаёт. Оба условия ниже сегодня совпадают — слова «кода не будет» есть ровно у
+    // той карточки, у которой есть поле для вставки, — и строка эта пуста у всякой достижимой карточки; мера оставлена одна и на
+    // своём месте, а не снята, потому что её предмет (строка под кодом) решается экраном, который собирается заново шагом 6 замысла.
+    let code_note = why_no_code.filter(|_| !pastes_a_code(c));
     // Подпись списка — без счёта (решение владельца): число зачисленных
     // человек и так видит по строкам, а «Зачислено: 2 стороны» он не
     // произнесёт вслух.
@@ -1869,9 +1852,15 @@ pub fn accepting_block(
     let agent = base_here.then(|| agents.code.clone().map(Code::Agent)).flatten();
     let has_machine = machine.is_some();
     let code = if agents.code_last { agent.or(machine) } else { machine.or(agent) };
-    // Перевыпуск — от того, что умеет КАРТОЧКА, а не от показанного вида (поле `Accepting::reissue`, там дыра целиком). Подпись
-    // называет вид только тогда, когда в поле стоит другой: иначе она повторила бы подпись поля прямо над собой.
-    let reissue = has_machine.then(|| if code.as_ref().is_some_and(Code::is_agent) { REISSUE_MACHINE } else { REISSUE });
+    // Кнопка под полем — от того, что умеет КАРТОЧКА, а не от показанного вида (поле `Accepting::reissue`, там дыра целиком).
+    // Кода ещё нет — кнопка выдаёт первый («Выдать код», задача 6.4: подвал у карточки с базой здесь занят выключателем); код есть —
+    // перевыпуск, и подпись называет вид только тогда, когда в поле стоит другой: иначе она повторила бы подпись поля прямо над
+    // собой.
+    let reissue = match (issues_a_code, has_machine) {
+        (false, _) => None,
+        (true, false) => Some((ISSUE, LinkAct::ShowCode)),
+        (true, true) => Some((if code.as_ref().is_some_and(Code::is_agent) { REISSUE_MACHINE } else { REISSUE }, LinkAct::NewCode)),
+    };
     // Адрес и ключ для агента ПЕРЕНОСЯТСЯ как есть: ответчик у них один (`local_access`), и спрашивать здесь «а база-то здесь?»
     // второй раз значило бы завести вторую меру того же — ровно главный разряд дефектов этого дерева. Разойтись им негде и по
     // устройству: `local_access` отвечает `Some` только у ТЕКУЩЕЙ карточки с базой ЗДЕСЬ, а при базе здесь блок есть всегда (условие
@@ -1966,7 +1955,7 @@ pub fn dialling_block(c: &Connection, partner: Option<String>) -> Option<Diallin
 /// поле кода у карточки, которой звонить некому. Порядок, который надо помнить, и был признаком двух мер; слова роли не стало, и
 /// помнить больше нечего.
 pub fn pastes_a_code(c: &Connection) -> bool {
-    cfg::Combo::of(c) == cfg::Combo::DialBaseThere
+    !c.base_is_here()
 }
 
 /// Блок зовущей карточки — чистый итог, без виджетов (тем же правилом, что
@@ -2264,7 +2253,7 @@ pub fn link_menu(ui: &Ui, selected: &str, primary: Option<LinkAct>) -> Vec<(&'st
     // 3 и 5 не получают его вовсе — ни пунктом, ни запертым пунктом: к чужой базе гостя не пускают, и предлагать тут нечего.
     //
     // Ждёт карточка вторую машину или нет, к этому отношения не имеет: одно про партнёра, другое про агента.
-    if cfg::Combo::of(c).base_is_here() {
+    if c.base_is_here() {
         out.push((LET_AGENT_IN, LinkAct::LetAgentIn));
     }
     out.push(("Переименовать", LinkAct::Rename));
@@ -2478,7 +2467,7 @@ fn question_waits(cx: &App) -> bool {
 ///
 /// `usize` — сколько заявок ждёт ОТВЕТА КРОМЕ этой; `Duration` — остаток срока этой (`Pending::left`).
 fn asking_now(ui: &Ui, e: &EnrollmentData) -> Option<(crate::enroll::Request, usize, std::time::Duration)> {
-    let guest_ok = cfg::Combo::of(ui.cfg.current()).base_is_here();
+    let guest_ok = ui.cfg.current().base_is_here();
     let list = e.waiting.lock();
     let mut live = list.iter().filter(|p| p.reachable() && (p.request.card().is_some() || guest_ok));
     let first = live.next()?;
@@ -2932,11 +2921,11 @@ fn delete_with_question(window: &mut Window, cx: &mut App, subject: &str, messag
                 // поднимать нельзя, человек слышит это словами, а не
                 // по молчанию мёртвого сеанса.
                 if stop_session_first {
-                    let (was_enabled, mode, gate) = {
+                    let (was_enabled, base_here, gate) = {
                         let ui = cx.global::<Ui>();
-                        (ui.enabled.load(Ordering::Relaxed), ui.cfg.current().mode.clone(), conn(cx).gate.clone())
+                        (ui.enabled.load(Ordering::Relaxed), ui.cfg.current().base_is_here(), conn(cx).gate.clone())
                     };
-                    match gui::tray::session_back_refusal(was_enabled, &mode, gate.as_deref()) {
+                    match gui::tray::session_back_refusal(was_enabled, base_here, gate.as_deref()) {
                         Some(why) => gui::note_line(cx, Line { kind: Kind::Warn, text: why }),
                         None => {
                             if let Err(e) = gui::start_session(cx) {
@@ -3173,8 +3162,8 @@ fn run_link_act(window: &mut Window, cx: &mut App, act: LinkAct, subject: &str) 
 /// Завести карточку и сразу открыть её: иначе человек нажал «+ Новое соединение»,
 /// список вырос, а поля под курсором остались от прежней карточки.
 ///
-/// `answer` — ответ вопроса «Это соединение» (`link::topology_answers`), все
-/// три; что из него следует в файле, решает `save::add_connection`.
+/// `answer` — ответ вопроса «База и агенты» (`link::topology_answers`), оба;
+/// что из него следует в файле, решает `save::add_connection`.
 fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
     match gui::add_connection(cx.global_mut::<Ui>(), answer) {
         Ok(name) => {
@@ -3216,7 +3205,7 @@ fn add_link(window: &mut Window, cx: &mut App, answer: &str) {
 /// Порядок вариантов здесь и есть порядок на экране: `card_view` строит список в нём, а отрисовка его обходит. Выдумать слот,
 /// которого нет в списке, ей больше нечем — у `match` нет такой ветви.
 pub enum Group {
-    /// «Как это работает»: два переключателя — «Это соединение» и «Где база».
+    /// «Как это работает»: переключатель «База и агенты» (до 6.4 рядом стоял второй — «Это соединение», ответ снятого ключа `mode`).
     HowItWorks,
     BasePath,
     /// «Пользователь базы» и «Пароль» — одним рядом.
@@ -3253,10 +3242,9 @@ impl Group {
 /// 92: «обе функции по отдельности правы, а дефект живёт там, где они встречаются на экране»).
 pub fn card_view(c: &Connection, shown: &[&'static str], block: Option<Accepting>, dialling: Option<Dialling>) -> Vec<Group> {
     let mut groups = Vec::new();
-    // «Где база» — второй вопрос карточки, и при «всё на одной машине» его не задают вовсе: второй стороны нет.
-    if c.mode != "local" {
-        groups.push(Group::HowItWorks);
-    }
+    // «Где база» — единственный вопрос карточки об её устройстве, и задаётся он всякой карточке (задача 6.4): ответа «всё на одной
+    // машине», при котором его прятали, больше нет.
+    groups.push(Group::HowItWorks);
     if shown.contains(&"base_path") {
         groups.push(Group::BasePath);
     }
@@ -3287,15 +3275,13 @@ pub fn card_view(c: &Connection, shown: &[&'static str], block: Option<Accepting
 /// перевязываться (`sync_card_topology`), иначе щелчок был, а вид карточки прежний.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question {
-    /// «Где база».
-    BaseHere,
-    /// «Это соединение» — два ответа: «Всё на одной машине» и «Есть вторая сторона».
+    /// «Где база» — единственный вопрос карточки об её устройстве.
     ///
-    /// **Вопросов здесь было ДВА, и они схлопнулись в один** (задача 6.4). Отдельно стоял вопрос о топологии с тремя ответами —
-    /// «всё на одной машине», «принимаю подключения», «подключаюсь сам», — и отдельно этот, о том же первом ответе. Два последних
-    /// ответа спрашивали, кто кому звонит, а ответ на это выводится из места базы (замысел, раздел 5) — значит спрашивать
-    /// оставалось ровно первое, то есть ровно то, о чём этот вопрос и был.
-    Mode,
+    /// **Вопросов было три, остался один** (задача 6.4). «Это соединение» спрашивало сперва три ответа — «всё на одной машине»,
+    /// «принимаю подключения», «подключаюсь сам», — потом два: кто кому звонит, выводится из места базы (замысел, раздел 5), а
+    /// «всё на одной машине» держалось ключом `mode`, при котором место базы не отвечало ни на что. Ключа не стало, и спрашивать
+    /// осталось одно — где база; есть ли вторая сторона, видно по выданному коду и зачисленным сторонам.
+    BaseHere,
     /// «Публикация базы».
     Publication,
     /// Набор инструментов агента.
@@ -3309,9 +3295,10 @@ pub enum Step {
     Keys(Vec<(&'static str, &'static str)>),
     /// Публикация точечно — у неё своя дверь: она ещё и снимает выведенный нами адрес (`save::set_publication`).
     Publication(&'static str),
-    /// Режим ТЕКУЩЕЙ карточки — через последовательность трея: отказ под идущей операцией, вопрос про гашение обслуживания,
-    /// запись, перецикл сеанса, значок.
-    ModeUnderSession(&'static str),
+    /// Место базы ТЕКУЩЕЙ карточки — через последовательность трея: отказ под идущей операцией, вопрос про гашение обслуживания,
+    /// запись, перецикл сеанса, значок. Место базы выбирает транспорт сеанса (`listen::Bridge`), и у текущей карточки менять его
+    /// мимо сеанса нельзя — тем же доводом, каким прежде шёл этой дорогой ключ `mode` (задача 6.4).
+    BaseHereUnderSession(bool),
     /// Публикация ТЕКУЩЕЙ карточки — тем же путём и по той же причине: это действие над живой базой.
     PublicationUnderSession(&'static str),
 }
@@ -3334,14 +3321,12 @@ pub enum Step {
 pub fn axis_plan(q: Question, answer: &'static str, is_current: bool) -> Vec<Step> {
     match q {
         Question::Profile => vec![Step::Keys(vec![("profile", answer)])],
-        // `base_here` транспорта не несёт (в отличие от режима) — точечная запись годится и у текущей карточки.
+        // Место базы НЕСЁТ транспорт (`listen::Bridge::of` — единственная ось сеанса, задача 6.4): у ТЕКУЩЕЙ карточки оно идёт
+        // шагом трея — отказ под идущей операцией, вопрос о гашении обслуживания, запись, перецикл, — как прежде шёл ключ `mode`;
+        // у нетекущей сеанса нет, и точечная запись годится. Ответ приходит словом переключателя («true»/«false»), и читает его
+        // та же пара, что пишет (`parse_key`): второго разбора здесь не заводится.
+        Question::BaseHere if is_current => vec![Step::BaseHereUnderSession(answer == "true")],
         Question::BaseHere => vec![Step::Keys(vec![("base_here", answer)])],
-        // Уход в «одну машину» у НЕтекущей карточки задаёт обе оси одной записью (правило 3 выше). У текущей — шагом трея, и
-        // `base_here` там не пишется ни сейчас, ни прежде: трей ведёт транспорт, а место базы человек правит своим переключателем.
-        Question::Mode if answer == "local" && is_current => vec![Step::ModeUnderSession("local")],
-        Question::Mode if answer == "local" => vec![Step::Keys(vec![("mode", "local"), ("base_here", "true")])],
-        Question::Mode if is_current => vec![Step::ModeUnderSession(answer)],
-        Question::Mode => vec![Step::Keys(vec![("mode", answer)])],
         Question::Publication if is_current => vec![Step::PublicationUnderSession(answer)],
         Question::Publication => vec![Step::Publication(answer)],
     }
@@ -3362,9 +3347,9 @@ fn perform_axis(cx: &mut App, name: &str, plan: Vec<Step>) {
         let wrote = match &step {
             Step::Keys(keys) => gui::set_keys(cx, name, keys),
             Step::Publication(answer) => gui::set_publication(cx, name, answer),
-            Step::ModeUnderSession(mode) => {
-                if !gui::tray::request_current_mode_change(cx, mode) {
-                    let why = gui::tray::busy_refusal(conn(cx), "смену режима");
+            Step::BaseHereUnderSession(base_here) => {
+                if !gui::tray::request_current_base_here_change(cx, *base_here) {
+                    let why = gui::tray::busy_refusal(conn(cx), "смену места базы");
                     // Кадр просит сама строка — больше на экране ничего не переменилось.
                     gui::note_line(cx, Line { kind: Kind::Fail, text: why });
                 }
@@ -3470,7 +3455,6 @@ pub(crate) fn sync_card_topology(cx: &mut App, name: &str) {
 /// же, где снимок настроек (`gui::adopt_cfg`), а не переносом по полю. То
 /// есть беда закрыта не строкой здесь, а тем, что переносить стало нечего.
 pub fn adopt_topology(original: &mut Connection, fresh: &Connection) {
-    original.mode = fresh.mode.clone();
     original.base_here = fresh.base_here;
     original.publication = fresh.publication.clone();
 }
@@ -3506,8 +3490,8 @@ fn run_project_op(window: &mut Window, cx: &mut App, which: gui::Which) {
 /// методу с живым `App` тестом не добраться, и беда спряталась именно в этом.
 ///
 /// Под тестом: `form_axis_comes_from_the_card_not_from_the_current_one`.
-pub fn axis_of(card: &Connection) -> (&str, &str) {
-    (&card.mode, &card.publication)
+pub fn axis_of(card: &Connection) -> &str {
+    &card.publication
 }
 
 /// Что показать в поле адреса публикации. Выведенный от каталога базы адрес
@@ -3537,24 +3521,6 @@ pub fn folder_label(developer: bool) -> &'static str {
     crate::folder::label_big(developer)
 }
 
-/// Слово переключателя «Это соединение» — первый вопрос карточки (спека, «Вопросов в карточке два»), два ответа.
-///
-/// **Ответов было три, стало два** (задача 6.4): два прежних спрашивали, кто кому звонит, а ответ на это выводится из места базы —
-/// его спрашивает второй переключатель карточки, «Где база». Вместе с третьим ответом ушёл и порядок, который приходилось помнить:
-/// локальность читалась РАНЬШЕ слова роли, чтобы застрявшее в файле слово не назвало карточку звонящей там, где звонить некому.
-///
-/// Слова — ИЗ `link::topology_answers`, не свои копии (находка Important 2 ревью круга починки 1: здесь, в отрисовке карточки и в
-/// онбординге прежде жили три независимых набора одних и тех же строк — комментарий обещал «один словарь», а правда разошлась бы на
-/// первой же правке слова). Теперь источник один, и эта функция его читает, а не пересказывает.
-pub fn topology_switch_label(c: &Connection) -> &'static str {
-    let [local, paired] = link::topology_answers();
-    if c.mode == "local" {
-        local.0
-    } else {
-        paired.0
-    }
-}
-
 /// Какие ответы на вопрос «Где база» предлагать этой карточке — ВСЕ, какие бывают.
 ///
 /// История тут короткая и поучительная. Находка 24 осмотра 10.11: сочетание «Принимаю подключения» × «База на другом компьютере»
@@ -3567,9 +3533,11 @@ pub fn topology_switch_label(c: &Connection) -> &'static str {
 pub fn base_here_answers(_c: &Connection) -> Vec<bool> {
     vec![true, false]
 }
-/// Слово переключателя «База и агенты» — второй вопрос карточки, виден только
-/// когда первый ответ не «Всё на одной машине» (`shown.contains(&"server")`
-/// и соседи уже решают это ветвление в `shown_fields`, здесь — только слово).
+/// Слово переключателя «База и агенты» — единственный вопрос карточки об её
+/// устройстве, и виден он у всякой карточки (задача 6.4: ответа «Всё на одной
+/// машине», при котором его прятали, больше нет). Состав полей от него решает
+/// `shown_fields`, здесь — только слово. Те же два ответа предлагает и меню
+/// заведения карточки (`link::topology_answers`), читая их отсюда.
 ///
 /// **Ответ называет ОБЕ половины, и это замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где агенты».**
 /// Прежние «Здесь» / «На другом компьютере» говорили только про базу, а искал он вторую половину предложения. Она есть и она
@@ -3666,8 +3634,8 @@ fn masked_password(password: &str) -> &'static str {
 }
 
 /// Пары карточки связи ДЛЯ ЧТЕНИЯ — порядок замысла (раздел «Карточка
-/// связи»): «Это соединение», «База и агенты» (только если у соединения
-/// есть вторая сторона — `Combo::has_other_side`), «База», «Пользователь
+/// связи»): «База и агенты» (у всякой карточки; до 6.4 перед ней стояла
+/// «Это соединение» — ответ снятого ключа `mode`), «База», «Пользователь
 /// базы», «Пароль», «Адрес публикации» (эти четыре — только когда
 /// соответствующее поле несёт `shown_fields`, тот же единственный читатель,
 /// что у формы правки, и ТОЛЬКО он — без своего условия рядом хоть для
@@ -3683,11 +3651,9 @@ fn masked_password(password: &str) -> &'static str {
 /// видимости на той же оси «выведенный адрес не выдумываем».
 fn card_pairs(c: &Connection, allowed: &crate::access::Abilities) -> Vec<CardPair> {
     let shown = shown_fields(c);
-    let mut out = vec![CardPair::new("Это соединение", topology_switch_label(c)).prose()];
-
-    if cfg::Combo::of(c).has_other_side() {
-        out.push(CardPair::new("База и агенты", base_here_label(c.base_here)).prose());
-    }
+    // Первой строкой стояло «Это соединение» — ответ снятого ключа `mode` (задача 6.4); вопрос у карточки остался один, и строка у
+    // него одна — у каждой карточки, потому что «всё на одной машине» больше не ответ, при котором её прячут.
+    let mut out = vec![CardPair::new("База и агенты", base_here_label(c.base_here)).prose()];
     if shown.contains(&"base_path") {
         out.push(CardPair::new("База", c.base_path.clone()).wrap());
     }
@@ -3952,13 +3918,13 @@ fn estimated_card_height(c: &Connection, allowed: &crate::access::Abilities) -> 
 /// правки их сейчас нет (докстрока `link_card`, параметр
 /// `with_permissions`).
 ///
-/// «Это соединение» добавлена здесь же, ПЕРВОЙ и БЕЗУСЛОВНО: `card_view`
-/// её не несёт — переключатель топологии живёт отдельным, не-групповым
-/// блоком и у `link_card`/`edit_card` (строится до цикла по группам), и у
-/// `card_pairs` чтения (первая пара списка, без условия).
+/// Не-группового блока перед группами больше нет (задача 6.4): «Это
+/// соединение» — ответ снятого ключа `mode` — стояло здесь первым и
+/// безусловно, а вопрос о месте базы идёт группой `HowItWorks`, как и всё
+/// остальное.
 #[cfg(test)]
 fn edit_field_names(c: &Connection, developer: bool) -> Vec<&'static str> {
-    let mut out = vec!["Это соединение"];
+    let mut out = Vec::new();
     for g in card_view(c, shown_fields(c), None, None) {
         match g {
             Group::HowItWorks => out.push("База и агенты"),
@@ -4003,9 +3969,8 @@ fn edit_field_names(c: &Connection, developer: bool) -> Vec<&'static str> {
 /// владельца вовсе (сборка без `debug_assertions`).
 #[cfg(test)]
 fn estimated_edit_height(c: &Connection) -> f32 {
-    // «Это соединение» — всегда одна строка, вне групп `card_view` (см.
-    // докстроку `edit_field_names`).
-    let mut rows = 1.0;
+    // Строки вне групп `card_view` больше нет (задача 6.4): «Это соединение» снято с ключом `mode`, и все строки идут группами.
+    let mut rows = 0.0;
     for g in card_view(c, shown_fields(c), None, None) {
         rows += match g {
             Group::Project => 2.0,
@@ -4037,17 +4002,17 @@ fn field_value<'a>(h: &'a Connection, name: &str) -> &'a str {
     }
 }
 
-/// Параметры из полей. `dump`, `tools`, `mode`, `publication`, `http_port`,
+/// Параметры из полей. `dump`, `tools`, `publication`, `http_port`,
 /// `gitea` и `base_url` пустые — их подставит `save_host` из текущих, в окне
-/// этих полей нет. Поля, которых режим не показывает, тоже пустые — набранное в них
-/// (если там что-то осталось от прежнего режима) в toml не попадёт;
+/// этих полей нет. Поля, которых карточка не показывает, тоже пустые — набранное в них
+/// (если там что-то осталось от прежней карточки) в toml не попадёт;
 /// `Panel::save` сам переносит рабочее место, адрес среды и пароль рабочего
 /// места из текущих параметров, как `save_host` уже делает для
-/// `dump`/`tools`/`mode`/`publication`/`http_port`.
-pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connection {
+/// `dump`/`tools`/`publication`/`http_port`.
+pub fn host_of(f: &Fields, publication: &str, cx: &App) -> Connection {
     // Карточка, что строит `host_of`, всегда «база здесь» (см. комментарий к
     // `base_here` ниже) — ровно это и подаём на пробу осям `shown_fields`.
-    let probe = Connection { mode: mode.into(), publication: publication.into(), base_here: true, ..Connection::default() };
+    let probe = Connection { publication: publication.into(), base_here: true, ..Connection::default() };
     let shown = shown_fields(&probe);
     let v = |name: &str, e: &Entity<InputState>| {
         if shown.contains(&name) {
@@ -4100,7 +4065,7 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
         base_url: crate::cfg::full_base_url(&v("base_url", &f.base_url)),
         dump: String::new(),
         project: v("project", &f.project),
-        mode: String::new(),
+        gone_mode: None,
         publication: String::new(),
         http_port: None,
     }
@@ -4137,24 +4102,23 @@ pub fn host_of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Connectio
 /// строку: перенос неправимых полей из сохранённого живёт одним местом, в `save::save_host`, и переезжать сюда ему незачем.
 pub struct Draft {
     form: Connection,
-    mode: String,
     publication: String,
 }
 
 impl Draft {
     /// Из полей живого окна.
-    pub fn of(f: &Fields, mode: &str, publication: &str, cx: &App) -> Draft {
-        Draft::new(host_of(f, mode, publication, cx), mode, publication)
+    pub fn of(f: &Fields, publication: &str, cx: &App) -> Draft {
+        Draft::new(host_of(f, publication, cx), publication)
     }
 
     /// Из готовых значений — тем же приёмом и по тому же доводу, что `Machine::read_with`: тест строит черновик без живого окна.
-    pub fn new(form: Connection, mode: &str, publication: &str) -> Draft {
-        Draft { form, mode: mode.to_string(), publication: publication.to_string() }
+    pub fn new(form: Connection, publication: &str) -> Draft {
+        Draft { form, publication: publication.to_string() }
     }
 
     /// Разошёлся ли черновик с сохранённым — по тем полям, что сейчас на экране.
     pub fn differs_from(&self, saved: &Connection) -> bool {
-        fields_differ(&self.form, saved, &self.mode, &self.publication)
+        fields_differ(&self.form, saved, &self.publication)
     }
 
     /// Готовое соединение для записи (`save::save_host` перенесёт в него неправимые поля из сохранённого).
@@ -4164,25 +4128,25 @@ impl Draft {
 }
 
 pub fn adopt_needed(file: &Connection, draft: &Draft, saved: &Connection) -> bool {
-    fields_differ(file, saved, &draft.mode, &draft.publication) && !draft.differs_from(saved)
+    fields_differ(file, saved, &draft.publication) && !draft.differs_from(saved)
 }
 
 /// Поля окна отличаются от сохранённых? Сравниваются только те поля, что
-/// режим показывает: правка скрытого поля (адрес среды, пароль рабочего
-/// места, рабочее место в локальном режиме) не должна зажигать «Сохранить» —
-/// оно ни на что не влияет, пока режим не сменился. `dump`, `tools` и `mode`
+/// карточка показывает: правка скрытого поля не должна зажигать «Сохранить» —
+/// оно ни на что не влияет, пока состав полей не сменился. `dump` и `tools`
 /// в окне не редактируются (`host_of` отдаёт их пустыми/нулями), поэтому и
 /// так не входят в список; `base_url` редактируется, но только в режиме
 /// «уже опубликована», и сравнивается через `shown_base_url` — тем же, чем
 /// показывается.
 ///
-/// `mode`/`publication` приходят отдельно от `a`/`b`, а не из их полей: у
-/// `a` (это чаще всего `host_of` — поля формы) они нарочно пустые — та же
-/// причина, что у `dump`/`tools` выше. `base_here` от этой ловушки не
-/// страдает — `host_of` его не прячет, — поэтому ось берём у `b`: это
-/// сохранённая/эталонная сторона, и её топология верна всегда.
-pub fn fields_differ(a: &Connection, b: &Connection, mode: &str, publication: &str) -> bool {
-    let probe = Connection { mode: mode.into(), publication: publication.into(), base_here: b.base_here, ..Connection::default() };
+/// `publication` приходит отдельно от `a`/`b`, а не из их полей: у `a` (это
+/// чаще всего `host_of` — поля формы) оно нарочно пустое — та же причина, что
+/// у `dump`/`tools` выше. `base_here` от этой ловушки не страдает — `host_of`
+/// его не прячет, — поэтому ось берём у `b`: это сохранённая/эталонная
+/// сторона, и её топология верна всегда. (До 6.4 отдельно ехал и `mode`;
+/// ключа не стало.)
+pub fn fields_differ(a: &Connection, b: &Connection, publication: &str) -> bool {
+    let probe = Connection { publication: publication.into(), base_here: b.base_here, ..Connection::default() };
     shown_fields(&probe).iter().any(|f| field_value(a, f) != field_value(b, f))
 }
 
@@ -4293,7 +4257,7 @@ impl Panel {
             // Дерево открывается раскрытым: человек пришёл к соединениям,
             // а не к перечню родов. Свернуть он может сам — ради этого узел
             // и получил стрелку.
-            kinds_open: [true; 3],
+            kinds_open: [true; 2],
             // Память хода открывается на той же вкладке, что и сейчас у
             // глобала вида — носитель факта «какая вкладка открыта» один
             // (`Panel::open_tab`), и начальный шаг его не удваивает.
@@ -4483,8 +4447,8 @@ impl Panel {
         // в них же. С `cfg.current()` подхват затирал бы поля выбранной
         // карточки значениями текущей на первом же показе окна.
         let host = self.selected_connection(&cx.global::<Ui>().cfg);
-        let (mode, publication) = (host.mode.clone(), host.publication.clone());
-        let draft = Draft::of(&self.fields, &mode, &publication, cx);
+        let publication = host.publication.clone();
+        let draft = Draft::of(&self.fields, &publication, cx);
         adopt_needed(host, &draft, &self.original).then(|| host.clone())
     }
 
@@ -4552,8 +4516,8 @@ impl Panel {
     /// режим, её публикация, её топология. Имя считается отдельно: оно вне
     /// `shown_fields`/`host_of` и пишется своим путём.
     fn dirty_now(&self, cx: &App) -> Dirty {
-        let (mode, publication) = (&self.original.mode, &self.original.publication);
-        if Draft::of(&self.fields, mode, publication, cx).differs_from(&self.original) {
+        let publication = &self.original.publication;
+        if Draft::of(&self.fields, publication, cx).differs_from(&self.original) {
             return Dirty::Fields;
         }
         if self.fields.name.read(cx).value().trim() != self.original.name {
@@ -4677,8 +4641,8 @@ impl Panel {
     /// карточки, под тестом, — а здесь остаётся только сборка формы. Пока
     /// ось читалась здесь же у `cfg.current()`, карточка и запись жили на
     /// разных осях, и добраться до этого выбора тестом было нечем.
-    fn host_from_fields(&self, mode: &str, publication: &str, cx: &mut Context<Self>) -> Connection {
-        Draft::of(&self.fields, mode, publication, cx).into_connection()
+    fn host_from_fields(&self, publication: &str, cx: &mut Context<Self>) -> Connection {
+        Draft::of(&self.fields, publication, cx).into_connection()
     }
 
     /// Запись в toml и всё, что за ней следует: итог строкой журнала,
@@ -4789,8 +4753,8 @@ impl Panel {
         // Ось — у ОТКРЫТОЙ карточки (`axis_of`), той же, что рисует поля:
         // второго источника этой пары у записи больше нет (Critical ревью
         // всей ветки).
-        let (mode, publication) = axis_of(&self.original);
-        let host = self.host_from_fields(mode, publication, cx);
+        let publication = axis_of(&self.original);
+        let host = self.host_from_fields(publication, cx);
         // Вопроса нет — пишем **прямо здесь**, из контекста самой панели.
         // Раньше и этот случай уходил в `confirm_database_change`, а тот
         // звал `proceed` синхронно, и запись шла через `window.update`
@@ -4977,31 +4941,9 @@ impl Panel {
         // Числа здесь НЕ пиксели: единицы отступов считаются от `rem_size`, а он равен кеглю темы (13), так что `gap_2` — это 6,5 px,
         // а распорка `h_1` — 3,25. Называть их «восемь» и «четыре» значило бы повторить ту же ошибку, из-за которой выше стояла
         // стойкая неправда про кегль 15.
-        let mut col = v_flex().gap_2().pt_1().child({
-            let name = c.name.clone();
-            // Первый вопрос карточки (спека, «Вопросов в карточке два»,
-            // порядок ответов — из её же таблицы): три ответа ОДНОГО
-            // переключателя, а не два переключателя рядом. Слова и порядок —
-            // из `link::topology_answers`, не свои копии: один словарь на
-            // карточку, отрисовку и меню заведения.
-            //
-            // Рисует это ОРГАН ящика (`sel_row` → `Field::holding` + `Sel`),
-            // а не своя кнопка со стрелкой: своя жила здесь до 25.12.2026 и
-            // выглядела не так, как такой же выбор на витрине.
-            sel_row(
-                "topology",
-                "Это соединение",
-                topology_switch_label(&c).into(),
-                link::topology_answers()
-                    .into_iter()
-                    .map(|(label, answer)| {
-                        let name = name.clone();
-                        let act: Act = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| answer_card(cx, &name, Question::Mode, answer));
-                        (SharedString::from(label), act)
-                    })
-                    .collect(),
-            )
-        });
+        // Переключателя «Это соединение» здесь больше нет (задача 6.4): он отвечал за снятый ключ `mode`. Вопрос у карточки об её
+        // устройстве один — «База и агенты», — и он идёт группой `Group::HowItWorks` ниже, как и прочие группы, у всякой карточки.
+        let mut col = v_flex().gap_2().pt_1();
         // Что показывает эта карточка — ЗНАЧЕНИЕМ (`card_view`), а отрисовка его обходит. До 12.11 состав и порядок групп
         // существовали только здесь, в четырёхстах строках приказов: спросить «что видно в этом сочетании» было не у чего,
         // и семь законов окна, которые все про РАЗМЕЩЕНИЕ, доказательства не имели.
@@ -5043,21 +4985,17 @@ impl Panel {
                 col = col.child(div().h_1());
             }
             match group {
-                // «Где база» — второй вопрос карточки, виден только когда первый
-                // ответ не «Всё на одной машине» (спека: «второй вопрос при нём не
-                // показывается») — топология теряет смысл там, где той стороны нет
-                // вовсе. `gui::set_base_here` пишет один ключ именованной карточки;
-                // состав полей (`shown_fields` ниже) читает уже переписанное
-                // соединение на следующей отрисовке.
+                // «База и агенты» — единственный вопрос карточки об её устройстве, и
+                // виден он у всякой карточки (задача 6.4). У НЕтекущей карточки ответ
+                // пишет один ключ именованной карточки; у текущей идёт дорогой трея —
+                // место базы выбирает транспорт сеанса (`axis_plan`). Состав полей
+                // (`shown_fields` ниже) читает уже переписанное соединение на следующей
+                // отрисовке.
                 Group::HowItWorks => {
                     let name = c.name.clone();
                     let answers = base_here_answers(&c);
-                    // Ответов может остаться ОДИН: принимающей карточке «на другом компьютере» сегодня не предлагают — протокол такого
-                    // подключения ещё не проводит (находка 33, пара B). `field_select` в этом случае рисует строку, а не список: список, в
-                    // котором нечего выбрать, обещает выбор, которого нет (владелец 10.11).
-                    //
-                    // Слова берутся из того же `base_here_label`, что стоит и на самой кнопке: два списка одних и тех же ответов разошлись бы
-                    // на первой правке слова.
+                    // Слова берутся из того же `base_here_label`, что стоит и на самой кнопке и в меню заведения карточки
+                    // (`link::topology_answers`): три списка одних и тех же ответов разошлись бы на первой правке слова.
                     col = col.child(sel_row(
                         "base-here",
                         "База и агенты",
@@ -5211,15 +5149,15 @@ impl Panel {
                     // Орудие выдачи — только там, где код вправду выдают (`Accepting::can_issue`): у карточки с базой на другом компьютере
                     // кнопка рядом с объяснением «кода не будет» означала бы «а всё-таки попробуйте».
                     //
-                    // И только там, где код УЖЕ ЕСТЬ: это перевыпуск. Пока кода нет, выдаёт его главная кнопка подвала («Выдать код»), и
-                    // вторая кнопка рядом, названная «Выдать новый код», предлагала бы то же дело вторым органом и чужим словом — найдено
-                    // своим же обходом окна 10.11.
+                    // Кода ещё нет — кнопка выдаёт первый («Выдать код»); код есть — перевыпуск («Выдать новый код»). До 6.4 первый
+                    // код выдавала главная кнопка подвала, и вторая кнопка рядом предлагала бы то же дело вторым органом (обход окна
+                    // 10.11); подвал у карточки с базой здесь теперь занят выключателем доступа к 1С, и первый код выдаётся отсюда.
                     //
                     // Решает это `accepting_block::reissue` — по тому, что умеет КАРТОЧКА, а не по виду кода, стоящему в поле
                     // сейчас (Important 1 ревью задачи 5: иначе «Пустить агента» уносило кнопку вместе с собой, и живой код
-                    // второй машины становилось нечем перевыпустить). Подпись приезжает оттуда же: она называет вид, когда в поле
-                    // стоит другой.
-                    if let Some(label) = block.reissue {
+                    // второй машины становилось нечем перевыпустить). Подпись и действие приезжают оттуда же парой: подпись
+                    // называет вид, когда в поле стоит другой, действие — выдача или перевыпуск.
+                    if let Some((label, act)) = block.reissue {
                         let card = card_name.clone();
                         // Кнопка во всю ширину — одна из двух законных форм кнопки в карточке (закон окна, «Кнопки в карточке: ровно две
                         // формы»; вторая — значок справа от поля, им здесь сделано копирование). Короткая кнопка посреди строки была третьей
@@ -5227,7 +5165,7 @@ impl Panel {
                         col = col.child(
                             okta_ui::Button::new("new-code", label)
                                 .full()
-                                .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, LinkAct::NewCode, &card))),
+                                .on_click(cx.listener(move |_, _, window, cx| run_link_act(window, cx, act, &card))),
                         );
                     }
                     // **Адрес и ключ для агента — в этой же группе** (решение владельца 9.12: «адрес и ключ — в группе „Код“,
@@ -5766,10 +5704,9 @@ impl Render for Work {
         let mut tree = v_flex().gap_2();
         for (kind, members) in link::by_group(&cfg.connections) {
             // **Имя узла — из подписей родов, а не из ответов переключателя** (задача 6.4). Прежде брали из ответов, и совпадало
-            // это ровно пока родов и ответов было поровну, по три. Ответов стало два — спрашивать, кто кому звонит, больше нечего,
-            // — а родов осталось три: «всё на одной машине» род отдельный, потому что в дереве человек видит именно его. Два
-            // перечня, которые обязаны быть одной длины, и есть две меры на один вопрос; здесь это стоило бы падения на третьем
-            // узле.
+            // это ровно пока родов и ответов было поровну. Перечни разные по смыслу — род говорит о том, кто принимает, ответ о
+            // том, где база, — и держать их одной длины значило бы завести две меры на один вопрос; что сегодня их снова поровну
+            // (по два), совпадение, а не закон.
             let kind_name = link::GROUP_CAPTIONS[kind];
             // Узел СВОРАЧИВАЕТСЯ. Прежде ему давали `open(true)` и не давали
             // `on_toggle`: дерево не сворачивалось, и стрелки у него не было
@@ -6161,10 +6098,10 @@ impl Panel {
         // машину). Режим ОТКРЫТОЙ карточки считается отдельно
         // (`card_mode`/`card_pub` ниже) — это разные вещи, и здесь они
         // разведены нарочно.
-        let mode = cx.global::<Ui>().cfg.current().mode.clone();
+        let base_here = cx.global::<Ui>().cfg.current().base_is_here();
         let d = conn(cx);
         let gate = d.gate.clone();
-        let c = card(d.progress.as_ref(), &link, &mode, &ready, gate.as_deref(), Instant::now());
+        let c = card(d.progress.as_ref(), &link, base_here, &ready, gate.as_deref(), Instant::now());
         // Причина — один расчёт на весь `render`, и уходит она только в
         // подсказку переключателя (`switch_tooltip` ниже): в подвале для неё
         // больше нет слота (поправка владельца 9.11 ко второму снимку — «не
@@ -6746,31 +6683,29 @@ mod tests {
             Group::Accepting(_) => "код и разрешённые",
             Group::Dialling(_) => "поле чужого кода",
         };
-        let view = |mode: &str, base_here: bool| {
-            let c = Connection { mode: mode.into(), base_here, publication: "auto".into(), ..Connection::default() };
+        let view = |base_here: bool| {
+            let c = Connection { base_here, publication: "auto".into(), ..Connection::default() };
             let shown = shown_fields(&c);
             card_view(&c, shown, None, None).iter().map(name).collect::<Vec<_>>()
         };
 
-        // «Всё на одной машине»: второй стороны нет — вопроса «как это работает» карточка не задаёт вовсе.
-        assert_eq!(view("local", true), vec!["база", "пользователь и пароль", "публикация", "папка"]);
-
-        // База здесь — поля базы показаны, и первым идёт вопрос о том, как это работает.
+        // База здесь — поля базы показаны, и первым идёт вопрос о том, как это работает. Карточки «всё на одной машине», у
+        // которой этого вопроса не было, с 6.4 не бывает: вопрос один, и задаётся он всякой карточке.
         let with_base = vec!["как это работает", "база", "пользователь и пароль", "публикация", "папка"];
-        assert_eq!(view("tunnel", true), with_base, "база здесь");
+        assert_eq!(view(true), with_base, "база здесь");
 
         // Базы здесь нет — вместо полей базы СЛОВА, и ни публикации, ни адреса не предлагают.
-        assert_eq!(view("tunnel", false), vec!["как это работает", "папка"], "база на другом компьютере");
+        assert_eq!(view(false), vec!["как это работает", "папка"], "база на другом компьютере");
 
         // Закон 3: состав полей идёт ровно за `shown_fields` — второй меры у карточки нет.
-        for (mode, base_here) in [("local", true), ("tunnel", false), ("tunnel", true)] {
-            let c = Connection { mode: mode.into(), base_here, publication: "auto".into(), ..Connection::default() };
+        for base_here in [true, false] {
+            let c = Connection { base_here, publication: "auto".into(), ..Connection::default() };
             let shown = shown_fields(&c);
             let groups = card_view(&c, shown, None, None);
             let has = |g: &str| groups.iter().any(|x| name(x) == g);
-            assert_eq!(has("база"), shown.contains(&"base_path"), "{mode}/{base_here}");
-            assert_eq!(has("папка"), shown.contains(&"project"), "{mode}/{base_here}");
-            assert_eq!(has("адрес публикации"), shown.contains(&"base_url"), "{mode}/{base_here}");
+            assert_eq!(has("база"), shown.contains(&"base_path"), "{base_here}");
+            assert_eq!(has("папка"), shown.contains(&"project"), "{base_here}");
+            assert_eq!(has("адрес публикации"), shown.contains(&"base_url"), "{base_here}");
         }
     }
 
@@ -6779,54 +6714,42 @@ mod tests {
     /// До 12.11 эти правила жили прозой в телах пяти функций с `&mut App`, ни одна из которых не была достижима ни одним тестом.
     /// Каждое из правил уже стоило дефекта, и ни одно не имело доказательства:
     ///
-    /// 1. режим и публикация ТЕКУЩЕЙ карточки — только через трей (Important 3 ревью круга починки 1: иначе транспорт меняется
-    ///    под идущим сеансом, не трогая ни его, ни замок, ни значок);
-    /// 2. «Всё на одной машине» у нетекущей карточки задаёт ОБЕ оси одной записью (находка владельца 9.11: писался только
-    ///    `mode`, а `base_here` оставался прежним — и локальный режим молча считался «базой на той стороне»).
+    /// 1. транспорт и публикация ТЕКУЩЕЙ карточки — только через трей (Important 3 ревью круга починки 1: иначе транспорт меняется
+    ///    под идущим сеансом, не трогая ни его, ни замок, ни значок); транспорт с 6.4 выбирает место базы — до неё его выбирал
+    ///    ключ `mode`, а место базы писалось точечно и у текущей;
+    /// 2. правило «„всё на одной машине“ задаёт обе оси одной записью» (находка владельца 9.11) снято вместе с ключом `mode`: оси
+    ///    две держать в согласии больше не надо — осталась одна.
     ///
-    /// **Правило о точечной записи роли и исключение из него снято вместе с ролью** (задача 6.4): уход из «одной машины» у ТЕКУЩЕЙ
-    /// карточки был ДВУМЯ шагами только потому, что писать надо было оба поля. Писать осталось одно — шаг снова один.
+    /// **Правило о точечной записи роли и исключение из него снято вместе с ролью** (задача 6.4).
     #[test]
     fn the_answer_to_a_card_question_is_one_plan() {
         let keys = |pairs: &[(&'static str, &'static str)]| Step::Keys(pairs.to_vec());
 
-        // Правило 2: обе оси одной записью, и человек не видит половинчатых настроек между ними.
-        assert_eq!(
-            axis_plan(Question::Mode, "local", false),
-            vec![keys(&[("mode", "local"), ("base_here", "true")])],
-            "«Всё на одной машине» у нетекущей карточки задаёт ОБЕ оси"
-        );
-        assert_eq!(
-            axis_plan(Question::Mode, "tunnel", false),
-            vec![keys(&[("mode", "tunnel")])],
-            "уход из «одной машины» у нетекущей — одной записью"
-        );
-
-        // Правило 1: у ТЕКУЩЕЙ карточки режим идёт треем, а не точечной записью, — и уход из «одной машины» тоже ОДНИМ шагом.
-        assert_eq!(axis_plan(Question::Mode, "local", true), vec![Step::ModeUnderSession("local")]);
-        assert_eq!(axis_plan(Question::Mode, "tunnel", true), vec![Step::ModeUnderSession("tunnel")]);
+        // Правило 1: у ТЕКУЩЕЙ карточки место базы идёт треем, а не точечной записью, — ответ переводится в ось без второго разбора.
+        assert_eq!(axis_plan(Question::BaseHere, "true", true), vec![Step::BaseHereUnderSession(true)]);
+        assert_eq!(axis_plan(Question::BaseHere, "false", true), vec![Step::BaseHereUnderSession(false)]);
         assert_eq!(axis_plan(Question::Publication, "webserver", true), vec![Step::PublicationUnderSession("webserver")]);
 
-        // И публикация у НЕтекущей — точечно: сеанса там нет, гасить нечего.
+        // У НЕтекущей — точечно: сеанса там нет, гасить нечего.
+        assert_eq!(axis_plan(Question::BaseHere, "false", false), vec![keys(&[("base_here", "false")])]);
         assert_eq!(
             axis_plan(Question::Publication, "webserver", false),
             vec![Step::Publication("webserver")],
             "у публикации своя дверь: она ещё и снимает выведенный нами адрес"
         );
 
-        // Оси без транспорта точечны всегда, в том числе у текущей карточки.
+        // Ось без транспорта точечна всегда, в том числе у текущей карточки.
         for current in [true, false] {
-            assert_eq!(axis_plan(Question::BaseHere, "false", current), vec![keys(&[("base_here", "false")])]);
             assert_eq!(axis_plan(Question::Profile, "developer", current), vec![keys(&[("profile", "developer")])]);
         }
 
         // Шаг трея — всегда последний: на удачном пути он сам перевязывает снимок, а перевязка и зовёт кадр.
         for plan in [
-            axis_plan(Question::Mode, "local", true),
-            axis_plan(Question::Mode, "tunnel", true),
+            axis_plan(Question::BaseHere, "true", true),
+            axis_plan(Question::BaseHere, "false", true),
             axis_plan(Question::Publication, "auto", true),
         ] {
-            let tray = |st: &Step| matches!(st, Step::ModeUnderSession(_) | Step::PublicationUnderSession(_));
+            let tray = |st: &Step| matches!(st, Step::BaseHereUnderSession(_) | Step::PublicationUnderSession(_));
             assert!(plan.iter().position(tray).map(|i| i + 1 == plan.len()).unwrap_or(true), "{plan:?}");
         }
     }
@@ -6839,7 +6762,7 @@ mod tests {
         project_menu, project_rows, publication_switch_label, read_card, reason, resolve_selected, row_marks, save_hint, shown_base_url,
         shown_fields, skill_found_text, switch_locked, switch_tooltip, tab_facts, tools_actions, tools_subject, undecryptable_line,
         AgentRow, Agents, Body, Button, Code, DeleteOnConfirm, Dirty, LinkAct, LinkView, Mark, ProjectMenu, AGENT_ADDRESS, AGENT_KEY,
-        BOOK_UNREAD_NOTE, COPY_NOTHING, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, LET_AGENT_IN, LOCAL_NO_CODE_NOTE, OFF_WORD,
+        BOOK_UNREAD_NOTE, COPY_NOTHING, DELETE_CONFIRM_YES, DIALLING_NO_CODE_NOTE, GATE_WORD, ISSUE, LET_AGENT_IN, OFF_WORD,
         ONBOARDING_ASK, PANEL_BODY_HEIGHT, REISSUE, REISSUE_KEY, REISSUE_KEY_PRICE, REISSUE_MACHINE,
     };
     use crate::cfg;
@@ -6853,19 +6776,17 @@ mod tests {
     use common::Phase;
     use std::time::{Duration, Instant, SystemTime};
 
-    /// Самая плотная карточка связи для чтения: у соединения есть вторая
-    /// сторона (`mode` не `local`), база здесь (`base_here: true`) И
+    /// Самая плотная карточка связи для чтения: база здесь (`base_here: true`) И
     /// публикация — веб-сервером (`publication: "webserver"`) — ровно то
-    /// сочетание, при котором показаны ВСЕ девять пар замысла («Карточка
-    /// связи»), девятая — «Адрес публикации» (Important 3 ревью: пятое
-    /// поле `shown_fields`, которое чтение раньше молча теряло). Другие
-    /// сочетания ту же пару прячут (нет второй стороны), прячут все поля
-    /// базы (база не здесь) или прячут только адрес (`publication: "auto"`)
-    /// — и дают пар меньше, не больше.
+    /// сочетание, при котором показаны ВСЕ пары замысла («Карточка
+    /// связи»), последняя — «Адрес публикации» (Important 3 ревью: пятое
+    /// поле `shown_fields`, которое чтение раньше молча теряло). Другое
+    /// сочетание прячет все поля базы (база не здесь), а `publication: "auto"`
+    /// прячет только адрес — и дают пар меньше, не больше. (Третьего
+    /// сочетания, «нет второй стороны», с 6.4 не бывает: снято с ключом `mode`.)
     fn dense_card() -> Connection {
         Connection {
             name: "Ромашка".into(),
-            mode: "tunnel".into(),
             base_here: true,
             publication: "webserver".into(),
             base_url: "http://buh.local/Buh".into(),
@@ -6892,12 +6813,11 @@ mod tests {
     /// любых двух соседних пар местами — `assert_eq!` на `Vec` сравнивает
     /// позиционно, не по множеству.
     #[test]
-    fn the_dense_card_has_nine_pairs_in_the_designs_order() {
+    fn the_dense_card_has_eight_pairs_in_the_designs_order() {
         let names: Vec<&str> = card_pairs(&dense_card(), &business_rights()).iter().map(|p| p.what).collect();
         assert_eq!(
             names,
             vec![
-                "Это соединение",
                 "База и агенты",
                 "База",
                 "Пользователь базы",
@@ -6932,22 +6852,25 @@ mod tests {
     #[test]
     fn prose_values_are_not_monospaced_and_a_path_is() {
         let pairs = card_pairs(&dense_card(), &dev_rights());
-        let topology = pairs.iter().find(|p| p.what == "Это соединение").expect("вопрос про топологию есть у любой карточки");
-        assert!(topology.prose, "ответ про топологию — проза, а не моноширинный технический текст");
+        let topology = pairs.iter().find(|p| p.what == "База и агенты").expect("вопрос о месте базы есть у любой карточки");
+        assert!(topology.prose, "ответ о месте базы — проза, а не моноширинный технический текст");
 
         let base = pairs.iter().find(|p| p.what == "База").expect("база здесь — поле пути показано");
         assert!(!base.prose, "путь к базе — моноширинным (замысел: «моноширинным идут пути, ключи и числа»)");
         assert!(base.wrap, "длинный путь переносится, а не обрезается многоточием");
     }
 
-    /// «Всё на одной машине» — второй стороны нет, и вопрос про неё
-    /// карточка не задаёт: `Combo::Alone` не имеет `has_other_side()`.
+    /// Вопрос «База и агенты» задаётся ВСЯКОЙ карточке (задача 6.4): ответа «всё на одной машине», при котором его прятали, больше
+    /// нет — карточка с базой здесь, которой не выдан код, и есть «одна машина», и место базы у неё спрашивается так же.
     #[test]
-    fn a_lone_connection_has_no_second_side_row() {
-        let alone = Connection { name: "Соло".into(), mode: "local".into(), ..Connection::default() };
-        let names: Vec<&str> = card_pairs(&alone, &dev_rights()).iter().map(|p| p.what).collect();
-        assert!(!names.contains(&"База и агенты"), "у «всё на одной машине» второй стороны нет, и вопрос про неё не задаётся");
-        assert!(names.contains(&"Публикация базы"), "база здесь и у одиночной карточки — переключатель публикации остаётся");
+    fn every_card_has_the_base_and_agents_row() {
+        for base_here in [true, false] {
+            let c = Connection { name: "Соло".into(), base_here, ..Connection::default() };
+            let names: Vec<&str> = card_pairs(&c, &dev_rights()).iter().map(|p| p.what).collect();
+            assert!(names.contains(&"База и агенты"), "база здесь {base_here}: вопрос о месте базы задаётся всегда");
+            assert!(!names.contains(&"Это соединение"), "а вопроса о второй стороне больше нет: он ушёл с ключом `mode`");
+            assert_eq!(names.contains(&"Публикация базы"), base_here, "переключатель публикации — у того, у кого база");
+        }
     }
 
     /// База на той стороне — своих полей базы у этой карточки нет вовсе: ни
@@ -6956,19 +6879,14 @@ mod tests {
     /// правки).
     #[test]
     fn a_connection_without_a_base_here_only_shows_the_project_row() {
-        let there = Connection {
-            name: "Чужая база".into(),
-            mode: "tunnel".into(),
-            base_here: false,
-            publication: "webserver".into(),
-            ..Connection::default()
-        };
+        let there =
+            Connection { name: "Чужая база".into(), base_here: false, publication: "webserver".into(), ..Connection::default() };
         let names: Vec<&str> = card_pairs(&there, &dev_rights()).iter().map(|p| p.what).collect();
         for hidden in ["База", "Пользователь базы", "Пароль", "Адрес публикации", "Публикация базы"]
         {
             assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
         }
-        assert!(names.contains(&"Это соединение"));
+        assert!(names.contains(&"База и агенты"), "вопрос о месте базы есть у всякой карточки (задача 6.4)");
         assert!(names.contains(&"Профиль"), "профиль — свойство агентов этой машины, не базы, и виден независимо от того, где база");
     }
 
@@ -6995,8 +6913,8 @@ mod tests {
         let dense = dense_card();
         assert_eq!(
             card_pairs(&dense, &dev_rights()).len(),
-            9,
-            "оценка высоты построена на девяти полях замысла (после Important 3) — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
+            8,
+            "оценка высоты построена на восьми полях замысла (девять до 6.4: «Это соединение» снято с ключом `mode`) — если их стало больше или меньше, ROW_HEIGHT пересчитан не от той карточки"
         );
         let height = estimated_card_height(&dense, &dev_rights());
         assert!(
@@ -7014,7 +6932,7 @@ mod tests {
     /// в матче `edit_field_names` (скажем, «Публикация базы» и «Адрес
     /// публикации») — `assert_eq!` на `Vec` сравнивает позиционно, не как
     /// множество, и падает, тем же приёмом, что у чтения
-    /// (`the_dense_card_has_nine_pairs_in_the_designs_order`).
+    /// (`the_dense_card_has_eight_pairs_in_the_designs_order`).
     ///
     /// Встречный ход для отсутствия имени: верни в `edit_field_names` (или
     /// в `card_view`) строку `out.push("Имя")` — вторая проверка ниже это
@@ -7027,7 +6945,6 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "Это соединение",
                 "База и агенты",
                 "База",
                 "Пользователь базы",
@@ -7952,7 +7869,7 @@ mod tests {",
         assert_eq!(text.as_deref(), Some("Нельзя включить: не задан пользователь базы"));
         assert_eq!(switch_tooltip(why, text.as_deref()), "Нельзя включить: не задан пользователь базы");
         assert_eq!(switch_tooltip(None, None), "Доступ к 1С");
-        let c = card(None, &State::Off, "local", &Verdict::Checking, None, Instant::now());
+        let c = card(None, &State::Off, true, &Verdict::Checking, None, Instant::now());
         assert_eq!(c.title, OFF_WORD, "причина в заголовок не идёт — она туда не влезает");
     }
 
@@ -7981,7 +7898,7 @@ mod tests {",
     #[test]
     fn unknown_is_never_green() {
         let now = Instant::now();
-        let c = card(None, &State::Up { since: now }, "local", &Verdict::Checking, None, now);
+        let c = card(None, &State::Up { since: now }, true, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Проверяю…"));
     }
 
@@ -7996,18 +7913,18 @@ mod tests {",
         let now = Instant::now();
         let gate = Some("не задан пользователь базы");
         for link in [State::Off, State::Connecting, State::Up { since: now }] {
-            let c = card(None, &link, "local", &Verdict::Ready, gate, now);
+            let c = card(None, &link, true, &Verdict::Ready, gate, now);
             assert_eq!((c.dot, c.title.as_str()), (Dot::Off, GATE_WORD), "{link:?}");
         }
         // В туннельном режиме замок говорит тем же словом: связь не поднята
         // не из-за отказа, а из-за самого выключателя (находка живого
         // прогона 9.11) — «Не подключён» здесь было бы причиной не по делу.
-        let c = card(None, &State::Off, "tunnel", &Verdict::Ready, gate, now);
+        let c = card(None, &State::Off, false, &Verdict::Ready, gate, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Off, GATE_WORD));
         // Оба слова разные: без замка то же выключенное состояние говорит
         // `OFF_WORD`, не `GATE_WORD` — иначе «нельзя» и «просто выключено»
         // снова стали бы одним словом.
-        let unlocked = card(None, &State::Off, "local", &Verdict::Ready, None, now);
+        let unlocked = card(None, &State::Off, true, &Verdict::Ready, None, now);
         assert_eq!(unlocked.title, OFF_WORD);
         assert_ne!(unlocked.title, GATE_WORD);
     }
@@ -8019,7 +7936,7 @@ mod tests {",
         let now = Instant::now() + Duration::from_secs(3600);
         let r = Running { which: Which::Export, started: now, phase: Phase::Push, seen: now, stale_noted: false };
         let fail = Check::fail("инструменты комплекта", "в C:\\dev1c ничего нет", "1c-connect install");
-        let c = card(Some(&r), &State::Up { since: now }, "local", &Verdict::NotReady(fail), Some("не задан пользователь базы"), now);
+        let c = card(Some(&r), &State::Up { since: now }, true, &Verdict::NotReady(fail), Some("не задан пользователь базы"), now);
         assert_eq!(c.dot, Dot::Busy);
         assert_eq!(c.title, "Отправляю файлы · 0:00");
     }
@@ -8030,7 +7947,7 @@ mod tests {",
     fn a_failed_bind_wins_over_the_gate() {
         let now = Instant::now();
         let link = State::Failed("порт 7771 занят процессом 1234".into());
-        let c = card(None, &link, "local", &Verdict::Ready, Some("не задан пользователь базы"), now);
+        let c = card(None, &link, true, &Verdict::Ready, Some("не задан пользователь базы"), now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Down, "Не подключён"));
         // Сама причина не пропала — она в подсказке переключателя и в журнале.
         assert_eq!(
@@ -8048,15 +7965,15 @@ mod tests {",
         let gate_why = "не задан пользователь базы";
         let fail = Check::fail("проект", "/home/dev3/project не разложен", "1c-connect install");
         let bind = "порт 7771 занят процессом 1234";
-        for mode in ["local", "tunnel"] {
+        for base_here in [true, false] {
             for link in
                 [State::Off, State::Connecting, State::Up { since: now }, State::Retrying("нет сети".into()), State::Failed(bind.into())]
             {
                 for ready in [Verdict::Checking, Verdict::Ready, Verdict::NotReady(fail.clone())] {
                     for gate in [None, Some(gate_why)] {
-                        let title = card(None, &link, mode, &ready, gate, now).title;
+                        let title = card(None, &link, base_here, &ready, gate, now).title;
                         for prose in [gate_why, "занят процессом", "не разложен", "/home/dev3"] {
-                            assert!(!title.contains(prose), "{mode}/{link:?}/{ready:?}/{gate:?}: {title}");
+                            assert!(!title.contains(prose), "{base_here}/{link:?}/{ready:?}/{gate:?}: {title}");
                         }
                         // И заголовок всегда короткий: карточка — одна строка
                         // на 230 точек.
@@ -8074,7 +7991,7 @@ mod tests {",
     fn off_ignores_hot_facts() {
         let now = Instant::now();
         let fail = Check::fail("проект", "/home/dev3/project не разложен", "1c-connect install");
-        let c = card(None, &State::Off, "local", &Verdict::NotReady(fail.clone()), None, now);
+        let c = card(None, &State::Off, true, &Verdict::NotReady(fail.clone()), None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Off, OFF_WORD));
         assert_eq!(reason(&State::Off, &Verdict::NotReady(fail), None, None), None);
     }
@@ -8086,7 +8003,7 @@ mod tests {",
         // uptime, and `Instant::now() - Duration::from_secs(65)` panics.
         let now = Instant::now() + Duration::from_secs(3600);
         let r = Running { which: Which::Export, started: now - Duration::from_secs(65), phase: Phase::Push, seen: now, stale_noted: false };
-        let c = card(Some(&r), &State::Off, "tunnel", &Verdict::Checking, None, now);
+        let c = card(Some(&r), &State::Off, false, &Verdict::Checking, None, now);
         assert_eq!(c.dot, Dot::Busy);
         assert_eq!(c.title, "Отправляю файлы · 1:05");
         assert!(c.cancel);
@@ -8101,7 +8018,7 @@ mod tests {",
         // долгая операция была и самой безвыходной.
         let now = Instant::now() + Duration::from_secs(3600);
         let r = Running { which: Which::Export, started: now, phase: Phase::Decompile, seen: now, stale_noted: false };
-        let c = card(Some(&r), &State::Off, "tunnel", &Verdict::Checking, None, now);
+        let c = card(Some(&r), &State::Off, false, &Verdict::Checking, None, now);
         assert_eq!(c.dot, Dot::Busy);
         assert!(c.cancel);
     }
@@ -8111,19 +8028,19 @@ mod tests {",
         let now = Instant::now();
         // Выключено — не отказ: «MCP выключены» и в туннеле (находка живого
         // прогона 9.11), см. докстроку `card`.
-        let c = card(None, &State::Off, "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &State::Off, false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Off, OFF_WORD));
         assert!(!c.cancel);
-        let c = card(None, &State::Connecting, "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &State::Connecting, false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Подключаюсь…"));
         // Поднятая связь называется связью, когда вердикту сказать нечего,
         // кроме «всё сошлось»: `Checking` при поднятом сеансе — это уже своё
         // состояние карточки, и в туннельном режиме тоже (Critical 1).
-        let c = card(None, &State::Up { since: Instant::now() }, "tunnel", &Verdict::Ready, None, now);
+        let c = card(None, &State::Up { since: Instant::now() }, false, &Verdict::Ready, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Up, "Подключён"));
-        let c = card(None, &State::Retrying("нет сети".into()), "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &State::Retrying("нет сети".into()), false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Переподключаюсь"));
-        let c = card(None, &State::Failed("нет сети".into()), "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &State::Failed("нет сети".into()), false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Down, "Не подключён"));
         assert!(!c.cancel);
     }
@@ -8136,16 +8053,16 @@ mod tests {",
     #[test]
     fn the_status_line_names_the_switch_while_mcp_are_off() {
         let now = Instant::now();
-        for mode in ["local", "tunnel"] {
-            let c = card(None, &State::Off, mode, &Verdict::Checking, None, now);
-            assert_eq!(c.title, OFF_WORD, "{mode}");
+        for base_here in [true, false] {
+            let c = card(None, &State::Off, base_here, &Verdict::Checking, None, now);
+            assert_eq!(c.title, OFF_WORD, "{base_here}");
             // Замок — своё слово (`GATE_WORD`, Important 4 ревью круга
             // задачи 11): «просто выключено» и «нельзя включить» больше не
             // говорят одно и то же.
-            let c = card(None, &State::Off, mode, &Verdict::Checking, Some("не задан пользователь базы"), now);
-            assert_eq!(c.title, GATE_WORD, "{mode}: замок");
+            let c = card(None, &State::Off, base_here, &Verdict::Checking, Some("не задан пользователь базы"), now);
+            assert_eq!(c.title, GATE_WORD, "{base_here}: замок");
         }
-        let c = card(None, &State::Failed("порт занят".into()), "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &State::Failed("порт занят".into()), false, &Verdict::Checking, None, now);
         assert_eq!(c.title, "Не подключён");
     }
 
@@ -8158,29 +8075,29 @@ mod tests {",
     fn no_green_card_before_the_readiness_verdict() {
         let now = Instant::now();
         let up = State::Up { since: now };
-        for mode in ["local", "tunnel"] {
+        for base_here in [true, false] {
             for v in [Verdict::Off, Verdict::Checking] {
-                let c = card(None, &up, mode, &v, None, now);
-                assert_eq!(c.dot, Dot::Busy, "{mode} {v:?}: {}", c.title);
-                assert_eq!(c.title, "Проверяю…", "{mode} {v:?}");
+                let c = card(None, &up, base_here, &v, None, now);
+                assert_eq!(c.dot, Dot::Busy, "{base_here} {v:?}: {}", c.title);
+                assert_eq!(c.title, "Проверяю…", "{base_here} {v:?}");
             }
             // А с вердиктом — зелёное, как и было.
-            assert_eq!(card(None, &up, mode, &Verdict::Ready, None, now).dot, Dot::Up);
+            assert_eq!(card(None, &up, base_here, &Verdict::Ready, None, now).dot, Dot::Up);
         }
     }
 
     #[test]
     fn card_titles_speak_about_mcp_not_the_tunnel() {
         let now = Instant::now();
-        assert_eq!(card(None, &State::Off, "local", &Verdict::Checking, None, now).title, OFF_WORD);
-        assert_eq!(card(None, &State::Connecting, "local", &Verdict::Checking, None, now).title, "Включаю…");
-        assert_eq!(card(None, &State::Up { since: now }, "local", &Verdict::Ready, None, now).title, "Доступ к 1С включён");
+        assert_eq!(card(None, &State::Off, true, &Verdict::Checking, None, now).title, OFF_WORD);
+        assert_eq!(card(None, &State::Connecting, true, &Verdict::Checking, None, now).title, "Включаю…");
+        assert_eq!(card(None, &State::Up { since: now }, true, &Verdict::Ready, None, now).title, "Доступ к 1С включён");
         // Отказ называет состояние, а не причину: причина («порт 7771 занят
         // процессом 1234») длиннее строки карточки и живёт в подсказке
         // переключателя и в журнале (заказчик 2026-10-21).
-        let c = card(None, &State::Failed("порт 7771 занят процессом 1234".into()), "local", &Verdict::Checking, None, now);
+        let c = card(None, &State::Failed("порт 7771 занят процессом 1234".into()), true, &Verdict::Checking, None, now);
         assert_eq!(c.title, "Не подключён");
-        for mode in ["local", "tunnel"] {
+        for base_here in [true, false] {
             for link in [
                 State::Off,
                 State::Connecting,
@@ -8188,8 +8105,8 @@ mod tests {",
                 State::Retrying("нет сети".into()),
                 State::Failed("порт занят".into()),
             ] {
-                let title = card(None, &link, mode, &Verdict::Checking, None, now).title;
-                assert!(!title.to_lowercase().contains("туннель"), "{mode}/{link:?}: {title}");
+                let title = card(None, &link, base_here, &Verdict::Checking, None, now).title;
+                assert!(!title.to_lowercase().contains("туннель"), "{base_here}/{link:?}: {title}");
             }
         }
     }
@@ -8206,7 +8123,7 @@ mod tests {",
         let fail = Check::fail("инструменты комплекта", "в C:\\dev1c ничего нет", "1c-connect install");
         let ready = Verdict::NotReady(fail);
         let up = State::Up { since: now };
-        let c = card(None, &up, "local", &ready, None, now);
+        let c = card(None, &up, true, &ready, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Warn, "Не всё готово"));
         let why = reason(&up, &ready, None, None).unwrap();
         assert!(why.starts_with("Не всё готово:"), "{why}");
@@ -8219,7 +8136,7 @@ mod tests {",
     #[test]
     fn passed_readiness_keeps_the_green_card() {
         let now = Instant::now();
-        let c = card(None, &State::Up { since: now }, "local", &Verdict::Ready, None, now);
+        let c = card(None, &State::Up { since: now }, true, &Verdict::Ready, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Up, "Доступ к 1С включён"));
     }
 
@@ -8238,25 +8155,25 @@ mod tests {",
         let up = State::Up { since: now };
 
         // Провал — оранжевая точка и причина словами факта, как в локальном.
-        let c = card(None, &up, "tunnel", &Verdict::NotReady(fail.clone()), None, now);
+        let c = card(None, &up, false, &Verdict::NotReady(fail.clone()), None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Warn, "Не всё готово"));
         assert_ne!(c.dot, Dot::Up, "зелёная точка при провале — то самое противоречие");
         let why = reason(&up, &Verdict::NotReady(fail), None, Some("15:54")).expect("причина названа и в туннеле");
         assert!(why.starts_with("Не всё готово:") && why.contains("1c-connect install"), "{why}");
 
         // Занято — жёлтое с причиной, тоже без оглядки на режим.
-        let c = card(None, &up, "tunnel", &Verdict::Busy(busy.clone()), None, now);
+        let c = card(None, &up, false, &Verdict::Busy(busy.clone()), None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Занято"));
         assert!(reason(&up, &Verdict::Busy(busy), None, None).is_some_and(|w| w.starts_with("Занято:")));
 
         // Набора ещё нет — «Проверяю…», а не обещание зелёным.
-        let c = card(None, &up, "tunnel", &Verdict::Checking, None, now);
+        let c = card(None, &up, false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Проверяю…"));
 
         // А состояние туннеля не потеряно: зелёный вердикт называется словами
         // про связь, и они разные в разных режимах.
-        assert_eq!(card(None, &up, "tunnel", &Verdict::Ready, None, now).title, "Подключён");
-        assert_eq!(card(None, &up, "local", &Verdict::Ready, None, now).title, "Доступ к 1С включён");
+        assert_eq!(card(None, &up, false, &Verdict::Ready, None, now).title, "Подключён");
+        assert_eq!(card(None, &up, true, &Verdict::Ready, None, now).title, "Доступ к 1С включён");
         assert_eq!(reason(&up, &Verdict::Ready, None, Some("15:54")), None, "о зелёном объяснять нечего");
     }
 
@@ -8266,12 +8183,12 @@ mod tests {",
         // Поля «Адрес публикации» в окне нет — `host_of` отдаёт его пустым. Белого списка инструментов нет вовсе с задачи 4б-3:
         // сравнивать по нему больше нечего, и «грязность» о нём не спрашивает.
         let shown = Connection { dump: String::new(), base_url: String::new(), ..saved.clone() };
-        assert!(!fields_differ(&shown, &saved, "tunnel", "auto"));
+        assert!(!fields_differ(&shown, &saved, "auto"));
         let edited = Connection { db_user: "Админ".into(), ..shown.clone() };
-        assert!(fields_differ(&edited, &saved, "tunnel", "auto"));
+        assert!(fields_differ(&edited, &saved, "auto"));
         // Каталог проекта теперь в форме — его правка видна.
         let moved = Connection { project: "D:\\other\\Buh".into(), ..shown };
-        assert!(fields_differ(&moved, &saved, "tunnel", "auto"));
+        assert!(fields_differ(&moved, &saved, "auto"));
     }
 
     /// Ручная правка toml не должна пропасть под открытым окном: файл
@@ -8280,22 +8197,22 @@ mod tests {",
     /// (находка S12). Но набранное человеком свежее файла и важнее его.
     #[test]
     fn a_hand_edited_file_reaches_the_form_unless_the_person_is_typing() {
-        let saved = Connection { mode: "local".into(), db_user: "Администратор".into(), ..Connection::default() };
+        let saved = Connection { db_user: "Администратор".into(), ..Connection::default() };
         let form = saved.clone();
         // Файл правили руками — подхватываем.
         let file = Connection { db_user: "Иванов".into(), ..saved.clone() };
-        assert!(adopt_needed(&file, &Draft::new(form.clone(), "local", "auto"), &saved));
+        assert!(adopt_needed(&file, &Draft::new(form.clone(), "auto"), &saved));
         // Файл не менялся — подхватывать нечего.
-        assert!(!adopt_needed(&saved, &Draft::new(form.clone(), "local", "auto"), &saved));
+        assert!(!adopt_needed(&saved, &Draft::new(form.clone(), "auto"), &saved));
         // Человек набирает в полях — его правку не затираем, даже если файл
         // тем временем сменился.
         let typing = Connection { db_user: "Петров".into(), ..saved.clone() };
-        assert!(!adopt_needed(&file, &Draft::new(typing.clone(), "local", "auto"), &saved));
+        assert!(!adopt_needed(&file, &Draft::new(typing.clone(), "auto"), &saved));
         // Поля, которых состав не показывает, подхват не будят: при «публикует сама программа» адрес чужой публикации
         // ни на что не влияет.
         let hidden = Connection { base_url: "http://localhost/UNF".into(), ..saved.clone() };
-        assert!(!adopt_needed(&hidden, &Draft::new(form.clone(), "local", "auto"), &saved));
-        assert!(adopt_needed(&hidden, &Draft::new(form.clone(), "local", "webserver"), &saved));
+        assert!(!adopt_needed(&hidden, &Draft::new(form.clone(), "auto"), &saved));
+        assert!(adopt_needed(&hidden, &Draft::new(form.clone(), "webserver"), &saved));
     }
 
     /// **Закон 2 окна: на одном экране один предмет назван один раз.** Статус у заголовка не повторяется в подвале.
@@ -8315,19 +8232,14 @@ mod tests {",
             (State::Up { since: std::time::Instant::now() }, None),
             (State::Off, Some("в комплекте нет mcp-1c".to_string())),
         ];
-        // Сочетаний стало три: два прежних спрашивали, кто кому звонит, а ответ на это выводится из места базы (задача 6.4).
-        let combos = [("local", true), ("tunnel", true), ("tunnel", false)];
-        for (mode, base_here) in combos {
+        // Сочетаний стало два: ось у карточки одна — место базы (задача 6.4; прежде третьим было «всё на одной машине» по ключу `mode`).
+        for base_here in [true, false] {
             for (link, gate) in &states {
                 let mut ui = Ui::for_test();
                 #[allow(unused_mut)]
                 let mut d = LinkData::new(None);
                 ui.cfg = crate::cfg::cfg_with(&["Ромашка"]);
-                {
-                    let c = ui.cfg.current_mut();
-                    c.mode = mode.into();
-                    c.base_here = base_here;
-                }
+                ui.cfg.current_mut().base_here = base_here;
                 d.link = link.clone();
                 d.gate = gate.clone();
 
@@ -8336,9 +8248,9 @@ mod tests {",
                 // экрана, а не о готовности, и своего вердикта этой пробе не
                 // нужно.
                 let verdict = crate::gui::FactsData::default().verdict;
-                let head = card(None, &d.link, mode, &verdict, d.gate.as_deref(), std::time::Instant::now()).title;
+                let head = card(None, &d.link, base_here, &verdict, d.gate.as_deref(), std::time::Instant::now()).title;
                 let foot = main_button(&ui, &d, &EnrollmentData::default(), "Ромашка", Dirty::No);
-                let what = format!("{mode}/база здесь={base_here}, связь {link:?}");
+                let what = format!("база здесь={base_here}, связь {link:?}");
 
                 // Заголовок — про состояние связи; подвал — про ДЕЙСТВИЕ. Одно слово на обоих местах значит, что человек читает
                 // один факт дважды и не понимает, какое из двух мест главное.
@@ -8367,15 +8279,15 @@ mod tests {",
     /// другому, и обе функции при этом по отдельности правы. Теперь оси внутри черновика, и разойтись им негде.
     #[test]
     fn a_draft_carries_the_axes_it_was_drawn_under() {
-        let saved = Connection { mode: "local".into(), publication: "auto".into(), ..Connection::default() };
+        let saved = Connection { publication: "auto".into(), ..Connection::default() };
         // Адрес чужой публикации набран, но при «публикует сама программа» его на экране нет вовсе.
         let typed = Connection { base_url: "http://localhost/UNF".into(), ..saved.clone() };
 
-        assert!(!Draft::new(typed.clone(), "local", "auto").differs_from(&saved), "поля нет на экране — и правки нет");
-        assert!(Draft::new(typed.clone(), "local", "webserver").differs_from(&saved), "поле показано — правка есть");
+        assert!(!Draft::new(typed.clone(), "auto").differs_from(&saved), "поля нет на экране — и правки нет");
+        assert!(Draft::new(typed.clone(), "webserver").differs_from(&saved), "поле показано — правка есть");
 
         // Тот же черновик, те же значения: ответ решают ровно оси, и они теперь часть предмета, а не довод рядом с ним.
-        let same = Draft::new(saved.clone(), "local", "webserver");
+        let same = Draft::new(saved.clone(), "webserver");
         assert!(!same.differs_from(&saved), "значения те же — расхождения нет ни при каком составе полей");
     }
 
@@ -8385,8 +8297,8 @@ mod tests {",
     /// прятать ответ «На той стороне» стало ложью в другую сторону.
     #[test]
     fn the_base_switch_offers_both_answers_to_every_card_with_a_second_side() {
-        let paired = Connection { mode: "tunnel".into(), ..Connection::default() };
-        assert_eq!(base_here_answers(&paired), vec![true, false], "у карточки со второй стороной база бывает и там и тут");
+        let paired = Connection::default();
+        assert_eq!(base_here_answers(&paired), vec![true, false], "у всякой карточки база бывает и там и тут");
     }
 
     /// **Ответ про базу называет и агентов** — замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где
@@ -8410,47 +8322,24 @@ mod tests {",
         assert!(base_here_label(false).contains("туда"), "база на том компьютере — агенты идут ТУДА");
     }
 
-    /// Задача 12 «Карточка после живого прогона», находка владельца 9.11:
-    /// последовательность «Где база» → «На той стороне», затем «Это
-    /// соединение» → «Всё на одной машине» оставляла в файле `base_here =
-    /// false` (застрявшее прошлым ответом значение) при `mode = "local"` —
-    /// на экране выходил локальный режим без единого поля базы и с подписью
-    /// «Эти поля заполняют на компьютере с базой», хотя в локальном режиме той
-    /// стороны не существует вовсе.
-    ///
-    /// Тест держит защиту ПОКАЗА отдельно от защиты ЗАПИСИ
-    /// (`answering_one_machine_puts_the_base_here_too` в `save::tests`):
-    /// даже если `base_here = false` всё равно долетело до `Connection` —
-    /// случайно оставленной старой записью, ручной правкой файла, путём,
-    /// который эта ветка не чинила, — `shown_fields`/`base_fields_note`
-    /// обязаны читать локальность САМИ, а не доверять чужому полю. «Где
-    /// база» в локальном режиме не спрашивают вовсе (переключателя на
-    /// экране нет), значит застрявшее значение не вправе решать состав
-    /// полей.
-    #[test]
-    fn a_local_card_never_says_the_base_fields_come_from_the_other_side() {
-        let stuck = Connection { mode: "local".into(), base_here: false, ..Connection::default() };
-        let clean = Connection { mode: "local".into(), base_here: true, ..Connection::default() };
-        assert_eq!(shown_fields(&stuck), shown_fields(&clean), "состав полей — как у «база здесь», несмотря на застрявшее значение");
-        assert!(shown_fields(&stuck).contains(&"base_path"), "поля базы показаны, а не одна «project»");
-    }
+    // **Проба «у карточки „всё на одной машине“ застрявшее `base_here = false` не решает состав полей» СНЯТА** (задача 6.4). Её
+    // предмет — второе поле, при котором первое переставало отвечать (находка владельца 9.11), — закрыт типом: ключа `mode` нет,
+    // «застрять» нечему, и `base_here = false` значит ровно «база на том компьютере». Сторож — `cfg::tests::no_field_becomes_meaningless_at_some_value`.
 
     #[test]
     fn fields_follow_the_topology_of_the_connection() {
         // Спека, «Что показывает карточка соединения»: база на той стороне —
         // ни пути к базе, ни пользователя, ни пароля базы здесь нет вовсе.
-        // `mode: "tunnel"` — явно: в локальном режиме «той стороны» не
-        // существует вовсе, и `base_here = false` там не читается буквально
-        // (задача 12, защита показа — `a_local_card_never_says_the_base_fields_come_from_the_other_side`).
-        let there = Connection { base_here: false, mode: "tunnel".into(), ..Default::default() };
+        // Ось одна (задача 6.4): `base_here = false` читается буквально — «база
+        // на том компьютере», — и защиты показа от застрявшего значения больше
+        // не нужно: застрять ему не при чем.
+        let there = Connection { base_here: false, ..Default::default() };
         assert_eq!(shown_fields(&there), &["project"]);
         let here = Connection { base_here: true, ..Default::default() };
         assert!(shown_fields(&here).contains(&"base_path"));
-        // Локальное: поля базы есть, а среды и рабочего места нет — им неоткуда взяться.
-        let local = Connection { mode: "local".into(), base_here: true, ..Default::default() };
-        assert!(shown_fields(&local).contains(&"base_path"));
-        assert!(!shown_fields(&local).contains(&"server"));
-        assert!(!shown_fields(&local).contains(&"workstation"));
+        // Полей среды разработки и рабочего места нет ни у кого — им неоткуда взяться (среда уехала 11.11).
+        assert!(!shown_fields(&here).contains(&"server"));
+        assert!(!shown_fields(&here).contains(&"workstation"));
     }
 
     /// Critical ревью круга починки 1 задачи 16: `self.original` держал
@@ -8477,26 +8366,16 @@ mod tests {",
     /// нашёл тогда настоящую беду, и закрыта она теперь не строкой здесь, а тем, что переносить стало нечего.
     #[test]
     fn adopt_topology_touches_only_the_axes_not_the_typed_fields() {
-        let mut original = Connection {
-            mode: "tunnel".into(),
-            base_here: true,
-            publication: "auto".into(),
-            db_user: "ещё не сохранено".into(),
-            ..Default::default()
-        };
-        let fresh = Connection {
-            mode: "local".into(),
-            base_here: false,
-            publication: "webserver".into(),
-            db_user: "с диска".into(),
-            ..Default::default()
-        };
+        let mut original =
+            Connection {
+                base_here: true, publication: "auto".into(), db_user: "ещё не сохранено".into(), ..Default::default()
+            };
+        let fresh = Connection { base_here: false, publication: "webserver".into(), db_user: "с диска".into(), ..Default::default() };
 
         adopt_topology(&mut original, &fresh);
 
-        assert_eq!(original.mode, "local");
         assert!(!original.base_here);
-        assert_eq!(original.publication, "webserver", "публикация — такая же ось состава полей, как режим");
+        assert_eq!(original.publication, "webserver", "публикация — такая же ось состава полей, как место базы");
         assert_eq!(original.db_user, "ещё не сохранено", "текстовые поля — не ось этой функции, их не трогаем");
     }
 
@@ -8514,17 +8393,14 @@ mod tests {",
     /// текущего состав полей ДРУГОЙ.
     #[test]
     fn form_axis_comes_from_the_card_not_from_the_current_one() {
-        let card =
-            Connection {
-                name: "Карточка".into(), base_here: true, mode: "local".into(), publication: "auto".into(), ..Default::default()
-            };
+        let card = Connection { name: "Карточка".into(), base_here: true, publication: "auto".into(), ..Default::default() };
         let current = Connection { name: "Текущее".into(), publication: "webserver".into(), ..card.clone() };
 
-        let (mode, publication) = axis_of(&card);
-        assert_eq!((mode, publication), ("local", "auto"), "ось — у открытой карточки");
+        let publication = axis_of(&card);
+        assert_eq!(publication, "auto", "ось — у открытой карточки");
 
         // Состав полей, собранный на этой оси, — тот же, что рисует карточка.
-        let form = Connection { mode: mode.into(), publication: publication.into(), ..card.clone() };
+        let form = Connection { publication: publication.into(), ..card.clone() };
         assert_eq!(shown_fields(&form), shown_fields(&card));
         assert!(!shown_fields(&form).contains(&"base_url"), "карточка «Адрес публикации» не показывает — не несёт его и форма");
         // А на оси текущего соединения состав другой — это и была беда.
@@ -8542,11 +8418,9 @@ mod tests {",
     /// чем поле без действия.
     #[test]
     fn the_card_shows_a_publication_switch_only_where_the_base_is_here() {
-        // `mode: "tunnel"` — явно, тем же доводом, что у соседних тестов
-        // `shown_fields`/`base_fields_note`: умолчание `Connection::default()`
-        // — `mode = "local"`, и `publication_switch_label` с круга починки 1
-        // задачи 12 читает `base_is_here()`, а не сырое поле.
-        let there = Connection { base_here: false, mode: "tunnel".into(), ..Default::default() };
+        // `publication_switch_label` с круга починки 1 задачи 12 читает `base_is_here()`, а не сырое поле; с 6.4 ось одна, и
+        // «база на том компьютере» — ровно `base_here: false`.
+        let there = Connection { base_here: false, ..Default::default() };
         assert_eq!(publication_switch_label(&there), None, "базы здесь нет — публиковать нечего");
         // Слова спрашиваются у СЛОВАРЯ, а не выписаны здесь. Своя копия стояла тут до 6.12 и ровно тем и кончилась: закон окна
         // потребовал законных слов публикации («программа публикует сама» вместо кухонного «коннектора»), правка легла в словарь —
@@ -8557,7 +8431,7 @@ mod tests {",
         assert_eq!(publication_switch_label(&here), Some(webserver_answer.0));
         let auto = Connection { base_here: true, publication: "auto".into(), ..Default::default() };
         assert_eq!(publication_switch_label(&auto), Some(auto_answer.0));
-        // Порядок в паре — «слова, значение», как у соседей по словарю (`LOCAL_ANSWER`, `onboarding_answers`; Minor 2 ревью всей
+        // Порядок в паре — «слова, значение», как у соседей по словарю (`topology_answers`, `onboarding_answers`; Minor 2 ревью всей
         // ветки). Переворот пары ловится этой же строкой: перевёрнутый словарь отдаст сюда слова, а не `auto`/`webserver`.
         // Сами значения в toml неизменны — их читает `Cfg::base_url` и проверяет `Connection::validate`.
         assert_eq!(link::publication_answers().map(|(_, value)| value), ["auto", "webserver"]);
@@ -8565,10 +8439,7 @@ mod tests {",
 
     #[test]
     fn the_publication_address_shows_only_where_the_base_is() {
-        // `mode: "tunnel"` — явно, тем же доводом, что у
-        // `fields_follow_the_topology_of_the_connection`: иначе умолчание
-        // `mode = "local"` само накладывает защиту показа задачи 12.
-        let there = Connection { base_here: false, mode: "tunnel".into(), publication: "webserver".into(), ..Default::default() };
+        let there = Connection { base_here: false, publication: "webserver".into(), ..Default::default() };
         assert!(!shown_fields(&there).contains(&"base_url"), "публикация — поле конца с базой");
     }
 
@@ -8577,7 +8448,7 @@ mod tests {",
     /// Пустое говорит о себе само (закон окна 5), а поля, которых нет, не показываются вовсе (закон 3).
     #[test]
     fn a_card_whose_base_is_elsewhere_shows_no_base_fields_and_says_nothing_extra() {
-        let there = Connection { base_here: false, mode: "tunnel".into(), ..Default::default() };
+        let there = Connection { base_here: false, ..Default::default() };
         let shown = shown_fields(&there);
         for field in ["base_path", "db_user", "db_password", "base_url"] {
             assert!(!shown.contains(&field), "{field}: поля базы у такой карточки нет");
@@ -8636,16 +8507,13 @@ mod tests {",
 
     #[test]
     fn the_address_field_belongs_to_the_webserver_mode_only() {
-        let tunnel_web = Connection { mode: "tunnel".into(), publication: "webserver".into(), ..Connection::default() };
-        assert!(shown_fields(&tunnel_web).contains(&"base_url"));
-        let local_web = Connection { mode: "local".into(), publication: "webserver".into(), ..Connection::default() };
-        assert!(shown_fields(&local_web).contains(&"base_url"));
-        let tunnel_auto = Connection { mode: "tunnel".into(), ..Connection::default() };
-        assert!(!shown_fields(&tunnel_auto).contains(&"base_url"));
-        let local_auto = Connection { mode: "local".into(), ..Connection::default() };
-        assert!(!shown_fields(&local_auto).contains(&"base_url"));
-        // Прежнее правило не тронуто: адрес среды прячется в локальном режиме.
-        assert!(!shown_fields(&local_auto).contains(&"server"));
+        // Пар было четыре — по режиму и публикации; режима не стало (задача 6.4), и адрес решает одна публикация.
+        let web = Connection { publication: "webserver".into(), ..Connection::default() };
+        assert!(shown_fields(&web).contains(&"base_url"));
+        let auto = Connection::default();
+        assert!(!shown_fields(&auto).contains(&"base_url"));
+        // Полей среды разработки нет ни у кого: среда уехала 11.11.
+        assert!(!shown_fields(&auto).contains(&"server"));
     }
 
     #[test]
@@ -8661,16 +8529,16 @@ mod tests {",
 
     #[test]
     fn changing_a_hidden_field_does_not_enable_save() {
-        let saved = Connection { mode: "local".into(), publication: "auto".into(), ..Connection::default() };
+        let saved = Connection { publication: "auto".into(), ..Connection::default() };
         // «Адрес публикации» правится, но при `publication = "auto"` в окне его нет и ни на что он не влияет —
         // «Сохранить» молчит. Прежде ту же мысль держали поля среды; их больше нет (11.11).
         let edited = Connection { base_url: "http://localhost/UNF".into(), ..saved.clone() };
-        assert!(!fields_differ(&edited, &saved, "local", "auto"));
+        assert!(!fields_differ(&edited, &saved, "auto"));
         // А при «база уже опубликована» то же самое — заметная правка.
-        assert!(fields_differ(&edited, &saved, "local", "webserver"));
+        assert!(fields_differ(&edited, &saved, "webserver"));
         // Видимое поле включает «Сохранить» в любом случае.
         let moved = Connection { project: "D:\\other\\Buh".into(), ..saved.clone() };
-        assert!(fields_differ(&moved, &saved, "local", "auto"));
+        assert!(fields_differ(&moved, &saved, "auto"));
     }
 
     fn facts(ahead: &str, changed: usize) -> crate::project::Facts {
@@ -8935,11 +8803,10 @@ mod tests {",
     /// ставит его явно.
     /// Первый довод — где база (задача 6.4): слова о том, кто кому звонит, в карточке больше нет, и звонящей её делает ровно то,
     /// что база на другом компьютере.
-    fn ui_for(base_here: bool, mode: &str, up: bool) -> Shown {
+    fn ui_for(base_here: bool, up: bool) -> Shown {
         let mut ui = Ui::for_test();
         ui.cfg = cfg_with(&["Ромашка"]);
         ui.cfg.current_mut().base_here = base_here;
-        ui.cfg.current_mut().mode = mode.into();
         let mut d = LinkData::new(None);
         d.link = if up { State::Up { since: Instant::now() } } else { State::Off };
         (ui, d, EnrollmentData::default())
@@ -8970,7 +8837,7 @@ mod tests {",
     #[test]
     fn the_window_says_not_ready_in_the_shared_words() {
         crate::gui::in_app_with(
-            |ui| *ui = ui_for(false, "tunnel", false).0,
+            |ui| *ui = ui_for(false, false).0,
             |cx| {
                 assert!(cx.global::<Ui>().peer.is_none(), "узла нет — это и есть проверяемая щель");
                 dial_card(cx, "Ромашка", "кодик");
@@ -8986,7 +8853,7 @@ mod tests {",
     /// тогда, когда причина не правится полем с этого экрана (комплект, платформа, срок).
     #[test]
     fn a_missing_field_keeps_the_button_alive_and_names_what_is_missing() {
-        let (mut ui, mut d, ..) = ui_for(true, "local", false);
+        let (mut ui, mut d, ..) = ui_for(true, false);
         ui.cfg.current_mut().base_path = String::new();
         // Замок заперт — но заперт ИМЕННО полем.
         d.gate = Some("не указана база".into());
@@ -9016,18 +8883,17 @@ mod tests {",
 
     #[test]
     fn the_label_follows_the_subjects_role() {
-        assert_eq!(main_of(&ui_for(false, "tunnel", false), "", Dirty::No).label, "Подключиться");
-        assert_eq!(main_of(&ui_for(true, "local", true), "", Dirty::No).label, "Выключить");
-        assert_eq!(main_of(&ui_for(true, "local", false), "", Dirty::No).label, "Включить");
+        assert_eq!(main_of(&ui_for(false, false), "", Dirty::No).label, "Подключиться");
+        assert_eq!(main_of(&ui_for(true, true), "", Dirty::No).label, "Выключить");
+        assert_eq!(main_of(&ui_for(true, false), "", Dirty::No).label, "Включить");
         // Правка важнее — её потеря дороже, чем недосказанное состояние связи.
-        assert_eq!(main_of(&ui_for(false, "tunnel", false), "", Dirty::Fields).label, "Сохранить", "правка важнее: её потеря дороже");
-        // Принимающему подключаться не к кому, зато код — его действие
-        // (задача 7): кнопка не заперта и не объясняет, почему ничего не
-        // будет, а выдаёт настоящий код. Место подписи в порядке разрешения
-        // спека называет прямо: «Подключиться» → «Выдать код».
-        let b = main_of(&ui_for(true, "tunnel", false), "", Dirty::No);
-        assert_eq!(b.label, "Выдать код");
-        assert_eq!(b.act, Some(LinkAct::ShowCode));
+        assert_eq!(main_of(&ui_for(false, false), "", Dirty::Fields).label, "Сохранить", "правка важнее: её потеря дороже");
+        // У карточки с базой здесь главное действие — выключатель доступа к 1С (задача 6.4: прежняя принимающая со второй
+        // стороной и «всё на одной машине» — одна карточка, и подвал у неё один). Код — действие карточки, и живёт оно под полем
+        // кода (`Accepting::reissue`), а не в подвале: порядок подписей подвала — «Подключиться» → «Сохранить».
+        let b = main_of(&ui_for(true, false), "", Dirty::No);
+        assert_eq!(b.label, "Включить");
+        assert_eq!(b.act, Some(LinkAct::Toggle));
         assert_eq!(b.why, None, "у настоящего действия объяснять нечего");
     }
 
@@ -9113,11 +8979,11 @@ mod tests {",
     /// живут тесты главной кнопки: роль/режим/связь `link_menu` читает ровно
     /// так же, как `main_button`.
     fn ui_link_connected() -> Shown {
-        ui_for(false, "tunnel", true)
+        ui_for(false, true)
     }
 
     fn ui_link_accept_waiting() -> Shown {
-        ui_for(true, "tunnel", false)
+        ui_for(true, false)
     }
 
     /// Корневая находка осмотра 10.11: правый слот подвала означал три разные
@@ -9135,13 +9001,11 @@ mod tests {",
         let mut uis = Vec::new();
         // Нераспознанного значения в этом переборе больше нет: настройки, в которой его можно написать, не существует (задача 6.4).
         for base_here in [false, true] {
-            for mode in ["local", "tunnel"] {
-                for up in [false, true] {
-                    uis.push(ui_for(base_here, mode, up));
-                    let mut locked = ui_for(base_here, mode, up);
-                    locked.1.gate = Some("не задан пользователь базы".to_string());
-                    uis.push(locked);
-                }
+            for up in [false, true] {
+                uis.push(ui_for(base_here, up));
+                let mut locked = ui_for(base_here, up);
+                locked.1.gate = Some("не задан пользователь базы".to_string());
+                uis.push(locked);
             }
         }
         for (ui, d, ..) in uis {
@@ -9171,8 +9035,8 @@ mod tests {",
     #[test]
     fn a_locked_gate_leaves_the_foot_slot_empty_in_both_modes() {
         let why = "не задан пользователь базы";
-        for (base_here, mode) in [(true, "local"), (false, "tunnel")] {
-            let (ui, mut d, mut e) = ui_for(base_here, mode, false);
+        for base_here in [true, false] {
+            let (ui, mut d, mut e) = ui_for(base_here, false);
             d.gate = Some(why.to_string());
             // Зовущей карточке замок прячет кнопку лишь тогда, когда та сторона её УЖЕ помнит: только там «Подключиться» значит
             // «поднять сеанс», а сеанс этим замком и заперт. Пока партнёра нет, «Подключиться» значит «по коду» — зачисление по каналу
@@ -9183,14 +9047,14 @@ mod tests {",
                 e.partners.push((card, iroh::SecretKey::generate().public()));
             }
             let b = main_button(&ui, &d, &e, "", Dirty::No);
-            assert_eq!(b.label, "", "замок не даёт включить — предлагать нечего, {mode}");
+            assert_eq!(b.label, "", "замок не даёт включить — предлагать нечего, база здесь {base_here}");
             assert_eq!(b.act, None);
             assert_eq!(b.subject, ui.cfg.current().name, "предмет остаётся: по нему работает меню «…»");
         }
 
         // Включено — замок не держит выключение: ветка не трогается, кнопка
         // остаётся действием (`switch_locked`, тот же довод).
-        let mut already_on = ui_for(true, "local", true);
+        let mut already_on = ui_for(true, true);
         already_on.1.gate = Some(why.to_string());
         let b = main_of(&already_on, "", Dirty::No);
         assert_eq!(b.act, Some(LinkAct::Toggle), "уже включено — выключить можно всегда");
@@ -9253,8 +9117,10 @@ mod tests {",
                 assert!(!acts.contains(&code), "код живёт на кнопке подвала и в карточке, а не в меню: {acts:?}");
             }
         }
-        // А на кнопке подвала он остаётся: органа не лишились, лишились третьего.
-        assert_eq!(main_of(&ui_link_accept_waiting(), "", Dirty::No).act, Some(LinkAct::ShowCode));
+        // А в карточке он остаётся — кнопкой под полем кода (с 6.4; прежде — кнопкой подвала): органа не лишились, лишились третьего.
+        let c = ui_link_accept_waiting().0.cfg.current().clone();
+        let b = accepting_block(&c, None, Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        assert_eq!(b.reissue.map(|(_, act)| act), Some(LinkAct::ShowCode));
     }
 
     /// Звонящая карточка, текущая, не подключена — говорящее имя вместо
@@ -9264,7 +9130,7 @@ mod tests {",
     /// ведущего, отложенная до последней задачи нарочно, чтобы ревью задач
     /// 1–6 обсуждало дело, а не имя.
     fn ui_current_card() -> Shown {
-        ui_for(false, "tunnel", false)
+        ui_for(false, false)
     }
 
     /// Две карточки в списке, предмет теста — ВТОРАЯ, чужая текущему
@@ -9388,8 +9254,9 @@ mod tests {",
     /// лишний пункт).
     #[test]
     fn the_menu_of_a_card_ends_with_delete_and_the_whole_list_is_pinned() {
-        assert_eq!(menu_labels(&ui_current_card().0), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
-        // Нетекущая принимающая карточка несёт свой код, своё «Пустить агента» и ничего про связь
+        // Текущая карточка прибора — с базой на том компьютере (`ui_current_card`): агента к чужой базе не пускают, и пункта нет.
+        assert_eq!(menu_labels(&ui_current_card().0), vec!["Переименовать", "Удалить соединение"]);
+        // Нетекущая принимающая карточка несёт своё «Пустить агента» и ничего про связь
         // (спека 4 ревью задач 6 и 7; про агента — задача 5 работы 7.12).
         assert_eq!(menu_labels_of(&ui_other_card(), "Василёк"), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
     }
@@ -9523,7 +9390,8 @@ mod tests {",
     fn the_empty_link_tab_has_no_question_only_the_two_answers() {
         let mut cfg = cfg_with(&["Ромашка"]);
         cfg.connections.clear();
-        assert_eq!(body_shape(&link_body(&cfg, &no_states, "")), vec!["вопрос", "ответ:dial", "ответ:accept"]);
+        // Ответы — о месте базы (задача 6.4), и значения их — слова оси (`link::BASE_HERE_ANSWER`/`BASE_THERE_ANSWER`).
+        assert_eq!(body_shape(&link_body(&cfg, &no_states, "")), vec!["вопрос", "ответ:true", "ответ:false"]);
         assert_eq!(ONBOARDING_ASK, "Соединений пока нет.");
         assert!(!ONBOARDING_ASK.contains('?') && !ONBOARDING_ASK.contains("Кто кому"), "{ONBOARDING_ASK}");
     }
@@ -9568,7 +9436,13 @@ mod tests {",
     /// иначе отметка вернулась бы «заодно», считаемая уже от чего попало.
     #[test]
     fn a_row_says_its_state_and_its_marks_in_one_line() {
-        let cfg = cfg_with(&["Ромашка", "Василёк"]);
+        let mut cfg = cfg_with(&["Ромашка", "Василёк"]);
+        // Обе карточки — с базой на том компьютере: у таких слова о СВЯЗИ («не подключено»), а у карточки с базой здесь — о
+        // слушателях («выключено»); проба про отметки, и слово связи ей нужно таким, каким его пишет `link::row` (задача 6.4:
+        // прежде это различал ключ `mode`). Обе в одном роде — иначе список начался бы подписью рода, а не строкой.
+        for c in &mut cfg.connections {
+            c.base_here = false;
+        }
         let Some(Body::Row(r, _, _)) = link_body(&cfg, &no_states, "").into_iter().next() else {
             panic!("первым элементом тела обязана быть строка соединения")
         };
@@ -9593,13 +9467,23 @@ mod tests {",
     /// возвращается: искать его в подписи и в подсказке.
     #[test]
     fn the_accept_button_gives_a_real_code_instead_of_explaining_its_absence() {
-        let b = main_of(&ui_link_accept_waiting(), "", Dirty::No);
-        assert_eq!(b.act, Some(LinkAct::ShowCode), "у принимающей карточки действие есть — кнопка не заперта");
-        assert_eq!(b.label, "Выдать код");
-        assert_eq!(b.why, None, "объяснять нечего: кнопка делает дело");
+        // **Кнопка кода с 6.4 стоит под полем кода, а не в подвале**: подвал у карточки с базой здесь занят выключателем доступа к
+        // 1С (прежняя карточка «всё на одной машине» и принимающая со второй стороной — одна карточка). Утверждение то же: у
+        // принимающей карточки есть настоящее действие выдачи, и оно не заперто и ничего не объясняет.
+        let (ui, d, e) = ui_link_accept_waiting();
+        let c = ui.cfg.current().clone();
+        let b = accepting_block(&c, None, Some(&[]), &Agents::default()).expect("база здесь — блок есть");
+        let (label, act) = b.reissue.expect("у принимающей карточки действие выдачи есть — кнопка не пропала");
+        assert_eq!(act, LinkAct::ShowCode);
+        assert_eq!(label, ISSUE);
+        assert_eq!(b.code_note, None, "объяснять нечего: кнопка делает дело");
         for word in ["протокол", "ередайте", "пока нет"] {
-            assert!(!b.label.contains(word), "подпись обещает действие, а не ожидание: {}", b.label);
+            assert!(!label.contains(word), "подпись обещает действие, а не ожидание: {label}");
         }
+        // А подвал — выключатель, и слово на нём про доступ к 1С, не про код.
+        let foot = main_button(&ui, &d, &e, "", Dirty::No);
+        assert_eq!(foot.act, Some(LinkAct::Toggle), "главное действие карточки с базой здесь — доступ к 1С");
+        assert_eq!(foot.label, "Включить");
     }
 
     #[test]
@@ -9624,17 +9508,17 @@ mod tests {",
     /// убраны целиком, а не потеряли ещё один параметр — им больше нечего
     /// возвращать.
     ///
-    /// Пригодная для чистой проверки часть — предмет и кнопка, которые
-    /// подвал показывает на вкладке «Связь» в любом состоянии: `main_button`
-    /// замок (`d.gate`) не читает вовсе — им распоряжается
-    /// `Switch::disabled`/`switch_locked` в самом `render`, отдельно от этой
-    /// функции, — так что запертый переключатель не отбирает ни предмет, ни
-    /// подпись кнопки. Карточка выбрана или список откатился на текущую
-    /// (пустое имя) — предмет и кнопка тоже на месте. Пустой список (когда
-    /// ни предмета, ни кнопки нет вовсе) — отдельный случай, уже проверен
-    /// `an_empty_list_has_no_main_button_at_all` выше.
+    /// Пригодная для чистой проверки часть — предмет, который подвал держит
+    /// на вкладке «Связь» в любом состоянии: карточка выбрана или список
+    /// откатился на текущую (пустое имя) — предмет на месте, и под замком
+    /// тоже. Кнопка под замком — отдельный вопрос, и ответ у него с 6.4
+    /// другой: у карточки с базой здесь на кнопке выключатель, а замок
+    /// запирает именно включение, так что заперто и не включено — слот пуст
+    /// (закон окна 1; до 6.4 на кнопке стоял код, которого замок не касался).
+    /// Пустой список (когда ни предмета, ни кнопки нет вовсе) — отдельный
+    /// случай, уже проверен `an_empty_list_has_no_main_button_at_all` выше.
     #[test]
-    fn the_footer_keeps_subject_and_button_however_the_lock_or_the_selection_stand() {
+    fn the_footer_keeps_its_subject_however_the_lock_or_the_selection_stand() {
         let mut ui = Ui::for_test();
         #[allow(unused_mut)]
         let mut d = LinkData::new(None);
@@ -9650,14 +9534,14 @@ mod tests {",
         let selected = main_button(&ui, &d, &EnrollmentData::default(), "Buh", Dirty::No);
         assert_eq!(selected.subject, "Buh");
 
-        // Замок переключателя этой карточки не касается вовсе: она
-        // принимающая, и на кнопке у неё КОД, а выдача кода замком не
-        // запирается нарочно (`main_button`, ветка «Показать код»: замок про
-        // обслуживание агента, а не про то, кого ещё позвать).
+        // Замок запирает ВКЛЮЧЕНИЕ, а на кнопке у карточки с базой здесь стоит именно оно (с 6.4; прежде — код, которого замок не
+        // касался): заперто и не включено — предлагать нечего, слот пуст, а предмет остаётся (по нему работает меню «…»). Поля
+        // карточки `cfg_with` заполнены, значит и живой кнопки «заполните поле» здесь нет — слот пуст по закону 1.
         d.gate = Some("не задан пользователь базы".to_string());
         let locked = main_button(&ui, &d, &EnrollmentData::default(), "Buh", Dirty::No);
         assert_eq!(locked.subject, selected.subject);
-        assert_eq!(locked.label, selected.label);
+        assert_eq!(locked.label, "", "заперто — предлагать нечего, и слот пуст");
+        assert_eq!(locked.act, None);
     }
 
     /// Вердикт считается по событиям, а не на таймере, значит бывает
@@ -9821,11 +9705,11 @@ mod tests {",
     }
 
     fn accepting_card() -> Connection {
-        Connection { name: "Ромашка".into(), mode: "tunnel".into(), ..Default::default() }
+        Connection { name: "Ромашка".into(), ..Default::default() }
     }
 
     fn dialling_card() -> Connection {
-        Connection { name: "Разработчик".into(), mode: "tunnel".into(), base_here: false, ..Default::default() }
+        Connection { name: "Разработчик".into(), base_here: false, ..Default::default() }
     }
 
     // **Проба про второе поле кода в карточке снята вместе с самим полем** (задача 6.4): вставляла грамоту сторона с агентами,
@@ -9843,7 +9727,7 @@ mod tests {",
     fn a_dialling_card_has_somewhere_to_paste_the_code() {
         let b = dialling_block(&dialling_card(), None).expect("зовущая карточка обязана нести блок кода");
         // Ни своей кнопки, ни прозы: действие живёт в подвале, а что это за поле — говорит его подпись.
-        let foot = main_of(&ui_for(false, "tunnel", false), "", Dirty::No);
+        let foot = main_of(&ui_for(false, false), "", Dirty::No);
         assert_eq!(foot.label, "Подключиться", "и в подвале стоит ровно она");
         assert_eq!(foot.act, Some(LinkAct::Dial), "а делает она то, на что намекает поле рядом: подключается по коду");
         assert!(b.partner.is_none());
@@ -9861,16 +9745,14 @@ mod tests {",
         assert_eq!(b.partner.as_deref(), Some(key.to_string().as_str()));
     }
 
-    /// Блок — только у зовущей и только там, где есть кому звонить: у
-    /// принимающей карточки свой блок (`accepting_block`), а у локальной оба
-    /// конца здесь, и звонить некому. Застрявшая в файле роль `dial` при
-    /// `mode = "local"` не вправе нарисовать поле для кода — та же защита и
-    /// тем же порядком, что у `accepting_block`.
+    /// Блок — только у зовущей: у принимающей карточки свой блок (`accepting_block`). Третьей карточки — «всё на одной машине», у
+    /// которой звонить было некому и застрявшая роль `dial` не вправе была нарисовать поле, — с 6.4 не бывает: ось одна, и база
+    /// на том компьютере значит ровно «звоню туда».
     #[test]
     fn only_the_dialling_card_gets_the_code_field() {
         assert!(dialling_block(&accepting_card(), None).is_none(), "у принимающей свой блок");
-        let stuck_local = Connection { mode: "local".into(), base_here: false, ..Default::default() };
-        assert!(dialling_block(&stuck_local, None).is_none(), "на одной машине звонить некому");
+        let there = Connection { base_here: false, ..Default::default() };
+        assert!(dialling_block(&there, None).is_some(), "база на том компьютере — поле для кода есть");
     }
 
     /// Спека экрана: «У соединения, которое ждёт входящих, в раскрытой
@@ -9965,7 +9847,7 @@ mod tests {",
                 ui.cfg = cfg_with(&["Ромашка", "Лютик"]);
                 // Обе карточки — «всё на одной машине»: база здесь у обеих, и различает их только то, какая ТЕКУЩАЯ.
                 for c in ui.cfg.connections.iter_mut() {
-                    c.mode = "local".into();
+                    c.base_here = true;
                 }
             },
             |cx| {
@@ -10039,7 +9921,6 @@ mod tests {",
                 // База на том компьютере: к чужой базе эта дорога не ведёт вовсе.
                 let there = {
                     let c = cx.global_mut::<Ui>().cfg.current_mut();
-                    c.mode = "tunnel".into();
                     c.base_here = false;
                     c.clone()
                 };
@@ -10073,7 +9954,7 @@ mod tests {",
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg = cfg_with(&["Ромашка"]);
-                ui.cfg.current_mut().mode = "local".into();
+                ui.cfg.current_mut().base_here = true;
             },
             |cx| {
                 let card = cx.global::<Ui>().cfg.current().clone();
@@ -10133,7 +10014,7 @@ mod tests {",
         crate::gui::in_app_with(
             |ui| {
                 ui.cfg = cfg_with(&["Ромашка"]);
-                ui.cfg.current_mut().mode = "local".into();
+                ui.cfg.current_mut().base_here = true;
             },
             |cx| {
                 let card = cx.global::<Ui>().cfg.current().clone();
@@ -10380,30 +10261,10 @@ mod tests {",
     /// это была правда ровно до того дня, когда зачисление пары B появилось
     /// (шаг 5 плана пары B). Слова и отказ сняты вместе с тем, что их
     /// оправдывало.
-    #[test]
-    fn a_card_whose_base_is_elsewhere_issues_a_code_too() {
-        let there = Connection { base_here: false, ..accepting_card() };
-        let b = accepting_block(&there, Some("КОД-СТРОКА"), Some(&[]), &Agents::default()).expect("блок есть");
-        assert_eq!(b.code, Some(Code::Machine("КОД-СТРОКА".into())), "выданный код карточка предлагает передать");
-        assert_eq!(b.code_note, None, "и объяснять, почему кода не будет, больше нечего");
-
-        let (mut ui, d, ..) = ui_for(true, "tunnel", false);
-        ui.cfg.current_mut().base_here = false;
-        let name = ui.cfg.current().name.clone();
-        // Кода в меню нет ни одним пунктом ни у какой карточки (решение владельца 10.11): органов два — блок кода в карточке и
-        // главная кнопка подвала, — и этот тест о втором из них.
-        assert!(!link_menu(&ui, &name, None).iter().any(|(label, _)| label.contains("код")), "{:?}", link_menu(&ui, &name, None));
-        let button = main_button(&ui, &d, &EnrollmentData::default(), &name, Dirty::No);
-        assert!(button.label.contains("код"), "и главная кнопка предлагает выдать: {:?}", button.label);
-
-        // Дверь к выдаче одна, и страж у неё эту карточку ПРОПУСКАЕТ. Дальше
-        // выдача упирается в ключ узла, которого у тестового комплекта нет, —
-        // это уже не отказ стража, а отсутствие машины.
-        let past = crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true));
-        for note in [DIALLING_NO_CODE_NOTE, LOCAL_NO_CODE_NOTE] {
-            assert_ne!(past.as_ref().err().map(String::as_str), Some(note), "страж эту карточку не держит: {past:?}");
-        }
-    }
+    // **Проба «карточка с базой на другом компьютере тоже выдаёт код» СНЯТА** (задача 6.4): она держала принимающую сторону пары
+    // B, которой не существует (замысел, раздел 5: код рождает только владелец базы). Заменяющее утверждение — у карточки с базой
+    // на том компьютере блока кода нет вовсе — стоит в `a_code_for_the_other_machine_goes_to_whoever_can_hand_it_over`, а отказ
+    // стража выдачи такой карточке — в `the_one_door_to_a_code_is_shut_for_every_card_the_window_does_not_let_through`.
 
     // **Проба про карточку с непонятным словом о том, кто кому звонит, снята вместе с самим словом** (задача 6.4): настройки, в
     // которой его можно написать, не существует, и выдумать нераспознанное значение человеку негде.
@@ -10417,18 +10278,16 @@ mod tests {",
     fn the_one_door_to_a_code_is_shut_for_every_card_the_window_does_not_let_through() {
         // Каждая карточка здесь — та, которой окно кода не предлагает, и у
         // каждой свои слова: человек должен прочитать про СВОЙ случай.
-        for (mode, base_here, note) in [
-            // База у ТОЙ стороны: код выдаёт она, этой — вставлять.
-            ("tunnel", false, DIALLING_NO_CODE_NOTE),
-            ("local", true, LOCAL_NO_CODE_NOTE),
-        ] {
-            let (mut ui, _d, ..) = ui_for(base_here, mode, false);
+        // Карточка одна: база у ТОЙ стороны — код выдаёт она, этой вставлять. Второй, «всё на одной машине», с 6.4 нет: карточка с
+        // базой здесь код выдаёт.
+        for (base_here, note) in [(false, DIALLING_NO_CODE_NOTE)] {
+            let (mut ui, _d, ..) = ui_for(base_here, false);
             ui.cfg.current_mut().base_here = base_here;
             let name = ui.cfg.current().name.clone();
             assert_eq!(
                 crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true)),
                 Err(note.to_string()),
-                "«{mode}»/база здесь={base_here}: код выдан карточке, которой окно его не предлагает"
+                "база здесь={base_here}: код выдан карточке, которой окно его не предлагает"
             );
         }
 
@@ -10436,11 +10295,11 @@ mod tests {",
         // подключения, страж пропускает. Дальше выдача упирается в ключ узла,
         // которого у тестового комплекта нет, — и это уже не её отказ, а
         // отсутствие машины; проверяется поэтому, что отказ НЕ от стража.
-        let (mut ui, _d, ..) = ui_for(true, "tunnel", false);
+        let (mut ui, _d, ..) = ui_for(true, false);
         ui.cfg.current_mut().base_here = true;
         let name = ui.cfg.current().name.clone();
         let past = crate::gui::in_app_with(|fresh| *fresh = ui, |cx| issue_code(cx, &name, true));
-        for note in [DIALLING_NO_CODE_NOTE, LOCAL_NO_CODE_NOTE] {
+        for note in [DIALLING_NO_CODE_NOTE] {
             assert_ne!(past.as_ref().err().map(String::as_str), Some(note), "принимающую карточку с базой здесь страж пропускает");
         }
     }
@@ -10451,45 +10310,33 @@ mod tests {",
     fn a_card_without_a_code_yet_says_how_to_get_one() {
         let b = accepting_block(&accepting_card(), None, Some(&[]), &Agents::default()).expect("блок есть и без кода");
         assert_eq!(b.code, None);
-        assert_eq!(b.code_note, None, "кода ещё нет — и слов об этом тоже: кнопка подвала называет себя сама");
+        assert_eq!(b.code_note, None, "кода ещё нет — и слов об этом тоже: кнопка под полем называет себя сама");
+        assert_eq!(b.reissue, Some((ISSUE, LinkAct::ShowCode)), "а выдаёт первый код кнопка под полем (задача 6.4)");
         assert_eq!(b.enrolled, "");
         assert!(b.parties.is_empty());
     }
 
-    /// Кода ДЛЯ ВТОРОЙ МАШИНЫ не бывает у того, кому его неоткуда взять и некому дать: у локальной карточки нет той стороны вовсе.
-    /// Застрявшее в файле `base_here = true` при `mode = "local"` его не рисует: та же защита, что у `shown_fields`.
-    ///
     /// **Код выдаёт владелец базы, и только он** (замысел, раздел 5). Карточка с базой ЗДЕСЬ код имеет, с базой на той стороне —
     /// вставляет. Третьего случая не бывает: прежде им была карточка, которая звонит, имея базу у себя, и сочетания этого не
-    /// существует (задача 6.4).
+    /// существует (задача 6.4). Не стало и карточки «всё на одной машине», у которой кода для второй машины не рисовали вовсе: она
+    /// держалась ключом `mode`, а без него карточка с базой здесь, которой код пока не выдан, и есть «одна машина» — выдаст, и
+    /// станет парой.
     ///
-    /// **А блок разрешений есть у обеих карточек с базой здесь, и это правка задачи 5 работы 7.12.** Он не про один код: в нём живут
-    /// агенты, а их пускает любая карточка, у которой база ЗДЕСЬ (решение владельца 7.12). Проверяется поэтому не «блока нет», а
-    /// «кода в блоке нет»: первое было бы прежним утверждением, которое как раз и прятало от человека весь круг знакомства с агентом.
+    /// **А блок разрешений есть у всякой карточки с базой здесь, и это правка задачи 5 работы 7.12.** Он не про один код: в нём живут
+    /// агенты, а их пускает любая карточка, у которой база ЗДЕСЬ (решение владельца 7.12).
     #[test]
     fn a_code_for_the_other_machine_goes_to_whoever_can_hand_it_over() {
-        // Карточка со второй стороной и базой ЗДЕСЬ: код у неё есть, и перевыпуск тоже.
-        let owner = Connection { mode: "tunnel".into(), ..Default::default() };
+        // База ЗДЕСЬ: код у карточки есть, и перевыпуск тоже.
+        let owner = Connection::default();
         let hers = accepting_block(&owner, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
         assert!(hers.code.is_some(), "владелец базы выдаёт код: без него стороне неоткуда взять право");
         assert_eq!(hers.code_note, None, "и причины «кода не будет» у неё нет вовсе");
-        // «Всё на одной машине»: второй стороны нет вовсе — ни кода, ни перевыпуска.
-        let alone = Connection { mode: "local".into(), ..Default::default() };
-        let b = accepting_block(&alone, Some("КОД"), Some(&[]), &Agents::default()).expect("база здесь — блок есть");
-        assert_eq!(b.code, None, "на одной машине кода для второй машины не рисуют");
-        assert_eq!(b.reissue, None, "и перевыпускать ей нечего");
-        // Слова говорятся ТОЛЬКО там, где у карточки нет поля вставки (Important 3 ревью): у зовущей они стояли бы прямо над тем
-        // полем, о котором рассказывают, — то есть объясняли бы словами орган, стоящий ниже.
-        //
-        // У карточки «всё на одной машине» слов НЕТ ВОВСЕ: их место занял адрес петли, который человек копирует
-        // (владелец 8.12 — «убрать эту страшилку, вместо неё адрес»). Объяснение отсутствия не давало ему ничего.
-        assert_eq!(b.code_note, None, "и причины ей не говорят: на её месте стоит адрес петли");
-        assert_eq!(dialling_block(&alone, None).is_some(), pastes_a_code(&alone), "мера про поле вставки одна");
+        assert_eq!(dialling_block(&owner, None).is_some(), pastes_a_code(&owner), "мера про поле вставки одна");
         // Подпись поля вставки — та же, что у поля выдачи того же вида: двух литералов на одно слово не бывает.
         assert_eq!(Code::MACHINE_LABEL, Code::Machine(String::new()).label());
         // А база на ТОМ компьютере у зовущей карточки — ни кода, ни агентов, ни блока: пускать к чужой базе нельзя никого
         // (решение владельца «только владелец базы пускает»), и предлагать тут нечего.
-        let there = Connection { mode: "tunnel".into(), base_here: false, ..Default::default() };
+        let there = Connection { base_here: false, ..Default::default() };
         assert!(accepting_block(&there, Some("КОД"), Some(&[]), &Agents::default()).is_none());
     }
 
@@ -10499,33 +10346,31 @@ mod tests {",
     /// Хозяин той базы разрешал ЭТОЙ МАШИНЕ, а не произвольному устройству её владельца, и путать одно с другим нельзя. Поэтому у
     /// карточки с базой на другом компьютере действия нет ВОВСЕ — не запертым пунктом (закон окна 1 и 7: предлагать нечего — слот пуст).
     ///
-    /// Ось спрашивается в одном месте (`cfg::Combo::base_is_here`), и тест гонит ВСЕ сочетания, а не одно интересное: вторая
-    /// мера на этот вопрос — главный разряд дефектов этой ветки.
+    /// Ось спрашивается в одном месте (`Connection::base_is_here`), и тест гонит ОБА её значения, а не одно интересное: вторая
+    /// мера на этот вопрос — главный разряд дефектов этой ветки. (Сочетаний было три; «всё на одной машине» снято с ключом `mode`.)
     #[test]
     fn letting_an_agent_in_is_offered_only_where_the_base_is_here() {
-        // сочетание, режим, база здесь, предлагается ли действие
-        let table = [
-            (cfg::Combo::Alone, "local", true, true),
-            (cfg::Combo::AcceptBaseHere, "tunnel", true, true),
-            (cfg::Combo::DialBaseThere, "tunnel", false, false),
-        ];
-        for (combo, mode, base_here, offered) in table {
-            let (mut ui, d, ..) = ui_for(base_here, mode, false);
-            ui.cfg.current_mut().base_here = base_here;
+        // база здесь → предлагается ли действие
+        for (base_here, offered) in [(true, true), (false, false)] {
+            let (ui, d, ..) = ui_for(base_here, false);
             let name = ui.cfg.current().name.clone();
-            assert_eq!(cfg::Combo::of(ui.cfg.current()), combo, "прибор теста собрал не то сочетание: {mode}/{base_here}");
+            assert_eq!(ui.cfg.current().base_is_here(), base_here, "прибор теста собрал не ту карточку: {base_here}");
             let menu = link_menu(&ui, &name, None);
             assert_eq!(
                 menu.iter().any(|(label, act)| *act == LinkAct::LetAgentIn && *label == LET_AGENT_IN),
                 offered,
-                "{combo:?}: {menu:?}"
+                "база здесь {base_here}: {menu:?}"
             );
             // Ни одного ДРУГОГО органа про агента там, где действия нет: ни запертого пункта, ни слов о том, почему нельзя.
             if !offered {
-                assert!(!menu.iter().any(|(label, _)| label.contains("гент")), "{combo:?}: {menu:?}");
+                assert!(!menu.iter().any(|(label, _)| label.contains("гент")), "база здесь {base_here}: {menu:?}");
             }
             // И на главной кнопке его нет ни у кого: главное действие карточки одно, а это — прочее (закон окна о подвале).
-            assert_ne!(main_button(&ui, &d, &EnrollmentData::default(), &name, Dirty::No).act, Some(LinkAct::LetAgentIn), "{combo:?}");
+            assert_ne!(
+                main_button(&ui, &d, &EnrollmentData::default(), &name, Dirty::No).act,
+                Some(LinkAct::LetAgentIn),
+                "база здесь {base_here}"
+            );
         }
     }
 
@@ -10554,7 +10399,7 @@ mod tests {",
         use crate::enroll::{About, Decision, Request};
         let key = a_key(3);
         let short = crate::enroll::short_key(&key.to_string());
-        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
+        let alone = Connection { name: "Ромашка".into(), ..Default::default() };
         let agents = Agents { waiting: Some(key), ..Default::default() };
         let b = accepting_block(&alone, None, Some(&[]), &agents).expect("блок есть");
         let [AgentRow::Waiting { key: shown, text }] = &b.agents[..] else {
@@ -10630,7 +10475,7 @@ mod tests {",
         let request = crate::enroll::Request { who: crate::enroll::Who::Peer(key), about: crate::enroll::About::Guest };
 
         // Карточка «всё на одной машине»: база здесь, текущая. К ней агент и приходит.
-        let (ui, d, en) = ui_for(true, "local", false);
+        let (ui, d, en) = ui_for(true, false);
         let name = ui.cfg.current().name.clone();
         assert!(!enroll_facts(&ui, &d, &en, &name).agent_waiting, "до стука признака нет");
         en.waiting.take(crate::gui::Pending::new(request, tx));
@@ -10655,7 +10500,7 @@ mod tests {",
         assert!(!block.agents[0].has_button(), "а кнопки у неё быть не должно: действие живёт в подвале");
 
         // Карточка с ЧУЖОЙ базой стук не поднимает и кнопки не получает: к чужой базе агента не пускают вовсе.
-        let (mut there, there_d, there_en) = ui_for(true, "tunnel", false);
+        let (mut there, there_d, there_en) = ui_for(true, false);
         there.cfg.current_mut().base_here = false;
         let name = there.cfg.current().name.clone();
         let (tx, _rx2) = tokio::sync::oneshot::channel();
@@ -10690,7 +10535,7 @@ mod tests {",
     #[test]
     fn a_guest_stands_in_the_allowed_list_as_an_agent() {
         let (idle, busy) = (a_key(4), a_key(5));
-        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
+        let alone = Connection { name: "Ромашка".into(), ..Default::default() };
         let agents = Agents {
             allowed: vec![crate::guests::Guest { key: idle, since: 1 }, crate::guests::Guest { key: busy, since: 2 }],
             live: vec![busy],
@@ -10730,7 +10575,7 @@ mod tests {",
         let now = SystemTime::now();
         // Через приложение: снимок кладёт дорога, которая ПИШЕТ, а значит просит `cx`.
         crate::gui::in_app_with(
-            |ui| *ui = ui_for(true, "local", false).0,
+            |ui| *ui = ui_for(true, false).0,
             |cx| {
                 let d = LinkData::new(None);
                 let card = cx.global::<Ui>().cfg.current().id();
@@ -10778,7 +10623,7 @@ mod tests {",
     fn the_field_holds_the_invitation_not_the_credential_of_an_approved_client() {
         let now = SystemTime::now();
         crate::gui::in_app_with(
-            |ui| *ui = ui_for(true, "local", false).0,
+            |ui| *ui = ui_for(true, false).0,
             |cx| {
                 let d = LinkData::new(None);
                 let card = cx.global::<Ui>().cfg.current().id();
@@ -10817,7 +10662,7 @@ mod tests {",
     fn a_nameless_client_gets_no_made_up_name_in_the_list() {
         let now = SystemTime::now();
         crate::gui::in_app_with(
-            |ui| *ui = ui_for(true, "local", false).0,
+            |ui| *ui = ui_for(true, false).0,
             |cx| {
                 let d = LinkData::new(None);
                 let card = cx.global::<Ui>().cfg.current().id();
@@ -10875,9 +10720,13 @@ mod tests {",
         // перевыпустить его есть чем, какой бы вид ни стоял в поле. Прежде кнопка считалась от показанного `Code`, и «Пустить
         // агента» уносило её с собой: в подвале при живом коде пусто, и перевыпустить его становилось нечем до перезапуска.
         let shown = |a: &Agents, code| accepting_block(&card, code, Some(&[]), a).expect("блок есть");
-        assert_eq!(shown(&agent, Some("КОД-МАШИНЫ")).reissue, Some("Выдать новый код"), "код машины в поле — подпись без вида");
+        assert_eq!(
+            shown(&agent, Some("КОД-МАШИНЫ")).reissue,
+            Some((REISSUE, LinkAct::NewCode)),
+            "код машины в поле — подпись без вида, дело — перевыпуск"
+        );
         let under_agent = shown(&asked_agent, Some("КОД-МАШИНЫ")).reissue;
-        assert_eq!(under_agent, Some("Выдать новый код подключения"), "в поле код агента — кнопка обязана назвать вид");
+        assert_eq!(under_agent, Some((REISSUE_MACHINE, LinkAct::NewCode)), "в поле код агента — кнопка обязана назвать вид");
         assert!(under_agent.is_some(), "иначе живой код подключения нечем перевыпустить, кроме перезапуска");
         // Вид на кнопке назван теми же словами, что на поле: разные слова для одного предмета на одном экране — отдельная порода ляпа.
         assert!(
@@ -10885,30 +10734,31 @@ mod tests {",
             "кнопка и поле зовут один вид по-разному: «{REISSUE_MACHINE}» против «{}»",
             Code::MACHINE_LABEL
         );
-        // Кода машины нет вовсе — перевыпускать нечего, и выдаёт первый код главная кнопка подвала.
-        assert_eq!(shown(&agent, None).reissue, None, "пока кода нет, вторая кнопка предлагала бы дело подвала");
+        // Кода машины нет вовсе — перевыпускать нечего, и та же кнопка выдаёт ПЕРВЫЙ код (задача 6.4: подвал у карточки с базой
+        // здесь занят выключателем, и другой дороги к первому коду из окна нет).
+        assert_eq!(shown(&agent, None).reissue, Some((ISSUE, LinkAct::ShowCode)), "пока кода нет, кнопка под полем его выдаёт");
 
-        // А карточке, у которой база на ТОМ компьютере, код агента не показывают даже когда дверь стоит ради соседней карточки:
-        // пускать агента она не вправе, и показать ему код значило бы пригласить в чужую базу.
+        // А у карточки, у которой база на ТОМ компьютере, блока нет вовсе (задача 6.4): ни кода агента, ни агентских строк —
+        // пускать агента она не вправе, и показать ему код значило бы пригласить в чужую базу. Прежде такая карточка была
+        // принимающей стороной пары B и блок несла.
         let there = Connection { base_here: false, ..accepting_card() };
-        let b = accepting_block(&there, None, Some(&[]), &asked_agent).expect("блок есть");
-        assert_eq!(b.code, None, "кода агента у чужой базы не бывает");
-        assert!(b.agents.is_empty(), "и агентских строк тоже: разрешать ей некого");
+        assert!(accepting_block(&there, None, Some(&[]), &asked_agent).is_none(), "у чужой базы ни кода, ни агентов, ни блока");
     }
 
-    /// Задача 5 работы 7.12, шаг 1: карточке «всё на одной машине» группа разрешений нужна, и до этой работы её не было вовсе
-    /// (`Combo::Alone` входящих не ждёт, `accepting_block` отдавала `None`).
+    /// Задача 5 работы 7.12, шаг 1: карточке с базой здесь, которой ещё не выдан код («всё на одной машине»), группа разрешений
+    /// нужна, и до этой работы её не было вовсе (сочетание «одна машина» входящих не ждало, `accepting_block` отдавала `None`).
+    /// С 6.4 такая карточка — обычная карточка с базой здесь (ключ `mode` снят), и группа у неё по праву.
     ///
     /// Своего места агенту не заводят (решение владельца: «ты хочешь изобрести велосипед?») — значит показать его можно только
-    /// здесь, и без этой группы человек с карточкой «всё на одной машине» не увидел бы ни кода агента, ни его стука, ни отзыва.
+    /// здесь, и без этой группы человек не увидел бы ни кода агента, ни его стука, ни отзыва.
     #[test]
     fn the_single_machine_card_has_a_place_for_agents() {
-        let alone = Connection { name: "Ромашка".into(), mode: "local".into(), ..Default::default() };
-        assert_eq!(cfg::Combo::of(&alone), cfg::Combo::Alone, "тест про сочетание 1, а оно получилось другим");
+        let alone = Connection { name: "Ромашка".into(), ..Default::default() };
+        assert!(alone.base_is_here(), "тест про карточку с базой здесь, а она получилась другой");
         let groups = card_view(&alone, cfg::shown_fields(&alone), accepting_block(&alone, None, Some(&[]), &Agents::default()), None);
         assert!(
             groups.iter().any(|g| matches!(g, Group::Accepting(_))),
-            "группе разрешений в карточке «всё на одной машине» быть обязано: больше агента показать негде"
+            "группе разрешений в карточке с базой здесь быть обязано: больше агента показать негде"
         );
     }
 
@@ -10968,7 +10818,7 @@ mod tests {",
     /// за машину целиком: карточку он называет сам (`ask::Ask::event`), и прятать его за выбором строки значило бы терять стук.
     #[test]
     fn a_hanging_request_takes_over_the_window_whatever_is_being_edited() {
-        let (ui, d, en) = ui_for(true, "tunnel", false);
+        let (ui, d, en) = ui_for(true, false);
         let card = ui.cfg.current().name.clone();
         // Приёмник держится живым до конца теста: заявка, на которую отвечать некому, вопроса не ставит (Important 2 ревью) —
         // и это проверяет сосед ниже.
@@ -11016,7 +10866,7 @@ mod tests {",
     /// обещала снятие мёртвой заявки, кода за обещанием не было.
     #[test]
     fn a_request_nobody_can_answer_stops_waiting_on_screen() {
-        let (ui, d, en) = ui_for(true, "tunnel", false);
+        let (ui, d, en) = ui_for(true, false);
         let card = ui.cfg.current().name.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         en.waiting.take(crate::gui::Pending::new(a_waiting_request(ui.cfg.current()), tx));
@@ -11053,7 +10903,7 @@ mod tests {",
     /// сам выбор заявки под диалог — нет.
     #[test]
     fn the_question_passes_over_a_request_whose_talk_has_died() {
-        let (ui, _d, en) = ui_for(true, "tunnel", false);
+        let (ui, _d, en) = ui_for(true, false);
         // Первая в очереди — сторона 4, вторая — сторона 3 (`a_waiting_request`).
         let (first_tx, first_rx) = tokio::sync::oneshot::channel();
         let mut first = a_waiting_request(ui.cfg.current());
@@ -11087,7 +10937,7 @@ mod tests {",
     /// главной: мёртвую строку ни показать, ни скопировать.
     #[test]
     fn a_code_that_died_stops_being_shown_and_stops_meaning_waiting() {
-        let (ui, _d, en) = ui_for(true, "tunnel", false);
+        let (ui, _d, en) = ui_for(true, false);
         let card = ui.cfg.current().name.clone();
         let ticket = crate::ticket::Ticket::issue(a_key(5), None, Vec::new()).unwrap();
         let until = ticket.until;

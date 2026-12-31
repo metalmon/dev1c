@@ -94,7 +94,7 @@ impl<'de> Deserialize<'de> for OnePair {
         match crate::wire::Side::deserialize(d)? {
             crate::wire::Side::WithAgents => Ok(OnePair),
             crate::wire::Side::WithBase => Err(serde::de::Error::custom(
-                "запись о стороне «с базой» (side = \"WithBase\") — такой пары больше нет: звонит тот компьютер, на котором агенты, \
+                "запись о стороне «с базой» (side = \"with_base\") — такой пары больше нет: звонит тот компьютер, на котором агенты, \
                  а зачисляет его владелец базы. Уберите эту запись; подключение заводится заново — код выдаёт владелец базы, а \
                  вставляют его на компьютере с агентами",
             )),
@@ -1224,11 +1224,13 @@ mod tests {
         let key = node_id();
         let record = |side: &str| format!("[[enrolled]]\ncard = \"buh\"\nkey = \"{key}\"\nsays_name = \"Станция\"\n{side}write = false\n");
 
-        let refused = toml::from_str::<BookFile>(&record("side = \"WithBase\"\n")).expect_err("пары B больше нет");
+        // Сторона в файле пишется змеиным словом (`wire::Side` — `rename_all = "snake_case"`), и проба берёт его таким, каким его
+        // писала прежняя сборка: первый прогон ловил здесь отказ разбора о «неизвестном варианте», а не названный новый порядок.
+        let refused = toml::from_str::<BookFile>(&record("side = \"with_base\"\n")).expect_err("пары B больше нет");
         let why = refused.to_string();
         assert!(why.contains("такой пары больше нет") && why.contains("агенты"), "отказ называет новый порядок, а не тип поля: {why}");
 
-        for side in ["", "side = \"WithAgents\"\n"] {
+        for side in ["", "side = \"with_agents\"\n"] {
             let read = toml::from_str::<BookFile>(&record(side)).expect("сторона с агентами — обычное зачисление");
             assert_eq!(read.enrolled.len(), 1, "{side:?}");
             assert_eq!(read.enrolled[0].key, key);
@@ -1237,7 +1239,7 @@ mod tests {
         // И через книгу: файл с такой записью откладывается, а не читается наполовину.
         let d = dir("book-refuses-pair-b");
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(FILE), record("side = \"WithBase\"\n")).unwrap();
+        std::fs::write(d.join(FILE), record("side = \"with_base\"\n")).unwrap();
         let book = Book::open(&d).expect("отвергнутый файл не роняет книгу — он откладывается");
         assert!(book.of(&"buh".into()).is_empty(), "зачисления из отвергнутого файла не читаются");
         assert!(d.join("enrolled.toml.broken").exists(), "файл отложен рядом, чтобы человек прочёл причину и убрал запись");

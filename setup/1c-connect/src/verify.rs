@@ -1585,7 +1585,7 @@ mod tests {
             media_fact(Some("FAT32".into()), "E:\\"),
             base_fact("C:\\нет-такого-каталога-для-теста-one-truth", false),
             db_user_fact(""),
-            undecryptable_fact(&cfg_with_undecryptable("tunnel", &["db_password"])),
+            undecryptable_fact(&cfg_with_undecryptable(&["db_password"])),
             web_server_fact(None, None),
             web_fact(1818, false, false),
             publication_responds_fact("http://x", false, None),
@@ -1628,7 +1628,7 @@ mod tests {
     fn the_set_never_says_it_did_not_check() {
         // Срок уже вышел («остаток» для дорогих фактов — 0), и ни один из
         // них не откатывается к «не проверено»: такого исхода больше нет.
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         assert!(!checks.is_empty());
         assert!(!format!("{checks:?}").contains("не проверено"), "{checks:?}");
@@ -1723,9 +1723,8 @@ mod tests {
         .clone()
     }
 
-    fn test_ctx(mode: &str) -> Ctx {
-        let mut cfg = crate::cfg::filled_for_test();
-        cfg.current_mut().mode = mode.to_string();
+    fn test_ctx() -> Ctx {
+        let cfg = crate::cfg::filled_for_test();
         // Адрес среды задан полем и ведёт на закрытый локально порт: провал
         // мгновенный, как в ops_host::gitea_probe_on_a_closed_port_is_down.
         let sink: common::Sink = std::sync::Arc::new(|_: common::Event| {});
@@ -1763,12 +1762,10 @@ mod tests {
 
     #[test]
     fn every_fact_has_a_name_in_order() {
-        for mode in ["tunnel", "local"] {
-            let ctx = test_ctx(mode);
-            let checks = run(&ctx, PortUse::WeDont);
-            let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
-            assert_eq!(names, order(), "mode {mode}");
-        }
+        let ctx = test_ctx();
+        let checks = run(&ctx, PortUse::WeDont);
+        let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(names, order());
     }
 
     /// Дорогие факты — те, кому `gather` отдаёт остаток общего срока, а не
@@ -1786,7 +1783,7 @@ mod tests {
     /// нему, какой бы группе времени не хватило.
     #[test]
     fn a_short_deadline_drops_no_fact_and_places_cheap_facts_first_in_order() {
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         let names: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
         assert_eq!(names, order(), "короткий срок уронил факт(ы): {names:?}");
@@ -1845,16 +1842,14 @@ mod tests {
     /// набором — тем самым кодом, которым раскладывает настоящий `gather`.
     #[test]
     fn arrange_puts_a_shuffled_set_back_into_the_fixed_order() {
-        for mode in ["tunnel", "local"] {
-            let names = order();
-            // Перемешиваем: разворачиваем набор, а не просто берём его
-            // же порядок — иначе совпадение могло бы быть случайным.
-            let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
-            shuffled.reverse();
-            let arranged = arrange(shuffled, true, true);
-            let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
-            assert_eq!(got, names, "mode {mode}");
-        }
+        let names = order();
+        // Перемешиваем: разворачиваем набор, а не просто берём его
+        // же порядок — иначе совпадение могло бы быть случайным.
+        let mut shuffled: Vec<Check> = names.iter().map(|n| Check::pass(n, "test")).collect();
+        shuffled.reverse();
+        let arranged = arrange(shuffled, true, true);
+        let got: Vec<&str> = arranged.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(got, names);
     }
 
     /// **Набор карточки без базы — без чужой машины.** Замечание владельца 7.12 на живом окне: «Если база там, то что за
@@ -1897,7 +1892,7 @@ mod tests {
 
         // Бизнес-пользователь — это каталог состояния, в котором прав разработчика НЕ выдано: профиля как поля карточки больше
         // нет, и подменить его присвоением нельзя (задача 4б-3). Каталога этого не существует вовсе — книга рёбер пуста.
-        let mut ctx = test_ctx("tunnel");
+        let mut ctx = test_ctx();
         ctx.kit = common::kit::Kit::at(std::env::temp_dir().join("verify-test-no-rights-dir"));
         let got: Vec<String> = cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect();
         for gone in [PROJECT, ANALYZER, EDITOR_MCP] {
@@ -1932,7 +1927,7 @@ mod tests {
 
     /// `cheap()` сама по себе — какие имена она отдаёт, без дорогих фактов.
     fn cheap_fact_names() -> Vec<String> {
-        let ctx = test_ctx("tunnel");
+        let ctx = test_ctx();
         cheap(&ctx, PortUse::WeDont, 0).into_iter().map(|c| c.what).collect()
     }
 
@@ -1942,7 +1937,7 @@ mod tests {
     /// `bridge::configurator_count()` (до минуты между ними).
     #[test]
     fn cheap_uses_the_session_count_it_is_given_not_its_own() {
-        let ctx = test_ctx("local");
+        let ctx = test_ctx();
         let busy = cheap(&ctx, PortUse::WeDont, 3);
         let open = busy.iter().find(|c| c.what == OPEN_SESSION).expect("факт открытых сеансов");
         assert!(open.detail.contains("3 открыто сеанса"), "{open:?}");
@@ -2118,7 +2113,7 @@ mod tests {
         let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
         assert!(at(DB_USER) < at(PUBLICATION) && at(DB_USER) < at(WEB), "{names:?}");
 
-        let mut ctx = test_ctx("local");
+        let mut ctx = test_ctx();
         ctx.cfg.current_mut().db_user = String::new();
         let checks = run(&ctx, PortUse::WeDont);
         // Причина — пустой пользователь, а не «публикация не отвечает»:
@@ -2377,7 +2372,7 @@ mod tests {
         assert!(!d.hint.contains("install"), "{d:?}");
         assert!(d.detail.contains("веб-сервер"), "{d:?}");
 
-        let mut ctx = test_ctx("local");
+        let mut ctx = test_ctx();
         ctx.cfg.current_mut().publication = "webserver".into();
         let checks = gather(&ctx, PortUse::WeDont, std::time::Instant::now());
         let d = checks.iter().find(|c| c.what == DESCRIPTOR).expect("факт дескриптора");
@@ -2771,9 +2766,8 @@ mod tests {
     /// карточку, которой в списке нет, сито считает требующей среды
     /// (`cfg::blocking_undecryptable`), и фикстура проверяла бы не то, что
     /// заявляет.
-    fn cfg_with_undecryptable(mode: &str, fields: &[&str]) -> crate::cfg::Cfg {
+    fn cfg_with_undecryptable(fields: &[&str]) -> crate::cfg::Cfg {
         let mut c = crate::cfg::filled_for_test();
-        c.current_mut().mode = mode.to_string();
         let name = c.current().name.clone();
         c.undecryptable = fields.iter().map(|f| crate::cfg::Undecryptable::new(&name, f)).collect();
         c
@@ -2782,14 +2776,14 @@ mod tests {
     /// Ревью задачи 7, Important 2: тот же замок, что держит переключатель (`gate::cold_gate`), теперь и в наборе фактов — одно сито (`cfg::blocking_undecryptable`) на обе поверхности. `db_password` проваливает факт в любом режиме, `password` — только в туннельном.
     #[test]
     fn undecryptable_fact_counts_the_only_secret_there_is() {
-        assert!(undecryptable_fact(&cfg_with_undecryptable("tunnel", &[])).ok, "расшифровалось — зелёный");
-        let c = undecryptable_fact(&cfg_with_undecryptable("tunnel", &["db_password"]));
+        assert!(undecryptable_fact(&cfg_with_undecryptable(&[])).ok, "расшифровалось — зелёный");
+        let c = undecryptable_fact(&cfg_with_undecryptable(&["db_password"]));
         assert!(!c.ok && c.detail.contains("db_password") && !c.hint.is_empty(), "{c:?}");
         // Задача 10: деталь факта называет карточку — отчёт прикладывают к
         // обращению, и без имени он не говорит, какую из них править.
         assert!(c.detail.contains("Buh"), "{c:?}");
         // Пароль пользователя базы нужен в любом сочетании: сита по режиму больше нет (11.11, пароля рабочего места не стало).
-        assert!(!undecryptable_fact(&cfg_with_undecryptable("local", &["db_password"])).ok, "{c:?}");
+        assert!(!undecryptable_fact(&cfg_with_undecryptable(&["db_password"])).ok, "{c:?}");
     }
 
     /// Пара «имя — состояние» в том виде, в каком факт её принимает от реестра.

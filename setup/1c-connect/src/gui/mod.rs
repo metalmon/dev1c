@@ -595,8 +595,15 @@ fn guarded(tx: &UnboundedSender<Ev>, body: impl FnOnce() -> Ev, on_panic: impl F
 /// найдя их ложью на живом прогоне 9.11. `panel::OFF_WORD` — общий источник,
 /// второй словарь на тот же вопрос не заводим.
 ///
-/// **Режим подсказка теперь спрашивает** (находка 22 осмотра 10.11): в локальном режиме подключаться не к чему — база, публикация и агенты на этой же машине, — а подсказка говорила «подключён»/«не подключён» про связь, которой там нет вовсе. Слово называет предмет выключателя (`SUBJECT`), тем же способом, каким карточка (`panel::card`) уже спрашивает режим.
-pub fn tray_tooltip(progress: Option<&Running>, link: &State, mode: &str, verdict: &Verdict, gate: Option<&str>, now: Instant) -> String {
+/// **Место базы подсказка спрашивает** (находка 22 осмотра 10.11, тогда — о режиме): у карточки с базой здесь подключаться не к чему — база, публикация и агенты на этой же машине, к ней приходят, — а подсказка говорила «подключён»/«не подключён» про связь, которой там нет вовсе. Слово называет предмет выключателя (`SUBJECT`), тем же способом, каким карточка (`panel::card`) спрашивает место базы. До 6.4 развилку держал ключ `mode`; ось осталась одна.
+pub fn tray_tooltip(
+    progress: Option<&Running>,
+    link: &State,
+    base_here: bool,
+    verdict: &Verdict,
+    gate: Option<&str>,
+    now: Instant,
+) -> String {
     if let (None, Some(why)) = (progress, gate) {
         // Та же формулировка, что у подсказки переключателя и у тултипа
         // главной кнопки: три поверхности говорили о замке тремя разными
@@ -632,7 +639,7 @@ pub fn tray_tooltip(progress: Option<&Running>, link: &State, mode: &str, verdic
             // что и у карточки (`panel::OFF_WORD`); остальные неподнятые
             // состояния (пытается подключиться, отказ) словом не делятся —
             // их эта подсказка и прежде не различала, и это не наша находка.
-            let local = mode == "local";
+            let local = base_here;
             let word = if matches!(link, State::Off) {
                 crate::gui::panel::OFF_WORD.to_string()
             } else if local {
@@ -772,7 +779,7 @@ pub fn adopt_cfg(cx: &mut App, cfg: Cfg) {
     let changed = ui.cfg != cfg || rights_moved;
     ui.cfg = cfg;
     ui.allowed = allowed;
-    let fresh = (ui.cfg.current().mode == "local").then(|| ui.cfg.clone());
+    let fresh = ui.cfg.current().base_is_here().then(|| ui.cfg.clone());
     if let Some(fresh) = fresh {
         if let Some(s) = &conn(cx).session {
             s.update_cfg(fresh);
@@ -872,7 +879,7 @@ fn tray_state_now(ui: &Ui, d: &LinkData, e: &EnrollmentData, verdict: &Verdict, 
     if tray::knocking_now(ui, d, e) {
         return TrayState::Warn;
     }
-    tray::tray_state_of(panel::card(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, verdict, d.gate.as_deref(), now).dot)
+    tray::tray_state_of(panel::card(d.progress.as_ref(), &d.link, ui.cfg.current().base_is_here(), verdict, d.gate.as_deref(), now).dot)
 }
 
 /// Синхронизировать трей с `Ui`: состояние (по точке карточки) и подсказка
@@ -961,7 +968,7 @@ fn sync_tray(cx: &mut App, now: Instant) {
         tooltip: if knocking {
             tray::knock_tooltip()
         } else {
-            tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &verdict, d.gate.as_deref(), now)
+            tray_tooltip(d.progress.as_ref(), &d.link, ui.cfg.current().base_is_here(), &verdict, d.gate.as_deref(), now)
         },
     };
     // Заодно и мост: причина отказа агенту меняется ровно тогда же, когда
@@ -2000,7 +2007,7 @@ fn tick(cx: &mut App) {
             let d = conn(cx);
             let verdict = readiness(cx).verdict.clone();
             let ui = cx.global::<Ui>();
-            let text = tray_tooltip(d.progress.as_ref(), &d.link, &ui.cfg.current().mode, &verdict, d.gate.as_deref(), now);
+            let text = tray_tooltip(d.progress.as_ref(), &d.link, ui.cfg.current().base_is_here(), &verdict, d.gate.as_deref(), now);
             let ui = cx.global_mut::<Ui>();
             ui.tooltip_at = Some(now);
             if let Some(tray) = &ui.tray {
@@ -2062,7 +2069,7 @@ fn handle(ev: Ev, cx: &mut App) {
                 // (`facts::ports_use`).
                 conn_update(cx, |d, _| d.note_bind(&l));
                 let ui = cx.global::<Ui>();
-                let shown = local_display(&ui.cfg.current().mode, ui.enabled.load(Ordering::Relaxed), l);
+                let shown = local_display(ui.cfg.current().base_is_here(), ui.enabled.load(Ordering::Relaxed), l);
                 set_link(cx, shown);
                 // Вердикт готовности здесь не считается: `launch`/`toggle_link`
                 // зовут `ensure_publication_now` на каждый случай, когда могла
@@ -2240,7 +2247,7 @@ fn handle(ev: Ev, cx: &mut App) {
                     // выход, выключатель и «Сохранить» — на экране его нет.
                     conn_update(cx, |d, _| d.raised_publication = true);
                     let ui = cx.global::<Ui>();
-                    let local = ui.cfg.current().mode == "local";
+                    let local = ui.cfg.current().base_is_here();
                     let enabled = ui.enabled.load(Ordering::Relaxed);
                     // Только здесь: локальный режим, переключатель включён и
                     // карточка ещё показывает «Включаю…» от этого самого клика

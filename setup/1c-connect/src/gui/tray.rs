@@ -64,13 +64,6 @@ const THEMES: [(theme::Choice, &str, &str); 3] = [
     (theme::Choice::Dark, "theme:dark", "Тёмная"),
 ];
 
-/// Слова для журнальной строки о смене режима (`apply_mode`) — без
-/// идентификаторов пунктов меню: пункта «Режим работы» больше нет (решение
-/// владельца 1.11), а словами по-прежнему нужно что-то называть режим в
-/// журнале. Режим пишет карточка окна (`panel::answer_card` → тут же,
-/// `request_current_mode_change`).
-const MODE_WORDS: [(&str, &str); 2] = [("tunnel", "Со второй стороной"), ("local", "Всё на одной машине")];
-
 /// Набор локальных агентов живёт одним реестром в `editors::AGENTS`
 /// (решение владельца 29.10, «Четыре локальных агента, и настраиваются они
 /// по-разному») — здесь id пункта меню строится из `def.id` как
@@ -499,11 +492,13 @@ fn toggle_enabled(locked: bool, on: bool) -> bool {
 ///
 /// `LinkData::publishing.is_some()` — круг починки 5 задачи 16, ruling а: идущая
 /// публикация — та же гонка, что идущая операция, только над httpd, а не
-/// над toml, и дёргать текущее соединение (переключение, смена режима)
+/// над toml, и дёргать текущее соединение (переключение, смена места базы)
 /// посреди неё нельзя — результат публикации, пришедший уже после
 /// переключения, мог бы лечь на прежнюю базу. Один счёт на обе двери
-/// (`request_current_mode_change`, `request_connect_agents`), не два
-/// похожих.
+/// (`request_current_base_here_change`, `request_connect_agents`), не два
+/// похожих. Имя осталось от режима (`mode`, снят задачей 6.4), а смысл —
+/// «занято под любой переменой текущего соединения»; переименование тронуло
+/// бы семнадцать мест ради слова, и это отложено.
 ///
 /// `pub(crate)` с круга починки 1 задачи 2 плана «Карточка публикации и
 /// удаление» (Minor 5 ревью): `save::delete_blocked_reason` зовёт её же, а
@@ -563,8 +558,8 @@ pub(crate) fn busy_refusal(d: &LinkData, retry: &str) -> String {
 /// и по той же причине: выключенное обслуживание обязано остаться
 /// выключенным, а поднимать туннель поверх защёлкнувшегося замка значило бы
 /// показать зелёное «Подключён» при отказе каждому вызову.
-pub(crate) fn session_back_refusal(was_enabled: bool, mode: &str, gate: Option<&str>) -> Option<String> {
-    if should_raise_session(was_enabled, mode, gate) {
+pub(crate) fn session_back_refusal(was_enabled: bool, base_here: bool, gate: Option<&str>) -> Option<String> {
+    if should_raise_session(was_enabled, base_here, gate) {
         return None;
     }
     // Слова называют состояние, а не причину отказа: причину человек уже
@@ -572,76 +567,44 @@ pub(crate) fn session_back_refusal(was_enabled: bool, mode: &str, gate: Option<&
     Some("Обслуживание базы выключено — включите его заново, когда разберётесь с отказом выше".to_string())
 }
 
-/// Поднимать ли сеанс после смены режима. Замок к этому моменту уже
+/// Поднимать ли сеанс после смены места базы. Замок к этому моменту уже
 /// пересчитан (`save_host` → `run_readiness` → `refresh_gate`), и если он
 /// защёлкнулся, обслуживание уже погашено.
 ///
-/// В туннельном режиме сеанс и есть обслуживание: поднять туннель поверх
-/// погашенного флага значило бы показать зелёное «Подключён», пока мост
-/// отказывает каждому вызову — ровно находка S5 итогового ревью. В локальном
-/// режиме слушатели держат порты всегда, независимо от замка и
+/// У карточки с базой на том компьютере сеанс и есть обслуживание: поднять
+/// канал поверх погашенного флага значило бы показать зелёное «Подключён»,
+/// пока мост отказывает каждому вызову — ровно находка S5 итогового ревью. У
+/// карточки с базой здесь слушатели держат порты всегда, независимо от замка и
 /// переключателя: иначе агент получил бы отказ соединения вместо причины
-/// (спека: «Пока замок заперт, агент получает отказ с причиной»).
-fn raise_session_after_mode_change(mode: &str, gate: Option<&str>) -> bool {
-    mode == "local" || gate.is_none()
+/// (спека: «Пока замок заперт, агент получает отказ с причиной»). До 6.4
+/// развилку держал ключ `mode`; ось осталась одна — место базы.
+fn raise_session_after_axis_change(base_here: bool, gate: Option<&str>) -> bool {
+    base_here || gate.is_none()
 }
 
 /// Поднимать ли сеанс после перецикла (`recycle_session`) — MEDIUM ревью
-/// круга починки 4 задачи 16: `raise_session_after_mode_change` одна не
+/// круга починки 4 задачи 16: `raise_session_after_axis_change` одна не
 /// видит выключатель, и переключение текущего при ВЫКЛЮЧЕННЫХ MCP поднимало
 /// сеанс, обходя единственное, что человек может нажать без окна. Живой
 /// сеанс можно перезапустить; выключенный обязан остаться выключенным —
 /// `was_enabled` читается ДО перецикла (сам перецикл `enabled` не трогает,
 /// так что «до» и «во время» здесь одно и то же значение).
-fn should_raise_session(was_enabled: bool, mode: &str, gate: Option<&str>) -> bool {
-    was_enabled && raise_session_after_mode_change(mode, gate)
+fn should_raise_session(was_enabled: bool, base_here: bool, gate: Option<&str>) -> bool {
+    was_enabled && raise_session_after_axis_change(base_here, gate)
 }
 
-/// Какой станет карточка ТЕКУЩЕГО соединения при смене режима — чистое ядро
-/// `apply_mode`, вынесенное отдельно нарочно (круг починки 1 задачи 12,
-/// Important 1): гарнеса `gpui::test` в этом ящике нет вовсе (см. докстроку
-/// `the_publication_door_counts_busy_with_the_same_single_count_and_word` в
-/// тестах ниже), и `apply_mode` (ей нужен живой `App`) без него не позвать —
-/// значит и находку владельца здесь можно закрыть тестом только вынеся
-/// решение в функцию без `App`.
-///
-/// **«Всё на одной машине» — третий ответ вопроса «Это соединение», и он
-/// задаёт ОБЕ оси сразу** — тем же правилом, которым нетекущую карточку уже
-/// лечит `panel::answer_card` → `gui::set_keys` (задача 12). У
-/// ТЕКУЩЕЙ карточки обе оси идут в ОДНОЙ записи `save_host` — она и так
-/// пишет карточку целиком, — значит честнее всего поправить именно то, что
-/// `save_host` получает на вход: `base_here` входит в карточку ДО вызова, а
-/// не отдельной записью после него. Без этой правки владелец (у него
-/// карточка была ТЕКУЩЕЙ) видел бы находку 9.11 даже после починки
-/// нетекущей карточки — `mode` менялся бы, `base_here` оставался прежним.
-///
-/// Уход ИЗ локального режима эту ось не трогает: «Где база» — отдельный
-/// переключатель («Здесь»/«На той стороне», `answer_card`), и у
-/// текущей карточки он им и остаётся — пара здесь только у входа в «одна
-/// машина», симметрично тому, что у нетекущей карточки пары нет при выходе
-/// (там парой идёт роль+режим, не база+режим).
-fn host_for_mode_change(current: &Connection, mode: &str) -> Connection {
-    let mut host = current.clone();
-    host.mode = mode.into();
-    if mode == "local" {
-        host.base_here = true;
-    }
-    host
-}
-
-/// Исход `write_mode` — три разных хвоста для `apply_mode`, не два: отказ
+/// Исход `write_base_here` — три разных хвоста для `apply_base_here`, не два: отказ
 /// `save_host` ещё не значит «ничего не записано» (точечный путь мог
 /// спасти намерение), и ветка, где спасти не удалось НИКАК, — третья, не
 /// то же самое, что вторая (круг починки 2 задачи 12, Minor 4).
 #[derive(Debug)]
-enum ModeWrite {
-    /// `save_host` прошла — файл и память согласны на обеих осях.
+enum AxisWrite {
+    /// `save_host` прошла — файл и память согласны.
     Saved,
     /// `save_host` отказала (текст — `why`), но намерение всё равно легло в
-    /// файл точечной записью (`save_tray_key`/`save_tray_keys`) — то же
-    /// правило, что у публикации: выбор режима — намерение человека, а не
-    /// действие над базой, и обязан сработать даже на пустых полях свежего
-    /// комплекта.
+    /// файл точечной записью (`save_tray_key`) — то же правило, что у
+    /// публикации: выбор места базы — намерение человека, а не действие над
+    /// базой, и обязан сработать даже на пустых полях свежего комплекта.
     Unsaved(String),
     /// Отказала и точечная запись (текст — её собственная ошибка): файл
     /// остался прежним, а память — уже нет (мутация ниже безусловна, тем же
@@ -649,81 +612,67 @@ enum ModeWrite {
     Failed(String),
 }
 
-/// Пишет `mode` (и, при входе в «одна машина», `base_here`) ТЕКУЩЕГО
-/// соединения — половина `apply_mode` без `App`, вынесенная отдельно ровно
-/// затем, чтобы находку владельца здесь закрыл тест (гарнеса `gpui::test` в
-/// этом ящике нет вовсе, см. докстроку
+/// Пишет `base_here` ТЕКУЩЕГО соединения — половина `apply_base_here` без
+/// `App`, вынесенная отдельно ровно затем, чтобы запись держал тест без
+/// гарнеса (`gpui::test` в этом ящике нет вовсе, см. докстроку
 /// `the_publication_door_counts_busy_with_the_same_single_count_and_word`
-/// ниже, и `apply_mode` — `cx: &mut App` — без него не позвать).
+/// ниже, и `apply_base_here` — `cx: &mut App` — без него не позвать).
 ///
-/// **Круг починки 2, Important 1 — настоящая находка была не в
-/// `host_for_mode_change`, а в строке `current.base_here = host.base_here`
-/// ниже.** `save_host` (`save.rs`) сама перетирает `host.base_here`
-/// значением из `ui.cfg.current().base_here` — тем же приёмом, что и
-/// `host.mode = ui.cfg.current().mode.clone()` чуть выше по её же телу
-/// (перенос «того, чего форма не несёт»): это значит, что НЕ мутация
-/// `ui.cfg` здесь, а именно то, что УЖЕ лежит в `ui.cfg.current()` к
-/// моменту вызова `save_host`, решает, что уйдёт на диск. Тест круга 1
-/// (`entering_local_mode_pulls_base_here_along_in_the_same_record`) проверял
-/// только `host_for_mode_change` — чистую функцию, боевой путь которую
-/// вообще не обязан звать напрямую, — и остался бы зелёным, если эту
-/// строку вырезать: находка владельца тихо вернулась бы. Новый тест ниже
-/// (`applying_local_mode_writes_base_here_in_cfg_and_on_disk`) гоняет
-/// `write_mode` целиком, то есть ровно ту строку.
-fn write_mode(cx: &mut App, mode: &str) -> ModeWrite {
-    let host = host_for_mode_change(cx.global::<Ui>().cfg.current(), mode);
+/// **Этой дорогой до 6.4 шёл ключ `mode`, а место базы у текущей карточки
+/// писалось точечно** (`axis_plan`): место базы «транспорта не несло». Ключа
+/// не стало, и транспорт выбирает место базы (`listen::Bridge::of`) — значит у
+/// ТЕКУЩЕЙ карточки оно идёт той же дорогой, какой шёл режим: отказ под
+/// операцией, вопрос о гашении, запись, перецикл. Пары ключей здесь больше нет:
+/// вторая ось («всё на одной машине» тянуло `base_here = true` за собой) снята.
+///
+/// **Круг починки 2, Important 1 — настоящая находка была в строке
+/// `current.base_here = …` ниже.** `save_host` (`save.rs`) сама перетирает
+/// `host.base_here` значением из `ui.cfg.current().base_here` (перенос «того,
+/// чего форма не несёт»): это значит, что НЕ довод здесь, а именно то, что УЖЕ
+/// лежит в `ui.cfg.current()` к моменту вызова `save_host`, решает, что уйдёт
+/// на диск. Поэтому память правится ДО записи и безусловно, а тест ниже
+/// (`applying_base_here_writes_it_in_cfg_and_on_disk`) гоняет `write_base_here`
+/// целиком, то есть ровно ту строку.
+fn write_base_here(cx: &mut App, base_here: bool) -> AxisWrite {
+    let mut host = cx.global::<Ui>().cfg.current().clone();
+    host.base_here = base_here;
     // Критическая находка круга починки 1 задачи 16, другой конец: открытая
-    // карточка держит СВОЙ снимок режима (`Panel::original`), и после
-    // записи ниже его надо перевязать — тем же `sync_card_topology`, что
-    // зовёт и переключатель «Это соединение» в карточке
-    // (`request_current_mode_change`). Мутация памяти — БЕЗУСЛОВНАЯ, до
-    // попытки записи и независимо от её исхода (см. `ModeWrite::Failed`):
-    // тем же приёмом, каким до этой задачи жил один `mode` (докстрока
-    // `apply_mode` ниже).
-    let ui = cx.global_mut::<Ui>();
-    ui.cfg.current_mut().mode = host.mode.clone();
-    ui.cfg.current_mut().base_here = host.base_here;
+    // карточка держит СВОЙ снимок оси (`Panel::original`), и после записи
+    // ниже его надо перевязать — тем же `sync_card_topology`, что зовёт и
+    // переключатель в карточке (`request_current_base_here_change`). Мутация
+    // памяти — БЕЗУСЛОВНАЯ, до попытки записи и независимо от её исхода (см.
+    // `AxisWrite::Failed`).
+    cx.global_mut::<Ui>().cfg.current_mut().base_here = base_here;
     let saved = save_host(cx, host);
     match saved {
-        Ok(()) => ModeWrite::Saved,
+        Ok(()) => AxisWrite::Saved,
         Err(why) => {
             // Та же развязка, что у публикации, и по той же причине: выбор
-            // режима — намерение человека, а не действие над базой, и на
+            // места базы — намерение человека, а не действие над базой, и на
             // свежем комплекте с пустыми полями он обязан сработать. Память
             // тут не годится: окно перечитывает файл на каждом показе.
-            //
-            // Пара ключей, не один (круг починки 1 задачи 12, Important 1):
-            // вход в «одна машина» — та же ось записи, что у удачного пути
-            // выше, и половинчатая запись здесь оставила бы файл в том же
-            // противоречии, которое нашёл владелец, просто на отказе вместо
-            // удачи.
             let ui = cx.global_mut::<Ui>();
-            let tray_result = if mode == "local" {
-                save_tray_keys(ui, &[("mode", mode), ("base_here", "true")])
-            } else {
-                save_tray_key(ui, "mode", mode)
-            };
-            match tray_result {
-                Ok(()) => ModeWrite::Unsaved(why),
-                Err(e) => ModeWrite::Failed(e),
+            match save_tray_key(ui, "base_here", if base_here { "true" } else { "false" }) {
+                Ok(()) => AxisWrite::Unsaved(why),
+                Err(e) => AxisWrite::Failed(e),
             }
         }
     }
 }
 
-/// Записать новый режим и поднять сеанс заново. Зовётся после согласия
-/// человека (`confirm_database_change`), поэтому `ui.cfg.current().mode` правится
-/// здесь (внутри `write_mode`), а не до вопроса: `save_host` берёт режим из
-/// текущих параметров и иначе переписал бы его обратно.
+/// Записать новое место базы и поднять сеанс заново. Зовётся после согласия
+/// человека (`confirm_database_change`), поэтому `ui.cfg.current().base_here`
+/// правится здесь (внутри `write_base_here`), а не до вопроса: `save_host`
+/// берёт ось из текущих параметров и иначе переписал бы её обратно.
 ///
-/// **Три исхода `write_mode`, три разных хвоста** (круг починки 2, Minor
-/// 4): раньше у `ModeWrite::Failed` стоял досрочный `return`, пропускавший
-/// перевязку карточки (`sync_card_topology`) и перерисовку
-/// (`cx.refresh_windows()`) — ровно то, что получают оба соседних исхода.
-/// Без них открытая карточка держала бы СТАРЫЙ снимок режима, пока
-/// `ui.cfg.current()` уже новый (мутация в `write_mode` безусловна) — третье
-/// несогласованное состояние вдобавок к файлу, которого не задевает ни один
-/// из трёх путей записи. Поэтому все три исхода падают в общий хвост внизу.
+/// **Три исхода `write_base_here`, три разных хвоста** (круг починки 2, Minor
+/// 4): раньше у `Failed` стоял досрочный `return`, пропускавший перевязку
+/// карточки (`sync_card_topology`) и перерисовку — ровно то, что получают оба
+/// соседних исхода. Без них открытая карточка держала бы СТАРЫЙ снимок оси,
+/// пока `ui.cfg.current()` уже новый (мутация в `write_base_here` безусловна)
+/// — третье несогласованное состояние вдобавок к файлу, которого не задевает
+/// ни один из трёх путей записи. Поэтому все три исхода падают в общий хвост
+/// внизу.
 ///
 /// **Перецикл сеанса (`recycle_session`) — НЕ зовём на `Failed` нарочно.**
 /// И без него карточка расходится с памятью на отрисовке, но `recycle_session`
@@ -734,35 +683,32 @@ fn write_mode(cx: &mut App, mode: &str) -> ModeWrite {
 /// `show_window`), и это не упущение этого круга, а давняя граница того же
 /// рассуждения — полная готовность/замок пересчитываются только на
 /// `save_host`, прошедшей целиком.
-fn apply_mode(cx: &mut App, mode: &'static str) {
-    // Имя — ДО вызова `write_mode`: при отказе (`Unsaved`/`Failed`) имя
+///
+/// Слова журнальной строки — те же, что на кнопке переключателя
+/// (`panel::base_here_label`): второго словаря у этого ответа не заводится.
+fn apply_base_here(cx: &mut App, base_here: bool) {
+    // Имя — ДО вызова `write_base_here`: при отказе (`Unsaved`/`Failed`) имя
     // текущего соединения не меняется, но брать его стоит из одного места,
     // а не по разным путям match.
     let name = cx.global::<Ui>().cfg.current().name.clone();
-    match write_mode(cx, mode) {
-        ModeWrite::Saved => {
+    let label = super::panel::base_here_label(base_here);
+    match write_base_here(cx, base_here) {
+        AxisWrite::Saved => {
             // Тревный значок, готовность/замок, гашение и подъём сеанса —
             // общий хвост с переключением текущего соединения (Critical
             // ревью круга починки 2 задачи 16, `recycle_session`).
             recycle_session(cx);
-            let mut label = mode;
-            for (m, text) in MODE_WORDS {
-                if m == mode {
-                    label = text;
-                }
-            }
-            note_line(cx, Line { kind: Kind::Ok, text: format!("режим работы: {}", label.to_lowercase()) });
+            note_line(cx, Line { kind: Kind::Ok, text: format!("база и агенты: {}", label.to_lowercase()) });
         }
-        ModeWrite::Unsaved(why) => {
-            let label = MODE_WORDS.iter().find(|(m, _)| *m == mode).map(|(_, t)| *t).unwrap_or(mode);
-            note_line(cx, unsaved_switch_line("режим работы", label, why));
+        AxisWrite::Unsaved(why) => {
+            note_line(cx, unsaved_switch_line("база и агенты", label, why));
             if let Some(tray) = &cx.global::<Ui>().tray {
                 tray.set_agents();
             }
             view_change(cx, |v| v.set_tab(tab_for_unsaved_switch()));
             window::show_window(cx);
         }
-        ModeWrite::Failed(e) => {
+        AxisWrite::Failed(e) => {
             note_line(cx, Line { kind: Kind::Fail, text: e });
             // Minor 4 круга починки 2: раньше здесь стоял `return` — падаем
             // дальше, в общий хвост, как и два соседних исхода (докстрока
@@ -776,23 +722,22 @@ fn apply_mode(cx: &mut App, mode: &'static str) {
 }
 
 /// Перецикл сеанса на уже переписанных параметрах — общий хвост смены
-/// режима (`apply_mode`) и переключения текущего соединения
+/// места базы (`apply_base_here`) и переключения текущего соединения
 /// (`apply_connect_agents`, Critical ревью круга починки 2 задачи 16).
 /// Пересчёт готовности и замка (`run_readiness`) — ПЕРВЫМ: от него зависит
-/// и `LinkData::gate`, который читает `raise_session_after_mode_change` ниже, и
-/// сама карточка состояния. Для смены режима это второй такой пересчёт
+/// и `LinkData::gate`, который читает `raise_session_after_axis_change` ниже, и
+/// сама карточка состояния. Для смены оси это второй такой пересчёт
 /// подряд (первый уже сделал `save_host` внутри себя) — цена заведомо
 /// меньше третьего пути записи, а для переключения текущего он единственный
 /// (`save::connect_agents` сама по себе ничего не пересчитывает, это и есть
 /// находка ревью).
 ///
-/// Имя `raise_session_after_mode_change` осталось от режима, а смысл шире —
-/// «можно ли обслуживать на только что записанных параметрах», и он
-/// буквально годится переключению текущего: замок один на машину, не на
-/// повод смены.
+/// Смысл `raise_session_after_axis_change` шире имени — «можно ли обслуживать
+/// на только что записанных параметрах», и он буквально годится переключению
+/// текущего: замок один на машину, не на повод смены.
 ///
 /// Подъём сеанса в конце — через `should_raise_session`, а не напрямую
-/// через `raise_session_after_mode_change` (MEDIUM ревью круга починки 4):
+/// через `raise_session_after_axis_change` (MEDIUM ревью круга починки 4):
 /// выключенное обслуживание обязано остаться выключенным, и перецикл не
 /// обходит переключатель.
 fn recycle_session(cx: &mut App) {
@@ -807,9 +752,9 @@ fn recycle_session(cx: &mut App) {
     stop_session(cx);
     let ui = cx.global::<Ui>();
     let was_enabled = ui.enabled.load(Ordering::Relaxed);
-    let mode = ui.cfg.current().mode.clone();
+    let base_here = ui.cfg.current().base_is_here();
     let gate = conn(cx).gate.clone();
-    if should_raise_session(was_enabled, &mode, gate.as_deref()) {
+    if should_raise_session(was_enabled, base_here, gate.as_deref()) {
         if let Err(e) = start_session(cx) {
             note_line(cx, Line { kind: Kind::Fail, text: e });
         }
@@ -1148,15 +1093,18 @@ fn publication_after_connect(base_changed: bool, was_enabled: bool, raised_publi
     PublicationAfterConnect { stop_old: base_changed && raised_publication, raise_new: republish_after_save(base_changed, was_enabled) }
 }
 
-/// Сменить режим ТЕКУЩЕГО соединения — общая последовательность, которую
-/// проходит смена режима из ЛЮБОГО места (Important 3 ревью круга починки 1
+/// Сменить место базы ТЕКУЩЕГО соединения — общая последовательность, которую
+/// проходит смена транспорта из ЛЮБОГО места (Important 3 ревью круга починки 1
 /// задачи 16): отказ под идущей операцией (`mode_change_blocked`), вопрос
 /// при живом обслуживании тем же диалогом, что у «Сохранить»
 /// (`save_needs_confirm`/`confirm_database_change`), запись и перецикл
-/// сеанса (`apply_mode`). До этого круга её знал только трей, а
-/// переключатель «Это соединение» в карточке писал `mode` точечно, в обход —
-/// карточка меняла транспорт ТЕКУЩЕГО соединения, не трогая ни сеанс, ни
-/// замок, ни значок.
+/// сеанса (`apply_base_here`). До того круга её знал только трей, а
+/// переключатель в карточке писал ось точечно, в обход — карточка меняла
+/// транспорт ТЕКУЩЕГО соединения, не трогая ни сеанс, ни замок, ни значок.
+///
+/// **До 6.4 этой дорогой шёл ключ `mode`, а место базы писалось точечно и у
+/// текущей карточки** — транспорт тогда выбирал режим. Ключа не стало, транспорт
+/// выбирает место базы (`listen::Bridge::of`), и дорога досталась ему.
 ///
 /// Пункт меню «Режим работы», который раньше её звал, решением владельца
 /// 1.11 убран вовсе («публикация — поле соединения, и пункт меню убран
@@ -1166,28 +1114,27 @@ fn publication_after_connect(base_changed: bool, was_enabled: bool, raised_publi
 ///
 /// `false` — смена не состоялась из-за идущей операции; карточка сообщает об
 /// этом строкой в журнал.
-pub(crate) fn request_current_mode_change(cx: &mut App, mode: &'static str) -> bool {
+pub(crate) fn request_current_base_here_change(cx: &mut App, base_here: bool) -> bool {
     if mode_change_blocked(conn(cx)) {
         return false;
     }
     let ui = cx.global::<Ui>();
-    let current = ui.cfg.current().mode.clone();
-    if mode == current {
+    if ui.cfg.current().base_is_here() == base_here {
         return true;
     }
     let mut host = ui.cfg.current().clone();
-    host.mode = mode.into();
+    host.base_here = base_here;
     // Спрашивать не о чем (или спросить негде — окна сейчас нет) — пишем
     // сразу.
     let hidden = ui.window.is_none();
     if !save_needs_confirm(cx.global::<Ui>(), conn(cx), &host) || hidden {
-        apply_mode(cx, mode);
+        apply_base_here(cx, base_here);
         return true;
     }
     window::show_window(cx);
     let Some(w) = cx.global::<Ui>().window else { return true };
     let _ = w.update(cx, |_, window, cx| {
-        confirm_database_change(window, cx, &host, move |_window, cx| apply_mode(cx, mode));
+        confirm_database_change(window, cx, &host, move |_window, cx| apply_base_here(cx, base_here));
     });
     true
 }
@@ -1338,9 +1285,9 @@ fn apply_publication(cx: &mut App, publication: &'static str) {
     match save_host(cx, host) {
         Ok(()) => {
             stop_session(cx);
-            let mode = cx.global::<Ui>().cfg.current().mode.clone();
+            let base_here = cx.global::<Ui>().cfg.current().base_is_here();
             let gate = conn(cx).gate.clone();
-            if raise_session_after_mode_change(&mode, gate.as_deref()) {
+            if raise_session_after_axis_change(base_here, gate.as_deref()) {
                 if let Err(e) = start_session(cx) {
                     note_line(cx, Line { kind: Kind::Fail, text: e });
                 }
@@ -1484,9 +1431,9 @@ pub fn on_menu(ev: MenuEvent, cx: &mut App) {
 mod tests {
     use super::{
         agent_available, agent_checked, agent_menu_id, busy_now_word, busy_refusal, connect_agents_decision, connect_agents_outcome,
-        host_for_mode_change, icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_connect,
-        raise_session_after_mode_change, save_host, session_back_refusal, should_raise_session, toggle_enabled, unsaved_publication_keys,
-        unsaved_switch_line, write_connect_agents, write_mode, ConnectAgentsOutcome, ConnectAgentsStep, Kind, MenuAction, ModeWrite,
+        icon_rgba, knock_tooltip, knocking_now, menu_action, mode_change_blocked, publication_after_connect,
+        raise_session_after_axis_change, save_host, session_back_refusal, should_raise_session, toggle_enabled, unsaved_publication_keys,
+        unsaved_switch_line, write_base_here, write_connect_agents, AxisWrite, ConnectAgentsOutcome, ConnectAgentsStep, Kind, MenuAction,
         PublicationAfterConnect, TrayState, Ui, AGENTS_SUBMENU, CONNECT_AGENTS,
     };
     use crate::cfg::Connection;
@@ -1570,22 +1517,23 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_mode_writes_the_toml_and_restarts_the_session() {
+    fn choosing_where_the_base_is_writes_the_toml_and_restarts_the_session() {
         // Гоняется запись параметров, с которой `stop_session`/`start_session`
-        // потом сверяются (режим живёт в настройках, а не в отдельном
+        // потом сверяются (ось живёт в настройках, а не в отдельном
         // состоянии), — ровно то, что обещает имя. Прежняя оговорка «у GPUI тут
         // нет оснастки без экрана» снята: живое приложение пробы появилось
-        // вместе с переездом журнала в сущность (`gui::in_app`).
+        // вместе с переездом журнала в сущность (`gui::in_app`). До 6.4 осью
+        // был ключ `mode`; теперь — место базы.
         crate::gui::in_app(|cx| {
             let ui = cx.global_mut::<Ui>();
-            assert_eq!(ui.cfg.current().mode, "tunnel");
-            ui.cfg.current_mut().mode = "local".into();
+            assert!(ui.cfg.current().base_is_here());
+            ui.cfg.current_mut().base_here = false;
             let host = ui.cfg.current().clone();
             save_host(cx, host).unwrap();
             let ui = cx.global::<Ui>();
-            assert_eq!(ui.cfg.current().mode, "local");
+            assert!(!ui.cfg.current().base_is_here());
             let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-            assert!(text.contains("mode = \"local\""), "{text}");
+            assert!(text.contains("base_here = false"), "{text}");
         });
     }
 
@@ -1716,7 +1664,7 @@ mod tests {
         let mut d = LinkData::new(None);
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
-        ui.cfg.current_mut().mode = "local".into();
+        ui.cfg.current_mut().base_here = true;
         d.link = State::Up { since: now };
         // `Ui::for_test` считает замок по каталогу теста, и там он заперт
         // (ни инструментов, ни платформы) — а речь здесь про цвет значка при
@@ -1774,7 +1722,7 @@ mod tests {
         let mut d = LinkData::new(None);
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
-        ui.cfg.current_mut().mode = "local".into();
+        ui.cfg.current_mut().base_here = true;
         d.link = State::Up { since: now };
         d.gate = None;
         // Вердикт — параметром: он живёт в сущности готовности, а эта проба
@@ -1795,7 +1743,7 @@ mod tests {
         let mut d = LinkData::new(None);
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
-        ui.cfg.current_mut().mode = "tunnel".into();
+        ui.cfg.current_mut().base_here = false;
         d.link = State::Up { since: now };
         d.gate = None;
         assert_eq!(tray_state_now(&ui, &d, &en, &ready, now), TrayState::Up);
@@ -1835,7 +1783,7 @@ mod tests {
         let mut d = LinkData::new(None);
         #[allow(unused_mut)]
         let mut en = crate::gui::EnrollmentData::default();
-        ui.cfg.current_mut().mode = "local".into();
+        ui.cfg.current_mut().base_here = true;
         d.link = State::Up { since: now };
         d.gate = None;
 
@@ -1866,18 +1814,18 @@ mod tests {
         assert!(!words.chars().any(|c| c.is_ascii_alphabetic()), "без латиницы и без имени чужого продукта: {text}");
     }
 
-    /// Смена режима не поднимает сеанс поверх погашенного обслуживания:
-    /// туннель, поднятый при запертом замке, показал бы зелёное «Подключён»,
-    /// пока мост отказывает каждому вызову (находка S5). Локальные слушатели
-    /// при этом поднимаются всегда — они держат порты и несут агенту причину
-    /// отказа, а не «соединение отклонено».
+    /// Смена места базы не поднимает сеанс поверх погашенного обслуживания:
+    /// канал к чужой базе, поднятый при запертом замке, показал бы зелёное
+    /// «Подключён», пока мост отказывает каждому вызову (находка S5).
+    /// Слушатели карточки с базой здесь при этом поднимаются всегда — они
+    /// держат порты и несут агенту причину отказа, а не «соединение отклонено».
     #[test]
-    fn a_locked_gate_keeps_the_tunnel_down_after_a_mode_change() {
+    fn a_locked_gate_keeps_the_channel_down_after_an_axis_change() {
         let why = Some("не задан пользователь базы");
-        assert!(!raise_session_after_mode_change("tunnel", why), "туннель поверх запертого замка");
-        assert!(raise_session_after_mode_change("tunnel", None));
-        assert!(raise_session_after_mode_change("local", why), "порты в локальном режиме подняты всегда");
-        assert!(raise_session_after_mode_change("local", None));
+        assert!(!raise_session_after_axis_change(false, why), "канал поверх запертого замка");
+        assert!(raise_session_after_axis_change(false, None));
+        assert!(raise_session_after_axis_change(true, why), "порты у базы здесь подняты всегда");
+        assert!(raise_session_after_axis_change(true, None));
     }
 
     /// Critical ревью круга починки 2 задачи 16: три исхода нажатия
@@ -1955,78 +1903,46 @@ mod tests {
     /// переключатель не обходится ни одним из этих двух действий.
     #[test]
     fn should_raise_session_keeps_a_disabled_switch_off() {
-        assert!(!should_raise_session(false, "tunnel", None), "MCP выключены — перецикл не включает их обратно");
-        assert!(!should_raise_session(false, "local", None), "выключено значит выключено даже в локальном режиме");
-        assert!(should_raise_session(true, "tunnel", None), "живой сеанс можно перезапустить");
-        assert!(!should_raise_session(true, "tunnel", Some("замок")), "замок всё равно сильнее включённого выключателя");
+        assert!(!should_raise_session(false, false, None), "MCP выключены — перецикл не включает их обратно");
+        assert!(!should_raise_session(false, true, None), "выключено значит выключено даже у карточки с базой здесь");
+        assert!(should_raise_session(true, false, None), "живой сеанс можно перезапустить");
+        assert!(!should_raise_session(true, false, Some("замок")), "замок всё равно сильнее включённого выключателя");
     }
 
-    /// Круг починки 1 задачи 12: что ДОЛЖНА вернуть `host_for_mode_change` на
-    /// входе и выходе из «одна машина».
-    ///
-    /// **Этот тест не сторожит боевой путь (находка координатора, круг
-    /// починки 2, Important 1).** `save_host` (`save.rs`) сама перетирает
-    /// `host.base_here` значением из `ui.cfg.current().base_here` ДО того,
-    /// как результат этой функции доходит до диска — так что вырезание `if
-    /// mode == "local" { host.base_here = true; }` из `host_for_mode_change`
-    /// этот тест честно ловит, но вырезание настоящей починки
-    /// (`ui.cfg.current_mut().base_here = host.base_here;` в `write_mode`)
-    /// он пропустит: `host_for_mode_change` она не трогает, и чистая
-    /// функция как была, так и останется верной. Та находка — за
-    /// `applying_local_mode_writes_base_here_in_cfg_and_on_disk` ниже, она
-    /// гоняет `write_mode` целиком.
+    // **Проба «вход в „одна машина“ тянет `base_here` за собой» СНЯТА** (задача 6.4): пары осей не стало — ответа «всё на одной
+    // машине» нет, и тянуть одну ось за другой нечего. Её предмет (две оси, которые приходилось держать в согласии рукой) закрыт
+    // типом: у карточки одна ось, `base_here`, и сторож на это — `cfg::tests::no_field_becomes_meaningless_at_some_value`.
+
+    /// Круг починки 2 задачи 12, Important 1 — тест, который сторожит боевой
+    /// путь (с 6.4 — путь места базы: до неё этой дорогой шёл ключ `mode`).
+    /// Владелец был на ТЕКУЩЕЙ карточке: её переключение идёт `write_base_here`
+    /// (через `apply_base_here`), не через `panel::answer_card` → `gui::set_keys`
+    /// (та дверь — только для нетекущей). Падает, если вырезать
+    /// `cx.global_mut::<Ui>().cfg.current_mut().base_here = base_here;` из
+    /// `write_base_here`: без неё `save_host` (`save.rs`, перенос «того, чего
+    /// форма не несёт») перетрёт `host.base_here` ПРЕЖНИМ значением из `ui.cfg`,
+    /// и файл получит старое место базы — ровно та порода находки, что увидел
+    /// владелец 9.11 на `mode`.
     #[test]
-    fn entering_local_mode_pulls_base_here_along_in_the_same_record() {
-        let stuck = Connection { base_here: false, mode: "tunnel".into(), ..Connection::default() };
-
-        let host = host_for_mode_change(&stuck, "local");
-
-        assert_eq!(host.mode, "local");
-        assert!(host.base_here, "входя в «одна машина», база обязана стать здешней в той же карточке");
-
-        // Уход из локального режима эту ось не трогает — это отдельный
-        // переключатель («Где база»), а не часть ответа «Это соединение».
-        let was_local = Connection { base_here: false, mode: "local".into(), ..Connection::default() };
-        let left = host_for_mode_change(&was_local, "tunnel");
-        assert_eq!(left.mode, "tunnel");
-        assert!(!left.base_here, "выход из «одна машина» не меняет «где база» сам по себе");
-    }
-
-    /// Круг починки 2 задачи 12, Important 1 — тест, который действительно
-    /// сторожит боевой путь. Владелец был на ТЕКУЩЕЙ карточке: её смена
-    /// режима идёт `write_mode` (через `apply_mode`), не через
-    /// `panel::answer_card` → `gui::set_keys` (та дверь — только
-    /// для нетекущей). Падает, если вырезать
-    /// `ui.cfg.current_mut().base_here = host.base_here;` из `write_mode`:
-    /// без неё `save_host` (`save.rs`, перенос «того, чего форма не несёт»)
-    /// перетрёт `host.base_here` ПРЕЖНИМ значением из `ui.cfg`, и файл
-    /// получит `mode = "local"` при застрявшем `base_here = false` — ровно
-    /// то, что увидел владелец.
-    #[test]
-    fn applying_local_mode_writes_base_here_in_cfg_and_on_disk() {
+    fn applying_base_here_writes_it_in_cfg_and_on_disk() {
         crate::gui::in_app(|cx| {
             let ui = cx.global_mut::<Ui>();
-            assert_eq!(ui.cfg.current().mode, "tunnel");
-            ui.cfg.current_mut().base_here = false;
+            assert!(ui.cfg.current().base_is_here(), "образец — с базой здесь");
 
-            let outcome = write_mode(cx, "local");
+            let outcome = write_base_here(cx, false);
 
-            assert!(matches!(outcome, ModeWrite::Saved), "фикстура валидна в локальном режиме — полная запись обязана пройти");
+            assert!(matches!(outcome, AxisWrite::Saved), "фикстура годна — полная запись обязана пройти");
             let ui = cx.global::<Ui>();
-            assert_eq!(ui.cfg.current().mode, "local");
-            assert!(ui.cfg.current().base_here, "в памяти — обе оси");
+            assert!(!ui.cfg.current().base_is_here(), "в памяти — новое место базы");
             let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-            assert!(text.contains("mode = \"local\""), "{text}");
-            assert!(text.contains("base_here = true"), "{text}");
-            assert!(!text.contains("base_here = false"), "{text}");
+            assert!(text.contains("base_here = false"), "{text}");
+            assert!(!text.contains("base_here = true"), "{text}");
         });
     }
 
-    /// Круг починки 2 задачи 12, Important 1 — та же пара, но на отказе
-    /// `save_host`: запасной путь обязан писать `mode` и `base_here` ОДНОЙ
-    /// записью (`save_tray_keys`), не одним `mode` (`save_tray_key`) — иначе
-    /// половинчатая запись на отказе воспроизводит ту же находку владельца,
-    /// просто на другой ветке.
+    /// Круг починки 2 задачи 12, Important 1 — то же, но на отказе `save_host`: запасной путь обязан записать намерение точечно
+    /// (`save_tray_key`), иначе отказ полной записи молча оставляет файл в прежнем месте базы при новом в памяти. До 6.4 запасной
+    /// путь писал ПАРУ ключей (`mode` и `base_here`); пары не стало вместе с ключом.
     ///
     /// **Отказ здесь — за НЕГОДНОЕ ЗНАЧЕНИЕ, а не за пустое поле.** Прежде
     /// тест ронял `save_host` пустым `base_path` («свежий комплект»), но с
@@ -2036,16 +1952,16 @@ mod tests {
     /// назван словом, которого программа не знает. Запасной путь от причины
     /// отказа не зависит, и держит тест ровно его.
     #[test]
-    fn applying_local_mode_on_a_failed_save_still_writes_the_pair_through_the_fallback() {
+    fn applying_base_here_on_a_failed_save_still_writes_it_through_the_fallback() {
         crate::gui::in_app(|cx| {
             let ui = cx.global_mut::<Ui>();
             ui.cfg.current_mut().configuration = "бухгалтерия".into();
-            ui.cfg.current_mut().base_here = false;
+            assert!(ui.cfg.current().base_is_here(), "образец — с базой здесь");
 
-            let outcome = write_mode(cx, "local");
+            let outcome = write_base_here(cx, false);
 
             let why = match outcome {
-                ModeWrite::Unsaved(why) => why,
+                AxisWrite::Unsaved(why) => why,
                 other => panic!("ожидали Unsaved (save_host отказывает на негодном значении) — получили {other:?}"),
             };
             // Слова отказа — для ОКНА (их читает журнал): величина названа так, как она подписана на экране, а имя ключа
@@ -2053,10 +1969,9 @@ mod tests {
             assert!(why.contains("вид конфигурации базы не распознан"), "отказ называет величину словами человека: {why}");
             assert!(!why.contains("configuration"), "и не ключом toml: {why}");
             let ui = cx.global::<Ui>();
-            assert_eq!(ui.cfg.current().mode, "local", "намерение в памяти — даже когда полная запись отказала");
-            assert!(ui.cfg.current().base_here);
+            assert!(!ui.cfg.current().base_is_here(), "намерение в памяти — даже когда полная запись отказала");
             let text = std::fs::read_to_string(ui.kit.state_path(crate::cfg::FILE)).unwrap();
-            assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
+            assert!(text.contains("base_here = false"), "{text}");
         });
     }
 
@@ -2211,11 +2126,11 @@ mod tests {
     /// молчанию отвалившегося агента.
     #[test]
     fn a_session_stopped_for_nothing_comes_back_or_says_it_is_down() {
-        assert_eq!(session_back_refusal(true, "tunnel", None), None, "обслуживание включено, замок открыт — поднимаем");
-        assert_eq!(session_back_refusal(true, "local", Some("не указана база")), None, "локальные слушатели держат порты и под замком");
-        let why = session_back_refusal(true, "tunnel", Some("не указана база")).expect("замок заперт — туннель не поднимаем");
+        assert_eq!(session_back_refusal(true, false, None), None, "обслуживание включено, замок открыт — поднимаем");
+        assert_eq!(session_back_refusal(true, true, Some("не указана база")), None, "слушатели базы здесь держат порты и под замком");
+        let why = session_back_refusal(true, false, Some("не указана база")).expect("замок заперт — канал не поднимаем");
         assert!(why.contains("выключено"), "{why}");
-        let why = session_back_refusal(false, "local", None).expect("обслуживание выключено человеком — не поднимаем");
+        let why = session_back_refusal(false, true, None).expect("обслуживание выключено человеком — не поднимаем");
         assert!(why.contains("выключено"), "{why}");
     }
 

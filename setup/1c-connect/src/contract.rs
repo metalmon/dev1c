@@ -1,6 +1,6 @@
 //! Контракт соединения: состояния связи, которые перечисляет спека `2026-11-01-connection-contract.md`, и слово для каждого человеку. Не за фичей `gui` — ровно для того и переехал: `status` в командной строке назовёт состояние, не поднимая окна, а экран (`gui::link`) берёт отсюда те же функции реэкспортом, подписи которых не изменились.
 
-use crate::cfg::{self, Connection};
+use crate::cfg::Connection;
 use crate::peer_out::Flow;
 use crate::session::State;
 use common::kit::Kit;
@@ -117,11 +117,15 @@ pub fn contract_of(l: Option<&State>, e: &Enroll) -> Option<Contract> {
     }
 }
 
-/// Карточка ЖДЁТ входящих — по тому, где её база, и по виду соединения. Это вопрос про то, рисовать ли ей блок кода и подпись
-/// «Принимаю подключения», а не про то, состоится ли подключение: входящих ждёт владелец базы, потому что код рождает только он
-/// (замысел, раздел 5), и карточка обязана говорить о себе тем, чем человек её настроил.
+/// Карточка ЖДЁТ входящих — по тому, где её база. Это вопрос про то, рисовать ли ей блок кода и подпись «Принимаю подключения»,
+/// а не про то, состоится ли подключение: входящих ждёт владелец базы, потому что код рождает только он (замысел, раздел 5).
+///
+/// Совпало с «база здесь» не случайно и не временно, а отдельным именем стоит затем, что спрашивают об этом словом о КОДЕ, а не о
+/// месте базы, — и читателю видно, какой из двух вопросов он задаёт. Своей меры здесь нет: ответ берётся у единственного ответчика
+/// оси (`Connection::base_is_here`). До 6.4 «вид соединения» (`mode`) отнимал входящие у карточки «всё на одной машине»; ключа
+/// не стало — карточка с базой здесь ждёт их всегда, а «второй стороны нет» значит лишь, что кода ещё не выдано.
 pub fn waits_for_incoming(c: &Connection) -> bool {
-    cfg::Combo::of(c).waits_for_incoming()
+    c.base_is_here()
 }
 
 /// Ждёт ли карточка, чтобы с той стороны подключились, — по СОСТОЯНИЮ, а не по показанному слову.
@@ -151,9 +155,11 @@ pub fn autoconnect(kit: &Kit) -> bool {
 
 /// Экран показывает «MCP выключены», пока снят флаг обслуживания, даже если сеанс ещё договаривает своё в потоке: подменяем `Connecting`/`Up` на `Off`. Отказ (`Failed`) виден всегда — о нём человек обязан узнать.
 ///
-/// С 26.10 выключение в локальном режиме ОТПУСКАЕТ слушатели (выключено значит выключено), так что расхождение показанного с настоящим здесь короткое — только пока останавливается поток сеанса.
-pub fn local_display(mode: &str, enabled: bool, l: State) -> State {
-    if mode == "local" && !enabled {
+/// С 26.10 выключение у карточки с базой здесь ОТПУСКАЕТ слушатели (выключено значит выключено), так что расхождение показанного с настоящим здесь короткое — только пока останавливается поток сеанса.
+///
+/// Спрашивается место базы, а не снятый ключ `mode` (задача 6.4): обслуживание со слушателями — у того, у кого база; у карточки с базой на том компьютере показ ведёт сам сеанс дозвона.
+pub fn local_display(base_here: bool, enabled: bool, l: State) -> State {
+    if base_here && !enabled {
         match l {
             State::Up { .. } | State::Connecting => State::Off,
             other => other,
@@ -234,16 +240,16 @@ mod tests {
         assert!(!autoconnect(&kit));
     }
 
-    /// Живой прогон 9.11: `State::Off` значит «обслуживание не поднято», и локальному режиму с 26.10 выключение ОТПУСКАЕТ слушатели — экран подменяет показанное на `Off`, а отказ (`Failed`) виден всегда, его прятать нечем.
+    /// Живой прогон 9.11: `State::Off` значит «обслуживание не поднято», и у карточки с базой здесь выключение с 26.10 ОТПУСКАЕТ слушатели — экран подменяет показанное на `Off`, а отказ (`Failed`) виден всегда, его прятать нечем. (До 6.4 развилкой был ключ `mode`; теперь — место базы.)
     #[test]
-    fn local_mode_hides_up_behind_the_flag_but_shows_a_failure_regardless() {
+    fn a_base_here_card_hides_up_behind_the_flag_but_shows_a_failure_regardless() {
         let now = Instant::now();
-        assert_eq!(local_display("local", false, State::Up { since: now }), State::Off);
-        assert_eq!(local_display("local", false, State::Connecting), State::Off);
-        assert_eq!(local_display("local", true, State::Up { since: now }), State::Up { since: now });
+        assert_eq!(local_display(true, false, State::Up { since: now }), State::Off);
+        assert_eq!(local_display(true, false, State::Connecting), State::Off);
+        assert_eq!(local_display(true, true, State::Up { since: now }), State::Up { since: now });
         let failed = State::Failed("порт занят".into());
-        assert_eq!(local_display("local", false, failed.clone()), failed);
-        // Туннельный режим — состояние сеанса идёт как есть, флаг тут ни при чём.
-        assert_eq!(local_display("tunnel", false, State::Up { since: now }), State::Up { since: now });
+        assert_eq!(local_display(true, false, failed.clone()), failed);
+        // База на том компьютере — состояние сеанса дозвона идёт как есть, флаг тут ни при чём.
+        assert_eq!(local_display(false, false, State::Up { since: now }), State::Up { since: now });
     }
 }

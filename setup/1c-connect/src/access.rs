@@ -4927,7 +4927,9 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         };
 
         assert!(!writes(true), "база здесь — стороне записи не выдано: не выдавали, значит нет");
-        assert!(!writes(false), "и с базой на той стороне тот же ответ: сказать «можно писать» настройкам больше нечем");
+        // Второй половины — «и с базой на той стороне тот же ответ» — больше нет (задача 6.4): карточке с базой на том компьютере
+        // код не выдают вовсе (`codes::no_code_note`), и ребра стороны у неё не рождается — спрашивать не о чем. Держит это
+        // `codes::tests::a_card_that_waits_for_nobody_is_refused_in_words`.
         // Положительная сверка: складыватель УМЕЕТ выдать запись — значит измеренный ноль выше есть узкое умолчание вопроса о
         // стороне, а не сломанный складыватель, на котором проба зеленела бы и ничего не стерегла.
         assert!(writes_data(&allowed_by(true, "")), "вводная: состав умеет нести запись данных, когда её выдают");
@@ -4940,7 +4942,6 @@ allowed = ["read_data", "write_data", "read_configuration", "alter_base", "proje
         c.name = "Бухгалтерия".into();
         c.base_path = r"C:\Bases\Buh".into();
         c.base_here = base_here;
-        c.mode = "tunnel".into();
         c.db_user = "Администратор".into();
         c.project = r"C:\proj\buh".into();
         cfg.current = "Бухгалтерия".into();

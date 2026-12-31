@@ -196,7 +196,6 @@ mod tests {
     fn a_card_calling_a_base_elsewhere_is_not_asked_for_a_path() {
         let mut c = card();
         c.base_here = false;
-        c.mode = "tunnel".into();
         c.base_path = String::new();
         c.db_user = String::new();
         assert_eq!(missing(Deed::Serve, &c), Vec::new());

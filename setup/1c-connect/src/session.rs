@@ -213,11 +213,13 @@ impl State {
         }
     }
 
-    /// Слова по `cfg.current().mode`: в туннельном — как раньше, в локальном —
-    /// про MCP (слушатели держат порты сами, переподключаться там не от
-    /// чего — см. `start`), а не про сеанс связи со средой.
-    pub fn label(&self, mode: &str) -> String {
-        let local = mode == "local";
+    /// Слова по месту базы ТЕКУЩЕЙ карточки: у карточки с базой здесь — про
+    /// доступ к 1С (слушатели держат порты сами, переподключаться там не от
+    /// чего — см. `start`), у карточки с базой на том компьютере — про дозвон
+    /// туда. До 6.4 развилку держал ключ `mode`; ось осталась одна, и слова
+    /// идут за ней же (`base_here`).
+    pub fn label(&self, base_here: bool) -> String {
+        let local = base_here;
         match self {
             State::Off => {
                 if local {
@@ -726,8 +728,7 @@ pub fn start_with_enabled(
             //
             // Третьего хода нет с 11.11: им был ssh в среду разработки, и среда уехала из программы целиком (план
             // `2026-11-11-env-removal.md`). Поднять туннель этой развилкой стало невыразимо, а не запрещено условием.
-            let combo = crate::cfg::Combo::of(cfg.current());
-            let toward = crate::listen::Toward::of(combo, wiring.to_channel.clone());
+            let toward = crate::listen::Toward::of(cfg.current(), wiring.to_channel.clone());
             // Ключи карточек — ОДИН экземпляр на процесс (`agentkey::shared`):
             // строка, рождённая окном, обязана узнаваться слушателем, а
             // забытая при удалении карточки — исчезать у обоих.
@@ -1306,19 +1307,19 @@ mod tests {
 
     #[test]
     fn labels_say_how_long_and_why() {
-        assert_eq!(State::Up { since: Instant::now() }.label("tunnel"), "подключён 0 мин");
-        assert!(State::Retrying("нет связи".into()).label("tunnel").contains("нет связи"));
-        assert_eq!(State::Off.label("tunnel"), "не подключён");
+        assert_eq!(State::Up { since: Instant::now() }.label(false), "подключён 0 мин");
+        assert!(State::Retrying("нет связи".into()).label(false).contains("нет связи"));
+        assert_eq!(State::Off.label(false), "не подключён");
     }
 
     #[test]
     fn local_mode_labels_speak_about_mcp() {
-        assert_eq!(State::Off.label("local"), "Доступ к 1С выключен");
-        assert_eq!(State::Connecting.label("local"), "включаю…");
-        assert_eq!(State::Up { since: Instant::now() }.label("local"), "доступ к 1С включён 0 мин");
+        assert_eq!(State::Off.label(true), "Доступ к 1С выключен");
+        assert_eq!(State::Connecting.label(true), "включаю…");
+        assert_eq!(State::Up { since: Instant::now() }.label(true), "доступ к 1С включён 0 мин");
         // Отказ — сама причина, без слова «подключён»: в локальном режиме
         // связи со средой нет, есть только слушатели на петле.
-        assert_eq!(State::Failed("порт занят".into()).label("local"), "порт занят");
+        assert_eq!(State::Failed("порт занят".into()).label(true), "порт занят");
     }
 
     /// Находка ревью задачи 3 (второй проход): `set` на тех же параметрах не

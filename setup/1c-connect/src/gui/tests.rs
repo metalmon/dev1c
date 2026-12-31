@@ -99,7 +99,7 @@ fn a_second_field_joining_the_list_is_noted_again() {
 fn adopt_cfg_rolls_back_a_live_only_change_to_what_is_on_disk() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.cfg.current_mut().db_user = "на-диске".into();
         },
         |cx| {
@@ -205,9 +205,9 @@ async fn a_settings_edit_on_disk_reaches_the_open_window_only_when_it_changed(cx
 /// зеленит и не красит карточку своим содержимым: `apply_facts` смотрит
 /// `serving` на момент применения, а не на момент старта расчёта.
 ///
-/// `mode = "local"` — обязательно (Important 7 ревью задач 5+6): у
-/// `Ui::for_test` режим туннельный и `link = State::Off`, поэтому
-/// `serving()` там ложно независимо от `ui.enabled` — тест оставался
+/// База здесь — названа вслух (Important 7 ревью задач 5+6, тогда — о режиме
+/// `local`): у карточки с базой на том компьютере при `link = State::Off`
+/// `serving()` ложно независимо от `ui.enabled` — тест оставался
 /// зелёным и без строки, которую он проверяет. Обратная половина внизу
 /// это и сторожит: при поднятом флаге тот же набор применяется.
 #[test]
@@ -215,7 +215,7 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
     let fact = || vec![Check::fail("проект", "не разложен", "install")];
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(false, Ordering::Relaxed);
         },
         |cx| {
@@ -248,7 +248,7 @@ fn a_set_that_arrives_after_the_switch_went_off_is_dropped() {
 fn the_tick_path_never_asks_the_cold_gate() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             assert!(gate_now(&ui.kit, &ui.cfg).is_some(), "в каталоге теста замок обязан быть заперт");
         },
         |cx| {
@@ -280,7 +280,7 @@ fn the_tick_path_never_asks_the_cold_gate() {
 fn a_stale_generation_answer_is_dropped() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             readiness_of(cx, |f| {
@@ -575,26 +575,23 @@ fn tooltip_names_the_phase_and_minutes() {
         stale_noted: false,
     };
     let ok = Verdict::Ready;
-    assert_eq!(
-        tray_tooltip(Some(&r), &State::Up { since: now }, "tunnel", &ok, None, now),
-        "1c-connect: выгружаю конфигурацию из 1С, 12 мин"
-    );
+    assert_eq!(tray_tooltip(Some(&r), &State::Up { since: now }, false, &ok, None, now), "1c-connect: выгружаю конфигурацию из 1С, 12 мин");
     let fresh = Running { started: now, seen: now, ..r };
-    assert_eq!(tray_tooltip(Some(&fresh), &State::Off, "tunnel", &ok, None, now), "1c-connect: выгружаю конфигурацию из 1С, меньше минуты");
-    assert_eq!(tray_tooltip(None, &State::Up { since: now }, "tunnel", &ok, None, now), "1c-connect: подключён");
+    assert_eq!(tray_tooltip(Some(&fresh), &State::Off, false, &ok, None, now), "1c-connect: выгружаю конфигурацию из 1С, меньше минуты");
+    assert_eq!(tray_tooltip(None, &State::Up { since: now }, false, &ok, None, now), "1c-connect: подключён");
     // Находка 22 осмотра 10.11: в локальном режиме подключаться не к чему —
     // подсказка называет предмет выключателя, а не связь.
-    assert_eq!(tray_tooltip(None, &State::Up { since: now }, "local", &ok, None, now), format!("1c-connect: {} включён", crate::SUBJECT));
-    assert_eq!(tray_tooltip(None, &State::Connecting, "local", &ok, None, now), format!("1c-connect: {} не включён", crate::SUBJECT));
-    assert_eq!(tray_tooltip(None, &State::Connecting, "tunnel", &ok, None, now), "1c-connect: не подключён");
+    assert_eq!(tray_tooltip(None, &State::Up { since: now }, true, &ok, None, now), format!("1c-connect: {} включён", crate::SUBJECT));
+    assert_eq!(tray_tooltip(None, &State::Connecting, true, &ok, None, now), format!("1c-connect: {} не включён", crate::SUBJECT));
+    assert_eq!(tray_tooltip(None, &State::Connecting, false, &ok, None, now), "1c-connect: не подключён");
     // Выключатель выключен — то же слово, что у карточки (круг починки 1
     // задач 2+8, Important 1): «не подключён» было бы ложью про связь.
-    assert_eq!(tray_tooltip(None, &State::Off, "tunnel", &ok, None, now), format!("1c-connect: {}", panel::OFF_WORD));
+    assert_eq!(tray_tooltip(None, &State::Off, false, &ok, None, now), format!("1c-connect: {}", panel::OFF_WORD));
     // Причина замка — в подсказке значка; идущая операция её побеждает
     // (тот же порядок разрешения, что в карточке).
     let why = Some("не задан пользователь базы");
-    assert_eq!(tray_tooltip(None, &State::Off, "local", &ok, why, now), "1c-connect: нельзя включить: не задан пользователь базы");
-    assert_eq!(tray_tooltip(Some(&r), &State::Off, "local", &ok, why, now), "1c-connect: выгружаю конфигурацию из 1С, 12 мин");
+    assert_eq!(tray_tooltip(None, &State::Off, true, &ok, why, now), "1c-connect: нельзя включить: не задан пользователь базы");
+    assert_eq!(tray_tooltip(Some(&r), &State::Off, true, &ok, why, now), "1c-connect: выгружаю конфигурацию из 1С, 12 мин");
 }
 
 /// Круг починки 1 задач 2+8, Important 1: подсказка значка и карточка
@@ -606,10 +603,10 @@ fn tooltip_names_the_phase_and_minutes() {
 #[test]
 fn the_tray_tooltip_and_the_card_agree_while_the_switch_is_off() {
     let now = Instant::now();
-    for mode in ["local", "tunnel"] {
-        let tip = tray_tooltip(None, &State::Off, mode, &Verdict::Checking, None, now);
-        let card_title = panel::card(None, &State::Off, mode, &Verdict::Checking, None, now).title;
-        assert!(tip.contains(&card_title), "{mode}: подсказка «{tip}» не содержит слова карточки «{card_title}»");
+    for base_here in [true, false] {
+        let tip = tray_tooltip(None, &State::Off, base_here, &Verdict::Checking, None, now);
+        let card_title = panel::card(None, &State::Off, base_here, &Verdict::Checking, None, now).title;
+        assert!(tip.contains(&card_title), "база здесь {base_here}: подсказка «{tip}» не содержит слова карточки «{card_title}»");
     }
 }
 

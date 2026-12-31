@@ -41,7 +41,7 @@ fn the_switch_going_off_drops_the_set() {
     // на безусловном сбросе, то есть на сломанном коде.
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -58,7 +58,7 @@ fn the_switch_going_off_drops_the_set() {
 
             // Путь первый: щелчок по переключателю.
             assert!(!flip_enabled_only(cx), "щелчок выключил");
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             assert!(!serving(cx.global::<Ui>(), conn(cx)));
             let f = readiness(cx);
@@ -99,7 +99,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
     in_app_with(
         |ui| {
             ui.tx = tx;
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -111,7 +111,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
             assert!(f.kit_facts.is_empty(), "кит-проход уже звали — самый частый путь проверять нечем");
 
             cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             assert!(!serving(cx.global::<Ui>(), conn(cx)));
             assert!(readiness(cx).facts.is_empty(), "набор выключенного обслуживания остался на экране");
@@ -149,7 +149,7 @@ fn the_tab_still_has_the_kit_to_show_the_moment_the_switch_goes_off() {
 fn the_hour_belongs_to_a_full_set() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -169,7 +169,7 @@ fn the_hour_belongs_to_a_full_set() {
             apply_facts(cx, gen, vec![Check::pass("база", "есть")]);
             assert!(readiness(cx).facts_at.is_some());
             cx.global::<Ui>().enabled.store(false, Ordering::Relaxed);
-            conn_of(cx, |d| d.link = local_display("local", false, d.link.clone()));
+            conn_of(cx, |d| d.link = local_display(true, false, d.link.clone()));
             sync_tray(cx, Instant::now());
             let f = readiness(cx);
             assert!(f.facts.is_empty());
@@ -205,7 +205,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
     let why = "порт 7771 занят, кем — не видно".to_string();
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             with_params_file(ui);
         },
         |cx| {
@@ -244,7 +244,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
 }
 
 /// Обратная сторона: живой сеанс вторым поверх себя не поднимается —
-/// слушатели в локальном режиме держат порты весь срок процесса, и
+/// у карточки с базой здесь слушатели держат порты весь срок процесса, и
 /// щелчок переключателем их не рвёт (Zed не переподключается сам).
 /// А показанный `Failed` — тот же конец сеанса, только увиденный раньше,
 /// чем поток отдал `done`: щелчок, попавший в это окно, тоже не должен
@@ -253,7 +253,7 @@ fn enabling_after_a_bind_failure_starts_a_fresh_session() {
 fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             with_params_file(ui);
         },
         |cx| {
@@ -280,7 +280,7 @@ fn a_live_session_is_not_restarted_but_a_shown_failure_is_reason_enough() {
 fn flip_enabled_only_touches_the_flag_and_nothing_else() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             let session = doomed_session(cx.global::<Ui>());
@@ -431,7 +431,7 @@ fn the_gate_reason_reaches_the_bridge() {
 fn a_failed_publication_tells_the_agent_what_really_happened() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -462,17 +462,18 @@ fn a_failed_publication_tells_the_agent_what_really_happened() {
 #[test]
 fn serving_means_the_flag_the_bridge_reads() {
     let mut ui = Ui::for_test();
-    assert_eq!(ui.cfg.current().mode, "tunnel");
+    // База на том компьютере: обслуживание и есть сеанс дозвона (до 6.4 эту половину держал режим «tunnel»).
+    ui.cfg.current_mut().base_here = false;
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
     ui.enabled.store(false, Ordering::Relaxed);
-    assert!(!serving(&ui, &d), "туннель поднят, а обслуживание погашено — это не «обслуживаем»");
+    assert!(!serving(&ui, &d), "канал поднят, а обслуживание погашено — это не «обслуживаем»");
     ui.enabled.store(true, Ordering::Relaxed);
     assert!(serving(&ui, &d));
     d.link = State::Off;
-    assert!(!serving(&ui, &d), "в туннеле без сеанса вызову некуда ехать");
-    // В локальном режиме слушатели подняты всегда — говорит только флаг.
-    ui.cfg.current_mut().mode = "local".into();
+    assert!(!serving(&ui, &d), "без сеанса дозвона вызову некуда ехать");
+    // У карточки с базой здесь слушатели подняты всегда — говорит только флаг.
+    ui.cfg.current_mut().base_here = true;
     assert!(serving(&ui, &d));
     ui.enabled.store(false, Ordering::Relaxed);
     assert!(!serving(&ui, &d));
@@ -486,7 +487,7 @@ fn serving_means_the_flag_the_bridge_reads() {
 fn a_failed_publication_douses_serving() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
             ui.enabled.store(true, Ordering::Relaxed);
         },
         |cx| {
@@ -545,7 +546,7 @@ fn a_latching_gate_reaches_the_tray_even_with_nothing_to_douse() {
 fn unreadable_settings_keep_the_gate_shut_through_every_recount() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             conn_of(cx, |d| {
@@ -587,7 +588,7 @@ fn unreadable_settings_keep_the_gate_shut_through_every_recount() {
 fn a_gate_that_latches_douses_serving_once() {
     in_app_with(
         |ui| {
-            ui.cfg.current_mut().mode = "local".into();
+            ui.cfg.current_mut().base_here = true;
         },
         |cx| {
             conn_of(cx, |d| {
@@ -642,12 +643,12 @@ fn the_gate_never_switches_serving_back_on() {
 /// докстрока `row` объясняет словами, а не тестом: `State` их не различает
 /// вовсе, проверять нечего.
 ///
-/// Соединение нарочно НЕ локальное (`mode = "tunnel"`): умолчание
-/// `Connection::default()` — локальный режим (30.10), а у него своя пара
-/// слов, проверенная отдельным тестом ниже.
+/// Карточка нарочно с базой на том компьютере (`base_here: false`): умолчание
+/// `Connection::default()` — база здесь, а у такой карточки своя пара слов,
+/// проверенная отдельным тестом ниже.
 #[test]
 fn row_folds_eight_contract_states_into_five_words() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).state, "подключено");
     assert_eq!(row(&c, false, Some(&State::Connecting)).state, "подключается");
     assert_eq!(row(&c, false, Some(&State::Retrying(String::new()))).state, "подключается снова");
@@ -664,7 +665,7 @@ fn row_folds_eight_contract_states_into_five_words() {
 /// только открыл, улетела первой строкой наверх списка.
 #[test]
 fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, true, Some(&State::Off)).state, "не подключено");
 }
 
@@ -674,7 +675,7 @@ fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
 /// протокольный стенд-ин, как был `Off`. Три состояния — три разных слова.
 #[test]
 fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let off = row(&c, true, Some(&State::Off)).state;
     let connecting = row(&c, true, Some(&State::Connecting)).state;
     let retrying = row(&c, true, Some(&State::Retrying(String::new()))).state;
@@ -695,7 +696,7 @@ fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
 /// больше не на чём.
 #[test]
 fn a_connection_with_no_known_state_is_not_waiting_for_permission() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).state, "не подключено");
 }
 
@@ -706,7 +707,7 @@ fn a_connection_with_no_known_state_is_not_waiting_for_permission() {
 /// Вопрос владельца 3.11, из которого эта проверка и взялась.
 #[test]
 fn a_local_connection_speaks_about_tools_not_about_a_link() {
-    let local = Connection { mode: "local".into(), ..Default::default() };
+    let local = Connection::default();
     assert_eq!(row(&local, true, Some(&State::Up { since: Instant::now() })).state, "включено");
     assert_eq!(row(&local, true, None).state, "выключено");
 }
@@ -743,21 +744,21 @@ fn none(_: &str) -> Option<State> {
 fn cfg_all_accept() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), ..Default::default() },
-            Connection { name: "Лютик".into(), mode: "tunnel".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), ..Default::default() },
+            Connection { name: "Лютик".into(), ..Default::default() },
         ],
         ..Default::default()
     }
 }
 
-/// По одному соединению на каждую из трёх групп — ровно то смешение,
-/// которое спрашивал владелец 3.11.
+/// По одному соединению на каждую из двух групп — ровно то смешение,
+/// которое спрашивал владелец 3.11 (третья группа, «всё на одной машине»,
+/// снята с ключом `mode` задачей 6.4).
 fn cfg_accept_dial_local() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Ромашка".into(), mode: "tunnel".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), base_here: false, ..Default::default() },
-            Connection { name: "Эта машина".into(), mode: "local".into(), ..Default::default() },
+            Connection { name: "Ромашка".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -775,10 +776,8 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
             _ => None,
         })
         .collect();
-    // Слово — из словаря закона окна: «всё на одной машине», не «на этой
-    // машине» (находка 4, брифа задачи 4 плана «Окно в okta-ui») — то же
-    // слово, что у `LOCAL_ANSWER`/`topology_answers`.
-    assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам", "Всё на одной машине"]);
+    // Подписей две: третья, «Всё на одной машине», снята с ключом `mode` (задача 6.4) — такой карточки больше нет.
+    assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам"]);
 }
 
 // **Проба про карточку с непонятным словом о том, кто кому звонит, снята вместе с четвёртой подписью списка** (задача 6.4):
@@ -789,8 +788,8 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
 fn cfg_accept_and_dial() -> Cfg {
     Cfg {
         connections: vec![
-            Connection { name: "Василёк".into(), mode: "tunnel".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), mode: "tunnel".into(), base_here: false, ..Default::default() },
+            Connection { name: "Василёк".into(), ..Default::default() },
+            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -869,22 +868,24 @@ fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
 #[test]
 fn the_two_onboarding_answers_set_the_topology() {
     let a = onboarding_answers();
-    assert_eq!(a[0], (LOCAL_ANSWER.0, LOCAL_ANSWER.1), "первым — «Всё на одной машине»");
-    assert_eq!(a[1].1, "tunnel", "вторым — «есть вторая сторона», и значение его — ось карточки");
+    assert_eq!(a[0], (crate::gui::panel::base_here_label(true), BASE_HERE_ANSWER), "первым — «База здесь»");
+    assert_eq!(a[1], (crate::gui::panel::base_here_label(false), BASE_THERE_ANSWER), "вторым — «База на том компьютере»");
+    // Значения — слова, какими `base_here` пишется точечной записью (`parse_key`): ось карточки одна, и ответ называет её.
+    assert_eq!([a[0].1, a[1].1], ["true", "false"]);
 }
 
-/// **Вопрос «Это соединение» задают двое — переключатель раскрытой карточки и меню «+ Новое соединение», — и перечень у него ОДИН**
+/// **Вопрос «База и агенты» задают двое — переключатель раскрытой карточки и меню «+ Новое соединение», — и перечень у него ОДИН**
 /// (находка владельца 8.12 на живом окне: «а у нас не должно быть ещё локальное подключение, всё на этой машине?»; до той правки
 /// меню знало не все ответы, а порядок жил только в отрисовке карточки).
 ///
-/// **Ответов было три, стало два, и второй перечень исчез вовсе** (задача 6.4): онбординг держал свои два — про то, кто кому
-/// звонит, — а спрашивать это больше нечего. Проба сторожит именно единственность: онбординг обязан отдавать ТО ЖЕ, что
-/// переключатель, иначе человек, ответивший на пустой «Связи», открыл бы карточку и не узнал своего ответа.
+/// **Вопросов было два, остался один, и второго перечня нет вовсе** (задача 6.4): «Это соединение» снято с ключом `mode`, и меню
+/// заведения спрашивает то же, что переключатель карточки, — где база. Проба сторожит именно единственность: онбординг обязан
+/// отдавать ТО ЖЕ, что переключатель, иначе человек, ответивший на пустой «Связи», открыл бы карточку и не узнал своего ответа.
 #[test]
 fn the_topology_question_has_one_list_of_answers() {
     assert_eq!(topology_answers(), onboarding_answers(), "два места, один вопрос — и перечень обязан быть один");
     let a = topology_answers();
-    assert_eq!(a[0], (LOCAL_ANSWER.0, LOCAL_ANSWER.1), "первым — «Всё на одной машине»");
+    assert_eq!(a[0].0, crate::gui::panel::base_here_label(true), "слова — те же, что на кнопке переключателя карточки");
     assert_ne!(a[1].0, a[0].0, "и второй ответ не повторяет первый словом");
 }
 
@@ -930,7 +931,7 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
 /// вместо приглашения ответить.
 #[test]
 fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let declined = Enroll { declined: true, ..Default::default() };
     assert_eq!(super::row(&c, false, None, &declined).state, "отклонено");
     let again = Enroll { declined: true, waiting: true, ..Default::default() };
@@ -944,7 +945,7 @@ fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
 /// живёт она рядом с ним (`contract::tests::being_enrolled_is_not_a_contract_state`).
 #[test]
 fn being_enrolled_is_not_a_word_on_the_row() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let enrolled = Enroll { enrolled: 3, ..Default::default() };
     assert_eq!(super::row(&c, false, None, &enrolled).state, "не подключено");
 }
@@ -958,7 +959,7 @@ fn being_enrolled_is_not_a_word_on_the_row() {
 /// слово, то есть врали про три из четырёх.
 #[test]
 fn each_card_shows_the_life_of_its_own_stream() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let with = |f: Flow| Enroll { flow: Some(f), ..Default::default() };
 
     assert_eq!(super::row(&c, false, None, &with(Flow::Calling)).state, "подключается");
@@ -975,7 +976,7 @@ fn each_card_shows_the_life_of_its_own_stream() {
 /// значило бы сказать «не подключено» там, где сеанс поднят.
 #[test]
 fn the_cards_own_stream_outranks_the_machines_transport() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let up = State::Up { since: Instant::now() };
 
     let broken_stream = Enroll { flow: Some(Flow::Broken), ..Default::default() };
@@ -990,7 +991,7 @@ fn the_cards_own_stream_outranks_the_machines_transport() {
 /// карточке, по которой первая уже подключена).
 #[test]
 fn a_waiting_request_still_wins_over_a_live_stream() {
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     let both = Enroll { waiting: true, flow: Some(Flow::Up), ..Default::default() };
     assert_eq!(super::row(&c, false, None, &both).state, "ждёт разрешения");
 }
@@ -1000,7 +1001,7 @@ fn a_waiting_request_still_wins_over_a_live_stream() {
 /// соединение, у которого оба конца здесь, «ждёт разрешения».
 #[test]
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
-    let c = Connection { mode: "local".into(), ..Default::default() };
+    let c = Connection::default();
     let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, enrolled: 2, flow: Some(Flow::Up) };
     assert_eq!(super::row(&c, false, None, &noisy).state, "выключено");
     assert_eq!(super::row(&c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
@@ -1030,8 +1031,8 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
 /// **Окно рассказывает управляющей двери о связи КАЖДОЙ карточки, и теми же словами, что строка списка** (задача 9: прежде оно клало
 /// `cards: None` — «о связи пока не сообщаю», потому что класть было нечего).
 ///
-/// Три карточки и три разных случая в одном снимке: текущая держит транспорт и получает его слово; соседняя туннельная о связи
-/// молчит (своего потока у неё нет, транспорт — не её), и строки у неё нет вовсе; локальная не о связи вообще — у неё своя пара слов
+/// Три карточки и три разных случая в одном снимке: текущая держит транспорт и получает его слово; соседняя звонящая о связи
+/// молчит (своего потока у неё нет, транспорт — не её), и строки у неё нет вовсе; карточка с базой здесь не о связи вообще — у неё своя пара слов
 /// на экране («включено»/«выключено»), и пусти её в снимок, `status` назвал бы это «подключено».
 ///
 /// Слово сверяется с общим словарём, а не с литералом: сверка с «подключено» буквой пережила бы подмену словаря, ради единственности
@@ -1041,9 +1042,9 @@ fn the_window_tells_the_door_the_state_of_every_card() {
     let mut ui = Ui::for_test();
     ui.cfg = cfg_with(&["Ромашка", "Клевер", "Своя"]);
     for c in &mut ui.cfg.connections {
-        c.mode = "tunnel".into();
+        c.base_here = false;
     }
-    ui.cfg.connections[2].mode = "local".into();
+    ui.cfg.connections[2].base_here = true;
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
 
@@ -1090,7 +1091,7 @@ fn a_word_and_a_colour_are_set_together() {
     }
     // Состояния контракта нет вовсе — обслуживание не поднято. Слово ставит `row`, цвет — та же серая точка, что у `Contract::No`.
     assert_eq!(dot_of(None), Dot::Off);
-    let c = Connection { mode: "tunnel".into(), ..Default::default() };
+    let c = Connection { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).dot, Dot::Off, "«не подключено» — серая точка");
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).dot, Dot::Up, "«подключено» — зелёная");
     assert_eq!(row(&c, false, Some(&State::Failed(String::new()))).dot, Dot::Down, "«разорвано» — красная");

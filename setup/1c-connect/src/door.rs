@@ -1134,7 +1134,7 @@ fn issue_for(kit: &Kit, peer: &crate::peer::Peer, codes: &crate::codes::Codes, c
 fn let_agent_in_for(kit: &Kit, peer: &crate::peer::Peer) -> Result<String, String> {
     let cfg = settings(kit)?;
     let card = cfg.current();
-    if !crate::cfg::Combo::of(card).base_is_here() {
+    if !card.base_is_here() {
         return Err(format!("«{}»: {BASE_NOT_HERE}", card.name));
     }
     peer.let_agent_in();
@@ -2208,7 +2208,6 @@ mod tests {
         let kit = Kit::at(dir.path());
         let card = crate::cfg::Connection {
             name: "Ромашка".into(),
-            mode: "tunnel".into(),
             base_here,
             base_path: if base_here { dir.path().join("Бухгалтерия.1CD").display().to_string() } else { String::new() },
             ..Default::default()
@@ -2493,8 +2492,9 @@ mod tests {
 
         // **Второе подключение той же стороны** (`Call::Return`): человека не спрашивают вовсе — личность доказана самим iroh, —
         // и право записи складывает уже ТА сторона из СВОИХ настроек, а не мы (`enroll::Outcome::Already`). На живом прогоне это
-        // первое, что случится после обрыва, и до этого круга ни теста, ни замера на него не было.
-        let again = ask_at(&base.name, Ask::Dial { code: String::new(), card: None });
+        // первое, что случится после обрыва, и до этого круга ни теста, ни замера на него не было. Возвращается тот, кто звонил, —
+        // сторона с агентами (задача 6.4: владельцу базы звонить не доводится).
+        let again = ask_at(&agents.name, Ask::Dial { code: String::new(), card: Some("Ромашка".into()) });
         let Ok(Answer::Dialled(Ok(back))) = again else {
             panic!("возврат обязан кончиться исходом: {again:?}")
         };
@@ -2503,10 +2503,8 @@ mod tests {
         };
         assert!(!brief.write, "записи стороне не выдают — и возвратный круг говорит ей то же, что первый: {brief:?}");
         assert!(dialled_words("Ромашка", &back).expect("возврат — успех").contains("подключено"));
-        // И человека при этом правда не спрашивали: нового вопроса в списке нет.
-        let Ok(Answer::Requests(Ok(list))) = ask_at(&agents.name, Ask::Requests) else {
-            panic!("список обязан доехать")
-        };
+        // И человека при этом правда не спрашивали: нового вопроса в списке владельца базы нет.
+        let Ok(Answer::Requests(Ok(list))) = ask_at(&base.name, Ask::Requests) else { panic!("список обязан доехать") };
         assert!(list.is_empty(), "возврат по уже данному допуску заявки не поднимает: {list:?}");
     }
 
@@ -3182,20 +3180,19 @@ mod tests {
         );
     }
 
-    /// **Пара B: сторона получает доступ, хотя записи зачисления у владельца базы нет и быть не может.**
+    /// **Звонившую сторону дверь судит по её РЕБРУ и по ЖИВОМУ доказательству — и только по ним.**
     ///
-    /// Чем опасен случай (Critical ревью задачи 2): единственный продуктовый писатель книги зачислений стоит у ПРИНИМАЮЩЕЙ машины
-    /// (`enroll::accept_side`). В паре B база у ЗВОНЯЩЕГО — он никого не зачисляет, зачисляют его, — и книга, построенная по одним
-    /// зачислениям, сняла бы у его стороны инструменты ЦЕЛИКОМ. Право на этой дороге даёт живой допуск, и дверь берёт его там же.
+    /// Что здесь сторожится (Critical ревью задачи 2, в новом носителе): право стороны живёт в книге рёбер, куда его кладёт
+    /// гашение кода владельцем (`access::redeem`), и спрашивается у двери (`door::may`) по доказательству живого разговора. Книга
+    /// допуска в приговор не входит вовсе (задача 6.4): она есть у владельца базы — он принимает и зачисляет, — но права из неё
+    /// не выводят. До 6.4 эта проба стояла на паре B, где владелец базы звонил сам и записи у него не бывало; пары не стало,
+    /// утверждение о двери то же.
     ///
-    /// **Круг строится ТАК, КАК ЕГО СТРОИТ ПРОДУКТ** — настоящим кругом пары B (`the_circle`, тот же, что у соседнего теста), без
-    /// единого ручного `enroll`. Проба, которая вписала бы сторону в книгу руками, держала бы состояние, которого пара B не
-    /// производит вовсе: то есть сторожила бы реализацию, а не случай, — ровно тем и прошла найденная дыра.
-    ///
-    /// Пустая книга проверяется ЗДЕСЬ же и до приговора: без этой строки проба осталась бы зелёной и у двери, которая берёт право
-    /// из книги, — то есть перестала бы отличать починку от дыры.
+    /// **Круг строится ТАК, КАК ЕГО СТРОИТ ПРОДУКТ** — настоящим кругом (`the_circle`, тот же, что у соседнего теста), без единого
+    /// ручного `enroll`. Проба, которая вписала бы сторону в книгу руками, сторожила бы реализацию, а не случай, — ровно тем и
+    /// прошла найденная дыра.
     #[test]
-    fn pair_b_gives_the_party_access_without_any_enrolment_record() {
+    fn the_party_that_dialled_in_is_judged_by_its_edge_and_its_live_proof() {
         let agents = a_stand("pair-b-may-agents", false);
         let base = a_stand("pair-b-may-base", true);
         let outcome = the_owners_circle(&agents, &base, Said::Allow);
@@ -3203,10 +3200,12 @@ mod tests {
 
         let cfg = crate::cfg::Cfg::load_unchecked(&base.kit).expect("настройки владельца базы");
         let card = cfg.current().id();
-        let book = crate::enrolled::Book::open(base.kit.state()).expect("книга допуска владельца базы");
-        assert!(book.of(&card).is_empty(), "в паре B владелец базы никого не зачисляет — зачисляют его; запись взяться неоткуда");
-
         let them = crate::node::id_from_state(agents.kit.state()).expect("ключ узла стороны с агентами");
+        // Пара одна (задача 6.4): владелец базы ПРИНИМАЕТ и зачисляет звонящего — запись в его книге допуска есть. Прежде проба
+        // стояла на паре B, где записи не бывало, и мерила дверь, берущую право из живого допуска; дороги этой больше нет.
+        let book = crate::enrolled::Book::open(base.kit.state()).expect("книга допуска владельца базы");
+        assert!(book.of(&card).iter().any(|p| p.key == them), "владелец базы зачислил звонившую сторону: {:?}", book.of(&card));
+
         // Ребро ложится в файл после ответа двери звонящему — ждём его, иначе проба мерила бы миг до записи.
         for _ in 0..200 {
             if parties_of(&base, &card).contains(&them) {
@@ -3215,8 +3214,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         let asking = crate::access::Asking {
-            // Доказательство такое, каким его собрал бы допуск пары B: наш круг ЗВОНИЛ, и карточка та же.
-            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), true)),
+            // Доказательство такое, каким его собрал бы допуск принимающей: звонили НАМ, и карточка та же.
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), false)),
             agreed: crate::access::Ability::every(),
         };
         // Выдано стороне — чтение данных, и только оно (`access::to_a_party`; каталога проекта у карточки стенда нет). Проверяется
@@ -3234,7 +3233,7 @@ mod tests {
         // (`peer::Live::cut`) и после конца круга; что отзыв правда его убивает, меряется у самого учёта
         // (`peer::tests::a_revoke_kills_the_proof_of_a_dialled_talk`).
         let ended = crate::access::Asking {
-            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), true).without_the_talk()),
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, card.clone(), false).without_the_talk()),
             agreed: crate::access::Ability::every(),
         };
         assert_eq!(
@@ -3246,7 +3245,7 @@ mod tests {
         // И доказательство годится только для СВОЕЙ карточки: спросить им о соседней нельзя.
         let other = crate::cfg::CardId::from_name("Торговля");
         let for_another = crate::access::Asking {
-            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, other, true)),
+            who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(them, other, false)),
             agreed: crate::access::Ability::every(),
         };
         assert_eq!(
@@ -3343,8 +3342,8 @@ mod tests {
     ///
     /// **Круг пробы — тот, который назвало ревью: дозвон → отзыв → перезвон → приговор.** Перезвон делается БЕЗ кода: пустая
     /// строка — это возврат по запомненному партнёру (`peer::target`, `enroll::Call::of`), то есть ровно тот круг, которым сторона
-    /// возвращается сама после любого обрыва. Исход возврата проверяется прямо (`Outcome::Already`): без этого проба зеленела бы
-    /// на недозвоне, то есть на пустоте.
+    /// возвращается сама после любого обрыва. Исход возврата проверяется прямо (с 6.4 — отказ `NotEnrolled` словами «не
+    /// разрешили»; до 6.4, на паре B, — `Outcome::Already`): без этого проба зеленела бы на недозвоне, то есть на пустоте.
     #[test]
     fn a_return_dial_does_not_bring_back_a_revoked_party() {
         let agents = a_stand("pair-b-return-agents", false);
@@ -3374,7 +3373,16 @@ mod tests {
         let Ok(Answer::Dialled(Ok(back))) = again else {
             panic!("возвратный круг обязан состояться: {again:?}")
         };
-        assert!(matches!(back, crate::enroll::Outcome::Already(_)), "круг возвратный, а не заявка по коду: {back:?}");
+        // **Возврат отозванной стороне ОТКАЗЫВАЕТ, а не проходит молча** (задача 6.4). Пара одна, и владелец базы — принимающая
+        // сторона: отзыв снимает у него и ребро, и запись допуска (`revoke_party_everywhere`), а возвратный круг сверяется с
+        // допуском (`enroll::accepting`, `Why::Return`) и получает «подключаться не разрешили». До 6.4 проба стояла на паре B, где
+        // владелец базы звонил сам и записи о нём не бывало: возврат там проходил (`Outcome::Already`), и сторожилось только, что
+        // ребро не рождается заново. Утверждение не ослаблено, а усилено: отзыв теперь закрывает дорогу раньше ребра, и ребро
+        // по-прежнему не появляется (цикл ниже).
+        let crate::enroll::Outcome::NotEnrolled(no) = &back else {
+            panic!("отозванной стороне возврат обязан отказать словами, а не впустить или зачислить заново: {back:?}")
+        };
+        assert_eq!(no.code, crate::wire::code::NOT_ALLOWED, "отказ — о снятом разрешении, а не о коде или карточке: {no:?}");
 
         // Ребро в файл кладётся ПОСЛЕ ответа двери, значит одной проверки мало: смотрим окном в несколько секунд, что оно не
         // появляется вовсе. С дырой оно появляется за миллисекунды после круга.

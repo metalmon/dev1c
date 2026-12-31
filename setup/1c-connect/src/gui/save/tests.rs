@@ -254,12 +254,16 @@ fn saving_to_a_base_another_card_already_holds_is_refused_by_its_name() {
     });
 }
 
+/// **Смена базы у карточки с базой здесь не рвёт слушатели — параметры подменяются живому сеансу** (спека: смена базы незаметна
+/// для Zed, следующий вызов агента уходит в новую базу). До 6.4 так вела себя карточка «всё на одной машине», а принимающая со
+/// второй стороной перезапускала сеанс целиком; карточка теперь одна, и у неё та дорога, которой требовала спека: слушатели и
+/// принятые соединения живут, журнал получает ровно одну строку.
 #[test]
-fn saving_a_new_base_restarts_the_session_and_writes_one_journal_line() {
+fn saving_a_new_base_updates_the_live_session_and_writes_one_journal_line() {
     in_app(|cx| {
         // "webserver": ensure_publication_now (зовётся теперь и отсюда) не
         // должна трогать настоящий httpd/1cv8 этой машины — тест про
-        // перезапуск сеанса, не про публикацию.
+        // сеанс, не про публикацию.
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
@@ -268,10 +272,10 @@ fn saving_a_new_base_restarts_the_session_and_writes_one_journal_line() {
         let mut host = ui_of(cx).cfg.current().clone();
         host.base_path = "C:\\Bases\\Other".into();
         save_host(cx, host).unwrap();
-        assert_eq!(conn(cx).session_gen, gen_before + 1, "сеанс перезапущен один раз");
+        assert_eq!(conn(cx).session_gen, gen_before, "сеанс не перезапускался: база здесь, параметры подменены живому");
         let new_lines = &journal_lines(cx)[log_before..];
         assert_eq!(new_lines.len(), 1, "{new_lines:?}");
-        assert_eq!(new_lines[0].text, "Доступ к 1С перезапущен: база C:\\Bases\\Other");
+        assert_eq!(new_lines[0].text, "Доступ к 1С: параметры обновлены, база C:\\Bases\\Other");
         assert!(conn(cx).session.is_some());
         let _ = conn_of(cx, |d| d.session.take()).unwrap().stop();
     });
@@ -286,7 +290,7 @@ fn saving_a_new_base_in_local_mode_keeps_the_session_and_does_not_restart() {
         // требует, чтобы это было незаметно: слушатели не трогаются, сеанс
         // не перезапускается, следующий вызов уходит в новую базу через
         // `Session::update_cfg`.
-        ui_of(cx).cfg.current_mut().mode = "local".into();
+        ui_of(cx).cfg.current_mut().base_here = true;
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
@@ -306,17 +310,18 @@ fn saving_a_new_base_in_local_mode_keeps_the_session_and_does_not_restart() {
 #[test]
 fn saving_unchanged_fields_does_not_restart_a_live_session() {
     in_app(|cx| {
-        // Смена режима в трее меняет `cfg.current().mode` и зовёт `save_host`
-        // напрямую (не через панель), не трогая поля, которые показывает
-        // окно — `tray::on_menu` перезапускает сеанс сама следом, отдельным
-        // путём; лишнего перезапуска (и лишней строки «MCP перезапущены») на
-        // стороне `save_host` здесь быть не должно.
+        // Смена места базы у текущей карточки зовёт `save_host` напрямую (не
+        // через панель), не трогая поля, которые показывает окно, — и
+        // перезапускает сеанс сама следом, отдельным путём
+        // (`tray::apply_base_here` → `recycle_session`); лишнего перезапуска (и
+        // лишней строки «MCP перезапущены») на стороне `save_host` здесь быть
+        // не должно. До 6.4 той же дорогой шёл ключ `mode`, и проба меняла его;
+        // поля не стало, и запись идёт с карточкой как есть.
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
         let gen_before = conn(cx).session_gen;
         let log_before = journal_lines(cx).len();
-        let mut host = ui_of(cx).cfg.current().clone();
-        host.mode = "local".into();
+        let host = ui_of(cx).cfg.current().clone();
         save_host(cx, host).unwrap();
         assert_eq!(conn(cx).session_gen, gen_before);
         assert_eq!(journal_lines(cx).len(), log_before);
@@ -405,7 +410,7 @@ fn saving_away_a_cold_condition_asks_first() {
 #[test]
 fn saving_away_a_cold_condition_douses_the_card_too() {
     in_app(|cx| {
-        ui_of(cx).cfg.current_mut().mode = "local".into();
+        ui_of(cx).cfg.current_mut().base_here = true;
         ui_of(cx).cfg.current_mut().publication = "webserver".into();
         let s = doomed_session(ui_of(cx));
         conn_of(cx, |d| d.session = Some(s));
@@ -643,7 +648,7 @@ fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
         let before = "[host]\nserver = \"настоящие данные\"\n";
         std::fs::write(&path, before).unwrap();
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o200)).unwrap();
-        let result = save_tray_key(ui_of(cx), "mode", "local");
+        let result = save_tray_key(ui_of(cx), "publication", "webserver");
         // Права вернуть до любых проверок — иначе отказавший `assert!` оставит файл нечитаемым, и следующая же попытка его прочитать (хоть здесь, хоть в чистке temp-каталога) наткнётся на ту же самую причину, что проверяет этот тест.
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         assert!(result.is_err(), "{result:?}");
@@ -694,7 +699,7 @@ fn a_tray_key_write_does_not_touch_an_unreadable_password() {
         // «Чужая машина»: `ui_of(cx).cfg` несёт пустое поле, как после `load_unchecked`
         // на непрочитанном шифртексте — без настоящего похода за DPAPI в тесте.
         ui_of(cx).cfg.current_mut().db_password = String::new();
-        save_tray_key(ui_of(cx), "mode", "local").unwrap();
+        save_tray_key(ui_of(cx), "publication", "webserver").unwrap();
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert!(after.lines().any(|l| l == password_line), "шифртекст пароля должен остаться дословно:\n{after}");
     });
@@ -1178,7 +1183,7 @@ fn adding_a_card_does_not_switch_the_current_base() {
 #[test]
 fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
     {
-        let answer = "tunnel";
+        let answer = crate::gui::link::BASE_THERE_ANSWER;
         let mut ui = Ui::for_test();
         ui.cfg.connections.clear();
         ui.cfg.current = String::new();
@@ -1186,7 +1191,7 @@ fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
 
         let name = add_connection(&mut ui, answer).unwrap();
 
-        assert_eq!(ui.cfg.by_name(&name).expect("карточка в памяти").mode, answer);
+        assert!(!ui.cfg.by_name(&name).expect("карточка в памяти").base_is_here(), "ответ лёг на ось карточки");
         let written = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).expect("и на диске");
         assert_eq!(common::toml_render::count(&written, cfg::CONNECTION), 1, "{written}");
         assert!(written.contains(&format!("name = {name:?}")), "{written}");
@@ -1256,47 +1261,26 @@ fn creating_a_card_still_obeys_the_rules_of_the_list() {
     });
 }
 
-/// Ответ человека на вопрос «Это соединение» (`link::topology_answers`) говорит, что конец не один, — и ложится он на ось
-/// заводимой карточки. До правки `add_connection` оставлял `mode` умолчанием `Connection::default()` — «local» — и первый же
-/// экран после ответа противоречил ответу (замер на живом окне 9.11).
+/// Ответ человека на вопрос «База и агенты» (`link::topology_answers`) ложится на ось заводимой карточки — и на диск той же
+/// записью. До 6.4 вопрос был о второй стороне, и до правки 9.11 `add_connection` оставлял ось умолчанием — первый же экран после
+/// ответа противоречил ответу (замер на живом окне 9.11). Ответ берётся из словаря, а не литералом: это ровно то, что человек
+/// нажмёт в меню.
 ///
-/// Проба о том, что на карточку ложится слово о том, кто кому звонит, снята вместе с самим словом (задача 6.4): ось у ответа
-/// осталась одна, и проверяет её эта.
+/// Пробы о слове «кто кому звонит» и об ответе «всё на одной машине» сняты вместе с самими ответами (задача 6.4): ось у вопроса
+/// одна, и проверяет её эта — обоими ответами.
 #[test]
-fn an_answer_about_connecting_creates_a_card_that_is_not_local() {
-    let mut ui = Ui::for_test();
-    ui.cfg.connections.clear();
-    ui.cfg.current = String::new();
-    let name = add_connection(&mut ui, "tunnel").unwrap();
-    let card = ui.cfg.by_name(&name).expect("карточка добавлена");
-    assert_eq!(card.mode, "tunnel", "ответ про вторую сторону — ответ не про одну машину");
-    assert!(card.base_is_here(), "а где база, человек выбирает в самой карточке: умолчание — здесь");
-}
-
-/// **Третий ответ того же вопроса заводит карточку сам** — находка владельца
-/// 8.12 на живом окне: «а у нас не должно быть ещё локальное подключение, всё
-/// на этой машине?». Меню «+ Новое соединение» предлагало два ответа из трёх,
-/// и карточку одной машины из окна нельзя было завести вовсе.
-///
-/// Проверяется не только `mode`: база у такой карточки ЗДЕСЬ — уход в «одну
-/// машину» из карточки ставит `base_here = true` тем же правилом
-/// (`panel::axis_plan`), и обе оси ложатся одной записью.
-///
-/// Ответ берётся из словаря (`link::topology_answers`), а не литералом: это
-/// ровно то, что человек нажмёт в меню.
-#[test]
-fn the_single_machine_answer_creates_a_local_card() {
+fn the_answer_about_the_base_creates_a_card_with_the_base_where_it_was_said() {
     in_app(|cx| {
-        let answer = crate::gui::link::topology_answers()[0].1;
-        assert_eq!(answer, "local", "первый ответ словаря — «Всё на одной машине»");
-        ui_of(cx).cfg.connections.clear();
-        ui_of(cx).cfg.current = String::new();
-        let name = add_connection(ui_of(cx), answer).unwrap();
-        let card = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена");
-        assert_eq!(card.mode, "local", "человек ответил «всё на одной машине», а карточка вышла туннельной");
-        assert!(card.base_is_here(), "у карточки одной машины база здесь");
-        let written = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).expect("и на диске");
-        assert!(written.contains("mode = \"local\""), "{written}");
+        for (label, answer) in crate::gui::link::topology_answers() {
+            ui_of(cx).cfg.connections.clear();
+            ui_of(cx).cfg.current = String::new();
+            let name = add_connection(ui_of(cx), answer).unwrap();
+            let card = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена");
+            let here = answer == crate::gui::link::BASE_HERE_ANSWER;
+            assert_eq!(card.base_is_here(), here, "«{label}»: место базы карточки — то, что человек ответил");
+            let written = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).expect("и на диске");
+            assert!(written.contains(&format!("base_here = {here}")), "«{label}»: {written}");
+        }
     });
 }
 
@@ -1610,10 +1594,11 @@ fn switching_to_an_invalid_card_is_refused_with_words() {
         let before = std::fs::read_to_string(&path).unwrap();
 
         let e = connect_agents(cx, "Ромашка").unwrap_err();
-        // Слова — для ОКНА: оно называет величину так, как она подписана на экране, и выбор предлагает щелчком. Имя ключа `role` и его
-        // годные значения остаются читателю файла — их снимает `cfg::said_in_window` (её докстрока, задача 6 плана).
-        assert!(e.contains("как подключается это соединение"), "отказ называет величину словами человека: {e}");
-        assert!(!e.contains("role") && !e.contains("accept") && !e.contains("dial"), "и ни ключа toml, ни его значений: {e}");
+        // Слова — для ОКНА: оно называет величину так, как она подписана на экране, и выбор предлагает щелчком. Имя ключа
+        // `publication` и его годные значения остаются читателю файла — их снимает `cfg::said_in_window` (её докстрока, задача 6
+        // плана). Негодное значение — у публикации: прежние поля с закрытым набором (`role`, `mode`) сняты.
+        assert!(e.contains("кто публикует базу"), "отказ называет величину словами человека: {e}");
+        assert!(!e.contains("publication") && !e.contains("webserver"), "и ни ключа toml, ни его значений: {e}");
         assert_eq!(ui_of(cx).cfg.current, "Buh", "отказ не переключает текущее");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
     });
@@ -1741,15 +1726,16 @@ fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
     });
 }
 
-// **Проба про точечную запись слова о том, кто кому звонит, снята вместе со словом** (задача 6.4): тот же приём — один ключ у
-// именованной карточки, сосед словом в слово — держат пробы `set_mode` и `set_base_here` рядом.
+// **Пробы про точечную запись слова о том, кто кому звонит, и ключа «всё на одной машине» сняты вместе с самими ключами** (задача
+// 6.4): тот же приём — один ключ у именованной карточки — держит проба `set_base_here` рядом.
 
-/// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает смену топологии — и человек об этом слышит.
+/// Critical ревью всей ветки, вторая половина: запомненный партнёр не переживает переезд базы сюда — и человек об этом слышит.
 ///
 /// Падало так: точечные писатели не касались `partners.toml` вовсе, и карточка, перещёлкнутая на «всё на одной машине», звонила при
-/// следующем запуске по записанному адресу — прямо против спеки контракта («Принимающая не звонит никогда, даже зная адрес»).
+/// следующем запуске по записанному адресу — прямо против спеки контракта («Принимающая не звонит никогда, даже зная адрес»). С 6.4
+/// «всё на одной машине» не ответ, а переключение то же: карточка, у которой база стала ЗДЕСЬ, звонить перестаёт.
 #[test]
-fn switching_the_mode_forgets_where_the_card_was_calling() {
+fn switching_the_base_here_forgets_where_the_card_was_calling() {
     in_app(|cx| {
         ui_of(cx).cfg.current_mut().base_here = false;
         with_params_file(ui_of(cx));
@@ -1761,10 +1747,10 @@ fn switching_the_mode_forgets_where_the_card_was_calling() {
             "фикстура: партнёр записан, карточке есть куда возвращаться"
         );
 
-        set_mode(cx, "Buh", "local").unwrap();
+        set_base_here(cx, "Buh", true).unwrap();
 
         let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
-        assert!(partners.of(&id).is_none(), "карточке без второй стороны звонить некуда — записи о партнёре больше нет");
+        assert!(partners.of(&id).is_none(), "карточке с базой здесь звонить некуда — записи о партнёре больше нет");
         assert!(crate::gui::enrollment(cx).partners.iter().all(|(c, _)| c != &id), "и снимок окна её больше не числит");
         assert!(
             journal_lines(cx).iter().any(|l| l.text.contains("больше не помнит")),
@@ -1783,9 +1769,10 @@ fn switching_the_mode_forgets_where_the_card_was_calling() {
 /// человеку ГРОМКОЙ строкой говорилось, что возврат потерян, при том что он ничего не менял и терять было нечего.
 #[test]
 fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
-    for (field, from, to) in [("mode", "", "tunnel")] {
+    // Ось одна (задача 6.4), и «то же место» у неё одно: база на том компьютере — и переключатель ставится туда же.
+    for (field, from, to) in [("base_here", false, false)] {
         in_app(|cx| {
-            ui_of(cx).cfg.current_mut().mode = from.into();
+            ui_of(cx).cfg.current_mut().base_here = from;
             with_params_file(ui_of(cx));
             let id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
             crate::enrolled::Partners::open(ui_of(cx).kit.state())
@@ -1794,7 +1781,7 @@ fn a_switch_put_back_where_it_already_stood_loses_nothing_and_says_nothing() {
                 .unwrap();
             crate::gui::save::reread_partners(cx);
 
-            set_mode(cx, "Buh", to).unwrap();
+            set_base_here(cx, "Buh", to).unwrap();
 
             let partners = crate::enrolled::Partners::open(ui_of(cx).kit.state()).unwrap();
             assert!(partners.of(&id).is_some(), "«{field}»: выбор тот же — партнёру незачем уходить");
@@ -1947,7 +1934,7 @@ fn saying_the_base_is_here_always_works_because_it_is_what_opens_the_base_fields
 #[test]
 fn a_fresh_card_with_empty_fields_still_switches() {
     in_app(|cx| {
-        let fresh = add_connection(ui_of(cx), "tunnel").unwrap();
+        let fresh = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
         assert!(ui_of(cx).cfg.by_name(&fresh).unwrap().validate().is_ok(), "пустые поля свежей карточки — не негодность");
 
         set_profile(cx, &fresh, "developer").unwrap();
@@ -2313,8 +2300,8 @@ fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
         // становится текущей на пустом списке, и `Cfg::validate` отказывал про
         // `base_path`. Второй лечит `validate_list` (решение ведущего, вторая
         // волна) — заведение карточки спрашивает только правила списка.
-        let fresh = add_connection(ui_of(cx), "tunnel").unwrap();
-        assert_eq!(ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").mode, "tunnel");
+        let fresh = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
+        assert!(!ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").base_is_here());
     });
 }
 
@@ -2685,45 +2672,22 @@ fn set_keys_writes_every_key_in_one_pass() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
 
-        // Пара ключей взята та, которой окно и пишет обе оси одной записью (`axis_plan`, ответ «всё на одной машине»).
-        set_keys(cx, "Buh", &[("mode", "local"), ("base_here", "true")]).unwrap();
+        // Два ключа разных типов — булев и строковый: пара осей, которую окно писало одной записью до 6.4 (`mode` + `base_here`),
+        // снята вместе с ключом `mode`, а правило «несколько ключей — одна запись» осталось и держится здесь.
+        set_keys(cx, "Buh", &[("base_here", "false"), ("publication", "webserver")]).unwrap();
 
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "local");
-        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here);
+        assert!(text.contains("base_here = false") && text.contains("publication = \"webserver\""), "{text}");
+        assert!(!ui_of(cx).cfg.by_name("Buh").unwrap().base_here);
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().publication, "webserver");
     });
 }
 
-/// Задача 12 «Карточка после живого прогона», находка владельца 9.11: его
-/// последовательность была «Где база» → «На той стороне», затем «Это
-/// соединение» → «Всё на одной машине» — и вышел локальный режим без единого
-/// поля базы, с подписью «Эти поля заполняют на компьютере с базой», хотя в локальном
-/// режиме той стороны не существует. Причина — `panel::set_card_topology_kind`
-/// у ответа «Всё на одной машине» писала только `mode`, а `base_here`
-/// оставался прежним (`false`) молча.
-///
-/// Лечит ровно то же правило, что уже закрыло пару `role`+`mode` у выхода из
-/// локального режима (`set_keys_writes_every_key_in_one_pass`): обе оси
-/// ответа «Это соединение» — одна запись через `set_keys`. Тест держит
-/// именно эту пару ключей от того самого стартового состояния, в котором её
-/// застал владелец (`base_here` уже сбито на `false` отдельным ответом «Где
-/// база»), и смотрит на оба конца — файл и `ui.cfg` — тем же приёмом, что
-/// `set_keys_writes_every_key_in_one_pass`.
-#[test]
-fn answering_one_machine_puts_the_base_here_too() {
-    in_app(|cx| {
-        with_params_file(ui_of(cx));
-        set_base_here(cx, "Buh", false).unwrap();
-
-        set_keys(cx, "Buh", &[("mode", "local"), ("base_here", "true")]).unwrap();
-
-        let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert!(text.contains("mode = \"local\"") && text.contains("base_here = true"), "{text}");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "local");
-        assert!(ui_of(cx).cfg.by_name("Buh").unwrap().base_here, "файл и память согласны: база теперь здесь");
-    });
-}
+// **Проба «ответ „всё на одной машине“ ставит и базу здесь» СНЯТА** (задача 6.4). Она держала пару осей, которую приходилось
+// писать одной записью (находка владельца 9.11: «Это соединение» → «Всё на одной машине» писало только `mode`, и `base_here`
+// оставался `false` молча). Пары не стало вместе с ключом `mode`: ось одна, и держать её в согласии не с чем. Правило «несколько
+// ключей — одна запись» живёт у соседа (`set_keys_writes_every_key_in_one_pass`), а то, что поле без соседа не бывает
+// бессмысленным, — у `cfg::tests::no_field_becomes_meaningless_at_some_value`.
 
 /// Отказ общего ядра — за НЕГОДНОЕ ЗНАЧЕНИЕ, и он отказывает ДО какой-либо
 /// записи: текст файла до и после совпадает побайтово.
@@ -2743,12 +2707,12 @@ fn set_keys_refuses_a_patch_that_breaks_the_card_and_writes_nothing() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let e = set_keys(cx, "Buh", &[("mode", "гибридный")]).unwrap_err();
+        let e = set_keys(cx, "Buh", &[("publication", "гибридная")]).unwrap_err();
 
-        assert!(e.contains("не распознано, одна ли это машина"), "отказ называет величину словами человека: {e}");
-        assert!(!e.contains("mode") && !e.contains("tunnel"), "ни ключа toml, ни его значений: {e}");
+        assert!(e.contains("не распознано, кто публикует базу"), "отказ называет величину словами человека: {e}");
+        assert!(!e.contains("publication") && !e.contains("webserver"), "ни ключа toml, ни его значений: {e}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ не пишет");
-        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().mode, "tunnel", "и в памяти режим не сменился");
+        assert_eq!(ui_of(cx).cfg.by_name("Buh").unwrap().publication, "auto", "и в памяти публикация не сменилась");
     });
 }
 
@@ -2773,7 +2737,6 @@ fn the_owners_card_records_the_developer_profile_while_the_folder_is_empty() {
         {
             let c = ui_of(cx).cfg.current_mut();
             c.base_here = false;
-            c.mode = "tunnel".into();
             c.project = String::new();
         }
         with_params_file(ui_of(cx));

@@ -100,7 +100,7 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
     // Своего чтения книги здесь НЕТ, и это не стиль: читал бы здесь — читал
     // бы про ХОЗЯИНА машины, а ребёнок обслуживает и сторону, и гостя, и
     // клиента по адресу (HIGH 2 ревью). Спрашивает права один — страж
-    // (`mcp_command_guarded` → `door::granted_for`), и он же отказывает,
+    // (`mcp_command_guarded` → `authorize::granted_for`), и он же отказывает,
     // когда их нет: пустого набора по умолчанию на этой дороге не бывает
     // вовсе (HIGH 1 ревью — `unwrap_or_default()` читался как «ничего не
     // запрещено»).
@@ -109,7 +109,7 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
     // `mcp-1c` никто не разбирает** — у этой трубы двери нет (ветвь
     // `!rules.inject` в `handle_request`). Конечная точка названа: дверь
     // начнёт судить и эту дорогу по объявлению самого сервера, и тогда
-    // ключи перестанут быть мерой (довод целиком у `door::granted_for`).
+    // ключи перестанут быть мерой (довод целиком у `authorize::granted_for`).
     //
     // `unwrap_or` у `--profile` ниже — НЕ «значение уже проверено
     // `validate()`», как уверяла прежняя редакция этого комментария (круг
@@ -153,7 +153,7 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
         //
         // Временной верхней границы над `allowed` тоже больше нет: она сужала выданное словом карточки о записи и ушла вместе с
         // ним (задача 6.3). Здесь это ничего не меняет — граница и прежде приезжала уже внутри `allowed`, который считает дверь
-        // (`door::granted_for`); складывать что бы то ни было ВТОРОЙ раз здесь значило бы завести две меры на один вопрос.
+        // (`authorize::granted_for`); складывать что бы то ни было ВТОРОЙ раз здесь значило бы завести две меры на один вопрос.
         crate::access::access_of(allowed),
     ]);
     c.env("MCP_1C_PASSWORD", &cfg.current().db_password);
@@ -193,7 +193,7 @@ pub fn mcp_command(cfg: &crate::cfg::Cfg, kit: &common::kit::Kit, allowed: &crat
 /// **Права СПРАШИВАЮЩЕГО спрашиваются здесь, и их отсутствие — ОТКАЗ** (круг
 /// по ревью 4б-3, HIGH 1 и HIGH 2). Книга не прочиталась, ребра нет, набор
 /// пуст — команда не собирается вовсе, ребёнок не поднимается, агент читает
-/// отказ словами (`door::NO_RIGHTS_TEXT`). Прежде здесь стоял
+/// отказ словами (`authorize::NO_RIGHTS_TEXT`). Прежде здесь стоял
 /// `unwrap_or_default()`, то есть пустой набор поднимал ребёнка «с
 /// бизнес-набором»: пустое по умолчанию читалось как «ничего не запрещено», а
 /// обязано читаться как «ничего не разрешено» — и это ровно против закона,
@@ -208,7 +208,7 @@ pub fn mcp_command_guarded(
     asking: &crate::access::Asking,
 ) -> Result<tokio::process::Command, String> {
     cfg.configuration()?;
-    let allowed = crate::door::granted_for(kit, cfg, &cfg.current().id(), asking)?;
+    let allowed = crate::authorize::granted_for(kit, cfg, &cfg.current().id(), asking)?;
     // Три исхода, не два (круг исправления, последний по этой функции):
     // `NotPublished` — публикация не поднята, и ребёнку незачем стартовать
     // с паролем к порту, на котором ничего нет. Команда не собирается, тем
@@ -400,7 +400,7 @@ pub const ALTER_BASE_ADVICE: &str = "База на этом компьютере
 /// другое: там право выдано, но запись данных под ним не разрешена, а здесь
 /// приговора нет ни на одно умение — доступ не предоставлен, отозван или
 /// агенты не подключены к базе этого компьютера. Три эти случая дверь
-/// отвечает одним словом нарочно (`door::may`), и различать их здесь нечем.
+/// отвечает одним словом нарочно (`authorize::may`), и различать их здесь нечем.
 pub const NO_ACCESS_TEXT: &str = "доступ к информационной базе не предоставлен: ни её данных, ни файлов её каталога проекта этот вызов не получит. Попросите доступ у того, у кого стоит база, и подключитесь заново";
 
 /// Доступ приостановлен — отказ на любой дороге, и сказанный ПРЯМО.
@@ -622,7 +622,7 @@ fn count_platform<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> usize {
 /// или права успели смениться до того, как ребёнок ответил.
 ///
 /// Третье поле — приговор двери о праве «Обмен файлами проекта»
-/// (`door::may_project_files`), тот же, по которому эти инструменты и
+/// (`authorize::may_project_files`), тот же, по которому эти инструменты и
 /// ИСПОЛНЯЮТСЯ (`Route::OurCall`). Он лежит здесь рядом с первым по одной
 /// причине: оба решают, что агент увидит в ответе, и оба обязаны быть
 /// снятыми в один миг — разнеси их, и список однажды собрался бы из прав
@@ -768,7 +768,7 @@ pub async fn pipe_jsonrpc<S>(
     // одной, даже ради строки журнала. Спроси здесь настройки напрямую — журнал однажды сказал бы одно, а отказ на вызове другое.
     if rules.inject
         && !matches!(
-            crate::door::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::AlterBase),
+            crate::authorize::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::AlterBase),
             crate::access::Verdict::Yes
         )
     {
@@ -1388,7 +1388,7 @@ async fn handle_request(
     // базу, а про исходники в git (коммит, pull/push). Беспошлинными они от этого не стали: своё право у них своё («Обмен файлами
     // проекта»), и спрашивается оно у той же двери там же, где они и исполняются.
     //
-    // **Право на вызов спрашивается у ДВЕРИ, и отвечает ей одна книга** (`door::may` → `access::can`). Спрашивается на этот самый
+    // **Право на вызов спрашивается у ДВЕРИ, и отвечает ей одна книга** (`authorize::may` → `access::can`). Спрашивается на этот самый
     // вызов, а не на соединение вперёд: `cfg` — свежий снимок (`rules.live.get()` выше), книга рёбер перечитывается тем же
     // решением, и переключение права само подхватывается без рестарта моста, а отзыв действует немедленно.
     //
@@ -1400,7 +1400,7 @@ async fn handle_request(
     // Переключатель — тем же механизмом, что белый список: пустой список на время разбора строки проводит любой `tools/call` через
     // `Route::Disabled`/`Route::OurCall`, и обе ветки ниже тут же отвечают отказом по переключателю вместо обычного текста.
     let may_alter = matches!(
-        crate::door::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::AlterBase),
+        crate::authorize::may(&rules.kit, &cfg, &cfg.current().id(), &rules.asking, crate::access::Ability::AlterBase),
         crate::access::Verdict::Yes
     );
     let allowed: &[String] = if off || !may_alter { &empty } else { &tools };
@@ -1413,7 +1413,7 @@ async fn handle_request(
     //
     // Приговором целиком, а не признаком: отказу нужны ТРИ разных слова (нет доступа, приостановлен, право не дано), а списку —
     // только «да». Сведи его к `bool` здесь, и слова пришлось бы доставать вторым вопросом к той же двери.
-    let for_project_files = crate::door::may_project_files(&rules.kit, &cfg, &cfg.current().id(), &rules.asking);
+    let for_project_files = crate::authorize::may_project_files(&rules.kit, &cfg, &cfg.current().id(), &rules.asking);
     let defaults = connection_args(&cfg);
     match jsonrpc::route_request_with(&line, allowed, &defaults) {
         Route::Drop => Ok(()),
@@ -1515,7 +1515,7 @@ async fn handle_request(
             //
             // Спрашивается это ТОЛЬКО о стороне: хозяину машины каталог на его
             // диске не выдавал никто, и спрашивать о нём не у кого (решение
-            // владельца, круг 3; довод целиком у `door::may_project_files`).
+            // владельца, круг 3; довод целиком у `authorize::may_project_files`).
             // Выключатель MCP выше это не отменяет — он про процесс, а не про
             // право, и закрывает дорогу всем.
             //
@@ -1691,7 +1691,7 @@ fn project_files_refusal(v: crate::access::Verdict) -> Option<&'static str> {
 /// же правке, а разойтись им тут нельзя — агент получил бы на одной дороге
 /// обещание, а на другой отказ.
 fn ours_for(rules: &Rules, cfg: &crate::cfg::Cfg) -> Option<crate::access::Verdict> {
-    rules.inject.then(|| crate::door::may_project_files(&rules.kit, cfg, &cfg.current().id(), &rules.asking))
+    rules.inject.then(|| crate::authorize::may_project_files(&rules.kit, cfg, &cfg.current().id(), &rules.asking))
 }
 
 fn ours_or_refusal(id: &Value, v: crate::access::Verdict) -> Vec<u8> {
@@ -2004,7 +2004,7 @@ mod tests {
 
         let refusal = crate::ops_host::with_state_dir_for_test(dir.path(), || mcp_command_guarded(&cfg, &kit, &me()))
             .expect_err("прав не выдано — команде неоткуда взяться");
-        assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "и отказ говорит, чем это чинят: {refusal}");
+        assert_eq!(refusal, crate::authorize::NO_RIGHTS_TEXT, "и отказ говорит, чем это чинят: {refusal}");
 
         // Настоящий писатель — тот же, что стоит за щелчком по профилю в окне.
         let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
@@ -2015,7 +2015,7 @@ mod tests {
         // упирается в неё следующей. Зато видно главное — отказ про права ушёл, то есть он случился РАНЬШЕ прочих и снялся ровно
         // выдачей прав. Тот же приём, что у соседних проб стража: другая причина — другой текст.
         let why = after.expect_err("публикации у стенда нет — страж упрётся в неё");
-        assert_ne!(why, crate::door::NO_RIGHTS_TEXT, "права выданы — отказывать за них больше не в чем: {why}");
+        assert_ne!(why, crate::authorize::NO_RIGHTS_TEXT, "права выданы — отказывать за них больше не в чем: {why}");
         assert!(why.contains("публикация"), "и следующая причина — именно она, по порядку стража: {why}");
     }
 
@@ -2066,7 +2066,7 @@ mod tests {
         let cfg = test_cfg();
         let base = crate::access::base_for_test(dir.path(), &cfg.current().id());
         let key_now = |kit: &Kit| -> String {
-            let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
+            let allowed = crate::authorize::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
             let argv: Vec<String> =
                 mcp_command(&cfg, kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             let at = argv.iter().position(|a| a == "--access").expect("--access среди аргументов");
@@ -2101,15 +2101,15 @@ mod tests {
 
         for lone in [crate::access::Ability::ProjectFiles, crate::access::Ability::ReadConfiguration, crate::access::Ability::AlterBase] {
             crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([lone])).expect("выдача прав");
-            let refusal =
-                crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect_err("чтения данных не выдано — поднимать нечего");
-            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{lone:?}: {refusal}");
+            let refusal = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &me())
+                .expect_err("чтения данных не выдано — поднимать нечего");
+            assert_eq!(refusal, crate::authorize::NO_RIGHTS_TEXT, "{lone:?}: {refusal}");
         }
 
         // А с чтением данных — поднимается, и это та же одна проверка с другой стороны.
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Abilities::from([crate::access::Ability::ReadData]))
             .expect("выдача прав");
-        assert!(crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).is_ok(), "чтение данных — пол для подъёма");
+        assert!(crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &me()).is_ok(), "чтение данных — пол для подъёма");
     }
 
     /// **Гостю и дороге по адресу — МИНИМУМ, и только там, где база открыта** (MEDIUM 3 второго круга по ревью).
@@ -2129,9 +2129,9 @@ mod tests {
 
         for who in nameless.clone() {
             let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
-            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+            let refusal = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
                 .expect_err("база без выдачи отказывает и безымянной дороге");
-            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+            assert_eq!(refusal, crate::authorize::NO_RIGHTS_TEXT, "{refusal}");
         }
 
         // **Выдано, но НЕ ТО**: у агентов владельца один обмен файлами проекта. Непустота проверкой тут не была бы — безымянная
@@ -2140,24 +2140,24 @@ mod tests {
             .expect("выдача прав");
         for who in nameless.clone() {
             let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
-            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+            let refusal = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
                 .expect_err("чтения данных не выдавали никому — и безымянной дороге его взять неоткуда");
-            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+            assert_eq!(refusal, crate::authorize::NO_RIGHTS_TEXT, "{refusal}");
         }
 
         // И объявление самого спрашивающего сужает так же: права у владельца полные, а сторона объявила у себя... нечего.
         crate::access::grant_to_my_agents(dir.path(), base, crate::access::Ability::every()).expect("выдача прав");
         for who in nameless.clone() {
             let asking = crate::access::Asking { who, agreed: crate::access::Abilities::new() };
-            let refusal = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
+            let refusal = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &asking)
                 .expect_err("спрашивающий сам не объявил чтения данных — выдавать нечего");
-            assert_eq!(refusal, crate::door::NO_RIGHTS_TEXT, "{refusal}");
+            assert_eq!(refusal, crate::authorize::NO_RIGHTS_TEXT, "{refusal}");
         }
 
         // Владелец открыл базу — и даже на самом широком его наборе безымянной дороге достаётся одно чтение данных.
         for who in nameless {
             let asking = crate::access::Asking { who, agreed: crate::access::Ability::every() };
-            let got = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &asking).expect("база открыта — минимум даётся");
+            let got = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &asking).expect("база открыта — минимум даётся");
             assert_eq!(got, crate::access::Abilities::from([crate::access::Ability::ReadData]), "минимум и ничего сверх: {got:?}");
             assert_eq!(crate::access::access_of(&got), "read_only", "записи в минимуме нет — и ключ узкий следствием");
         }
@@ -2187,14 +2187,14 @@ mod tests {
         crate::access::base_for_test(kit.state(), &cfg.current().id());
         crate::access::granted_to_party(kit.state(), &cfg, key);
 
-        let mine = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect("права хозяина выданы");
+        let mine = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &me()).expect("права хозяина выданы");
         assert_eq!(crate::access::toolset_of(&mine), "developer", "у хозяина «Разработчик» — набор разработчика");
 
         let party = crate::access::Asking {
             who: crate::access::Asker::Admitted(crate::peer::Admitted::for_test(key, cfg.current().id(), false)),
             agreed: crate::access::Ability::every(),
         };
-        let theirs = crate::door::granted_for(&kit, &cfg, &cfg.current().id(), &party).expect("сторона зачислена — права есть");
+        let theirs = crate::authorize::granted_for(&kit, &cfg, &cfg.current().id(), &party).expect("сторона зачислена — права есть");
         assert_eq!(
             crate::access::toolset_of(&theirs),
             "business",
@@ -2288,7 +2288,7 @@ mod tests {
         let toolset_now = |kit: &Kit| -> String {
             // Права читаются ТЕМ ЖЕ стражем, через который идут все живые вызывающие: проба меряет дорогу продукта целиком —
             // от книги на диске до ключа в команде, — а не только отображение набора в слово.
-            let allowed = crate::door::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
+            let allowed = crate::authorize::granted_for(kit, &cfg, &cfg.current().id(), &me()).expect("права стенда выданы");
             let argv: Vec<String> =
                 mcp_command(&cfg, kit, &allowed).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             let at = argv.iter().position(|a| a == "--toolset").expect("--toolset среди аргументов");
@@ -2881,7 +2881,7 @@ mod tests {
     /// стороны у местного агента нет. То есть дорога стороны не была покрыта ни одной пробой моста, и ровно этой дырой прошёл
     /// Critical ревью: пара B теряла инструменты целиком, а прогон оставался зелёным.
     ///
-    /// Книга допуска здесь НАСТОЯЩАЯ, на диске, и читает её `door::may` сама — подменить её нечем, и проба меряет ту самую дорогу,
+    /// Книга допуска здесь НАСТОЯЩАЯ, на диске, и читает её `authorize::may` сама — подменить её нечем, и проба меряет ту самую дорогу,
     /// по которой ходит вызов стороны.
     ///
     /// **Чего здесь НЕ сторожится: «незачисленному не дают».** Такого утверждения у двери и нет: до вызова поток проходит живой
@@ -2948,7 +2948,7 @@ mod tests {
     /// ровно так же, как до отзыва. Граница же права записи осталась где была — её сторожит соседняя проба
     /// (`a_host_tools_call_is_refused_under_the_ceiling_but_our_git_tools_are_not`).
     ///
-    /// Стенд — дорога СТОРОНЫ: книга допуска настоящая, на диске, и читает её `door::may` сама. Обе половины меряются одним
+    /// Стенд — дорога СТОРОНЫ: книга допуска настоящая, на диске, и читает её `authorize::may` сама. Обе половины меряются одним
     /// стендом нарочно: разница между ними ровно одна — есть ли у ключа запись.
     #[tokio::test]
     async fn the_project_tools_ask_the_door_too() {
@@ -3002,7 +3002,7 @@ mod tests {
     /// соединений», долг 3).
     ///
     /// Чем опасен случай: `rewrite_list_reply` добавляла наши три имени на последней странице БЕЗУСЛОВНО, а вызов спрашивал
-    /// дверь (`Route::OurCall` → `door::may_project_files`). Для стороны без права «Обмен файлами проекта» — и для той, чей
+    /// дверь (`Route::OurCall` → `authorize::may_project_files`). Для стороны без права «Обмен файлами проекта» — и для той, чей
     /// доступ отозван или приостановлен, — они расходились: агент читал `project_pull` в списке как обещание, шёл звать и
     /// получал отказ словами. Это не вторая мера, а два вопроса к ОДНОМУ ответчику про один факт, и разъезжались они молча.
     ///

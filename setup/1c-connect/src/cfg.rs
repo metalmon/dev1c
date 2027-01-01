@@ -402,7 +402,7 @@ pub fn derived_dump(project: &str) -> String {
 /// (`Cfg::current_mut`). Одно слово на оба места — чтобы человек видел в окне
 /// и в списке одно и то же имя, а не два разных для одного случая «имени
 /// взять негде». С задачи 4 это имя уезжает и в toml: `render` печатает
-/// блоки `[[connection]]` с ключом `name` и корневой `current`, то есть
+/// блоки `[[card]]` с ключом `name` и корневой `current`, то есть
 /// выведенное из каталога базы имя при следующем чтении берётся из файла, а
 /// не выводится заново.
 pub const FIRST_CARD_NAME: &str = "Информационная база 1";
@@ -548,7 +548,7 @@ pub struct Cfg {
     ///
     /// Стоит ПЕРВЫМ полем нарочно: `verify::cfg_for_report` печатает `Cfg`
     /// сериализацией в toml, а там простое значение обязано идти до таблиц
-    /// (`[[connection]]`), иначе печать отказывает и отчёт поддержке уходит
+    /// (`[[card]]`), иначе печать отказывает и отчёт поддержке уходит
     /// пустым.
     ///
     /// **Умирающая записка: поле пережило задачу 5 ровно на одну задачу, и вот чем.**
@@ -561,7 +561,7 @@ pub struct Cfg {
     /// Всё прочее, что берётся у `current()`, — это поля КАРТОЧКИ (`base_path`, `db_user`, `db_password`, `project`), и дом у них
     /// тоже не здесь: он появится блоком `[[base]]`.
     ///
-    /// **Снимается поле вместе с переходником** (замысел, раздел 11, шаг 5): `[[connection]]` распускается на `[[base]]` и рёбра, а `from_live` умирает.
+    /// **Снимается поле вместе с переходником** (замысел, раздел 11, шаг 5): `[[card]]` распускается на `[[base]]` и рёбра, а `from_live` умирает.
     /// Тем же коммитом обязаны уйти и `Cfg::switch_current`, и `access::connect_my_agents_to` — единственный писатель «подключена»
     /// останется `AccessBook::set_working`. Снять поле раньше нельзя: без него живая книга получила бы `working: None` и
     /// фейл-клоузд на всё, то есть программа заперла бы себя до самого конца сноса.
@@ -585,7 +585,7 @@ pub struct Cfg {
     /// одной функции чтения, — иначе каждый, кто разбирает toml сам
     /// (`toml::from_str::<Cfg>`), получал бы молчаливый пустой список там,
     /// где файл на самом деле старой формы.
-    #[serde(rename = "connection")]
+    #[serde(rename = "card")]
     pub cards: Vec<Card>,
     /// Какие пароли не открылись при чтении — КАРТОЧКА И ПОЛЕ у каждой
     /// находки (`Undecryptable`), считается заново при каждом
@@ -749,8 +749,19 @@ struct CfgFile {
     /// невнятный «unknown field `host`» вместо понятной фразы о старой
     /// форме файла (`TryFrom<CfgFile>` ниже).
     host: Option<Card>,
-    #[serde(rename = "connection")]
     card: Vec<Card>,
+    /// Блоки ПРЕЖНЕГО имени — `[[connection]]`. Приняты разбором и не читаются,
+    /// тем же приёмом и доводом, что ключи уехавшей среды (`gone_server`,
+    /// `gone_gitea`) и снятые `role`/`mode`: без поля `deny_unknown_fields`
+    /// выдал бы человеку невнятный «unknown field `connection`», а он обязан
+    /// прочесть, ЧЕМ его заменить, — отказ ниже называет `[[card]]`.
+    ///
+    /// `toml::Value`, а не `Card`: блок старого имени мог нести уже снятые
+    /// ключи (`mode`, `role`, `profile`), и строгий разбор отказал бы ему
+    /// раньше, чем человек прочёл бы про само имя блока. Содержимое тут
+    /// никому не нужно — нужен ФАКТ, что блоки такого имени в файле есть.
+    #[serde(rename = "connection")]
+    gone_connection: Vec<toml::Value>,
     current: String,
     /// Корневой ключ о записи — поля в `Cfg` под него больше НЕТ (задача 4б-4b: настройки рядом с базой не стало, «можно ли писать»
     /// отвечает выданный набор умений). Здесь он остался затем же, зачем рядом остался `host`: без поля секция попала бы под
@@ -771,7 +782,7 @@ impl TryFrom<CfgFile> for Cfg {
 
     /// Задача 15 плана «Интерфейс»: секция `[host]` в файле — всегда отказ
     /// словами, ДО какой-либо другой проверки, независимо от того, есть ли
-    /// рядом блоки `[[connection]]`. Решение владельца 4.11: установок нет
+    /// рядом блоки `[[card]]`. Решение владельца 4.11: установок нет
     /// нигде, обратная совместимость не нужна, значит склеивать её в
     /// единственная карточка или терпеть рядом со списком больше незачем
     /// — а молча отбросить её нельзя (это настройки, которые человек видит
@@ -783,9 +794,22 @@ impl TryFrom<CfgFile> for Cfg {
     /// блоков, вместе с этим перестаёт существовать: до неё дело больше не
     /// доходит.
     fn try_from(f: CfgFile) -> std::result::Result<Cfg, String> {
+        // **Блок прежнего имени — ОТКАЗ, который называет новое** (переименование модели, 1.1.2027; тот же закон, что у ключей
+        // выше: миграций не пишем, старые ключи отвергаются с называнием новых). Стоит ПЕРВЫМ: файл со старым именем блока — это
+        // весь файл целиком, и говорить человеку про поля внутри блока, имя которого программа больше не знает, бессмысленно.
+        //
+        // Переносить блок молча нельзя по общему доводу плана: это настройки, которые человек ВИДИТ в файле, и тихая правка чужого
+        // файла — наша догадка о его замысле. Цена честная: одна замена слова в одной строке, и рядом сказано, на какое.
+        if !f.gone_connection.is_empty() {
+            return Err(format!(
+                "{FILE}: блоки названы [[connection]] — программа больше не знает такого имени. Информационные базы лежат в блоках \
+                 [[card]]: замените [[connection]] на [[card]] в каждом блоке (поля внутри те же), либо возьмите образец из \
+                 1c-connect.example.toml."
+            ));
+        }
         if f.host.is_some() {
             return Err(format!(
-                "{FILE}: файл старой формы — секция [host] вместо списка соединений. Замените её блоком [[connection]] по образцу из 1c-connect.example.toml или откройте окно (1c-connect gui) и настройте соединение там."
+                "{FILE}: файл старой формы — секция [host] вместо списка информационных баз. Замените её блоком [[card]] по образцу из 1c-connect.example.toml или откройте окно (1c-connect gui) и настройте базу там."
             ));
         }
         let mut cards = f.card;
@@ -971,7 +995,7 @@ impl TryFrom<CfgFile> for Cfg {
             // задачу 5 ровно на одну (умирающая записка у поля `Cfg::current`). Назови эту строку словами новой модели, и совет
             // послал бы человека к ключу, которого он в своём файле не найдёт.
             //
-            // Снимается она ТЕМ ЖЕ коммитом, что и ключ: не станет `[[connection]]` и корневого `current` — не станет и этой
+            // Снимается она ТЕМ ЖЕ коммитом, что и ключ: не станет `[[card]]` и корневого `current` — не станет и этой
             // находки, а на её месте встанет своя у `[[base]]`. Осталась она при снятом ключе — значит про этот абзац забыли.
             read_notes.push(format!(
                 "Среди соединений нет «{current}», хотя текущим названо оно. Пока текущим взято «{first}» — проверьте имя в строке current."
@@ -1032,7 +1056,7 @@ pub struct Card {
     ///
     /// **Имя поля длинное нарочно.** Короткое `id` у поля, которое законно бывает пустым, — это приглашение прочитать пустоту как ключ, то есть сложить все безключевые карточки в одну строку книги допуска. Имя, которое нельзя прочитать как «ключ карточки», ловит промах глазами ревью там, где компилятор обе стороны видит одинаковыми (`CardId` и там и там).
     ///
-    /// **Пусто — законное состояние, а не беда** (решение владельца 10.11). `1c-connect.toml` устроен под ручную правку: он документирован комментариями, лежит в комплекте образцом, его копируют и дописывают в него блоки `[[connection]]` своей рукой — а требовать, чтобы человек написал непрозрачный неизменный ключ, значит требовать невозможного: он его не придумает и не должен. В образце строки `id` поэтому нет вовсе — образец не показывает того, что человек не пишет.
+    /// **Пусто — законное состояние, а не беда** (решение владельца 10.11). `1c-connect.toml` устроен под ручную правку: он документирован комментариями, лежит в комплекте образцом, его копируют и дописывают в него блоки `[[card]]` своей рукой — а требовать, чтобы человек написал непрозрачный неизменный ключ, значит требовать невозможного: он его не придумает и не должен. В образце строки `id` поэтому нет вовсе — образец не показывает того, что человек не пишет.
     ///
     /// Своего `#[serde(default)]` у поля нет: умолчание берётся от всей структуры (`Default for Card` ниже), и там оно пустое — тем же приёмом, что у всех прочих полей. На диск ключ ложится первым же сохранением: печать блока берёт его у `id()` (`card_block`), то есть пишет уже выведенное, и со второго сохранения он просто читается обратно.
     #[serde(rename = "id")]
@@ -1543,7 +1567,7 @@ impl Cfg {
         // в журнал и в обращение в поддержку.
         let mut cfg: Cfg =
             toml::from_str(&text).map_err(|e| anyhow::anyhow!(toml_refusal(&format!("{FILE}: ошибка в файле параметров"), &text, &e)))?;
-        // Пароли КАЖДОЙ карточки — всех блоков `[[connection]]` файла,
+        // Пароли КАЖДОЙ карточки — всех блоков `[[card]]` файла,
         // ровно по одному проходу (круг починки 1, находка 1: клон не
         // имеет права унести в `cards` шифртекст, который ждут
         // открытым текстом). Секции `[host]` здесь быть не может вовсе:
@@ -1570,7 +1594,7 @@ impl Cfg {
     /// что раньше читало `cfg.host.*`, читает это.
     ///
     /// Имя не нашлось — ПЕРВАЯ карточка списка: пустой `current` при
-    /// непустом списке — законный вид файла (блоки `[[connection]]` без
+    /// непустом списке — законный вид файла (блоки `[[card]]` без
     /// строки `current` в корне), и выбирать там нечего, кроме первого.
     /// Непустое имя, которого в списке нет, сюда не доходит вовсе: это отказ
     /// словами ещё при чтении (`load_raw`) — человек правил файл руками и
@@ -1706,7 +1730,7 @@ impl Cfg {
             return Self::no_cards_refusal();
         }
         let cur = self.cards.iter().position(|c| c.name == self.current).unwrap_or(0);
-        // Словарь ОДИН на строку (мелочь 3 ревью круга 1): перечисляются `[[connection]]`, и звёздочку поясняет то же слово,
+        // Словарь ОДИН на строку (мелочь 3 ревью круга 1): перечисляются `[[card]]`, и звёздочку поясняет то же слово,
         // каким о ней говорит окно, — без второго имени для того же предмета. Назови здесь отмеченное базой — в одной фразе
         // стояли бы оба словаря сразу, старый и новый, а человек читал бы про две разные вещи.
         let mut lines = vec!["Соединения (звёздочкой отмечено то, к чему подключены агенты):".to_string()];
@@ -2344,7 +2368,7 @@ impl Cfg {
     /// решение плана «текущее хранится именем в корне toml» на диск не
     /// попадало вовсе.
     pub fn render(&self, store: &secrets::Store) -> std::result::Result<String, String> {
-        // Образец делится на две половины ровно по первому `[[connection]]`:
+        // Образец делится на две половины ровно по первому `[[card]]`:
         // шапка (объяснения полей человеку и корневой `current`) печатается
         // ОДИН раз, а всё, что ниже, — образец ОДНОГО блока, по которому
         // печатается каждая карточка (решение плана 4: повторять
@@ -2358,10 +2382,9 @@ impl Cfg {
         // подстроки разрезал бы шапку посреди предложения.
         // `split_inclusive` оставляет перевод строки на месте — сумма длин и
         // есть граница в байтах.
-        let at: usize =
-            EXAMPLE.split_inclusive('\n').take_while(|l| common::toml_render::section_of(l) != Some(CONNECTION)).map(str::len).sum();
+        let at: usize = EXAMPLE.split_inclusive('\n').take_while(|l| common::toml_render::section_of(l) != Some(CARD)).map(str::len).sum();
         if at == EXAMPLE.len() {
-            return Err(format!("{FILE}: в образце нет блока {CONNECTION} — печатать соединения не по чему"));
+            return Err(format!("{FILE}: в образце нет блока {CARD} — печатать соединения не по чему"));
         }
         let (head, _) = EXAMPLE.split_at(at);
         let mut text = common::toml_render::render(head, |s, k| {
@@ -2388,9 +2411,9 @@ impl Cfg {
 /// вида файла. Три своих копии этой строки по файлам разошлись бы молча:
 /// промах в одной из них — это ключ, записанный туда, где его никто не
 /// читает (находка безопасности задачи 4).
-pub const CONNECTION: &str = "[[connection]]";
+pub const CARD: &str = "[[card]]";
 
-/// Текст ОДНОГО блока `[[connection]]`, готовый к печати, — то же правило,
+/// Текст ОДНОГО блока `[[card]]`, готовый к печати, — то же правило,
 /// что раньше жило внутри цикла `Cfg::render`, вынесенное в свою функцию:
 /// `gui::save::add_card` дописывает РОВНО один новый блок к уже
 /// прочитанному тексту файла, не перерисовывая его целиком (`write_checked`
@@ -2399,10 +2422,9 @@ pub const CONNECTION: &str = "[[connection]]";
 /// блока, а не копия того же списка полей второй раз (находка задачи 5:
 /// второй список тем же текстом расходится с первым молча).
 pub(crate) fn card_block(h: &Card, store: &secrets::Store) -> std::result::Result<String, String> {
-    let at: usize =
-        EXAMPLE.split_inclusive('\n').take_while(|l| common::toml_render::section_of(l) != Some(CONNECTION)).map(str::len).sum();
+    let at: usize = EXAMPLE.split_inclusive('\n').take_while(|l| common::toml_render::section_of(l) != Some(CARD)).map(str::len).sum();
     if at == EXAMPLE.len() {
-        return Err(format!("{FILE}: в образце нет блока {CONNECTION} — печатать соединения не по чему"));
+        return Err(format!("{FILE}: в образце нет блока {CARD} — печатать соединения не по чему"));
     }
     let (_, block) = EXAMPLE.split_at(at);
     // Пароли сеются ДО самого рисования: `common::toml_render::render` берёт
@@ -2411,7 +2433,7 @@ pub(crate) fn card_block(h: &Card, store: &secrets::Store) -> std::result::Resul
     // отказать через `?` здесь.
     let db_password = store.seal("db_password", &h.db_password)?;
     let body = common::toml_render::render(block, |s, k| {
-        if s != CONNECTION {
+        if s != CARD {
             return None;
         }
         Some(match k {
@@ -2437,8 +2459,8 @@ pub(crate) fn card_block(h: &Card, store: &secrets::Store) -> std::result::Resul
     // `set_in` на единственном блоке (`nth` = 0) — тот же приём, что у всех писателей одного ключа (`set_named`): он правит строку, если
     // она есть, и дописывает её в конец блока, если её нет. `None` здесь невыразим — блок в тексте есть, его только что нарисовали, — но
     // отказ всё равно назван словами, а не `expect`: панику в печать файла человека заводить не за что.
-    common::toml_render::set_in(&body, CONNECTION, 0, "id", &format!("{:?}", h.id().as_str()))
-        .ok_or_else(|| format!("{FILE}: в нарисованном блоке {CONNECTION} не нашлось места для ключа карточки"))
+    common::toml_render::set_in(&body, CARD, 0, "id", &format!("{:?}", h.id().as_str()))
+        .ok_or_else(|| format!("{FILE}: в нарисованном блоке {CARD} не нашлось места для ключа карточки"))
 }
 
 /// Правка ОДНОГО ключа ТЕКУЩЕЙ карточки в тексте файла человека — один
@@ -2450,7 +2472,7 @@ pub(crate) fn card_block(h: &Card, store: &secrets::Store) -> std::result::Resul
 ///
 /// Зачем он есть (находка безопасности задачи 4). Прежний писатель звал
 /// `toml_render::set(text, "[host]", ..)`, а `set` при отсутствии секции
-/// ДОПИСЫВАЛ её в конец файла. На файле с блоками `[[connection]]` это
+/// ДОПИСЫВАЛ её в конец файла. На файле с блоками `[[card]]` это
 /// давало сразу две беды: записанное не читал никто (чтение берёт список, а
 /// `[host]` рядом с ним не читалась вовсе), и файл с обеими половинами стал
 /// с задачи 3 отказом — то есть один щелчок в трее делал настройки
@@ -2470,7 +2492,7 @@ pub fn set_current(text: &str, cfg: &Cfg, key: &str, value: &str) -> std::result
 /// блок ищется по имени (`block_in`).
 ///
 /// Задача 15 плана «Интерфейс» убрала особый случай «блоков на диске нет —
-/// пишем в прежнюю секцию `[host]`»: блоков `[[connection]]` на диске
+/// пишем в прежнюю секцию `[host]`»: блоков `[[card]]` на диске
 /// действительно может не быть (свежий файл, до первого «Сохранить»), и
 /// `block_in` на таком тексте и без особого случая честно отказывает
 /// (`stale_file`), а не выдумывает, куда писать. Молчаливой записи в
@@ -2478,7 +2500,7 @@ pub fn set_current(text: &str, cfg: &Cfg, key: &str, value: &str) -> std::result
 /// с этой правки больше нет.
 pub fn set_named(text: &str, name: &str, key: &str, value: &str) -> std::result::Result<String, String> {
     let nth = block_in(text, name)?;
-    common::toml_render::set_in(text, CONNECTION, nth, key, value).ok_or_else(|| stale_file(name))
+    common::toml_render::set_in(text, CARD, nth, key, value).ok_or_else(|| stale_file(name))
 }
 
 /// Текст файла без блока карточки `name` — удаление карточки из окна
@@ -2486,7 +2508,7 @@ pub fn set_named(text: &str, name: &str, key: &str, value: &str) -> std::result:
 /// ключа ищет свой: по имени, через `block_in` (он уже отказывает и на «нет
 /// такого», и на «два блока одним именем» — заводить второй поиск здесь
 /// незачем). Дальше — `toml_render::remove_at`, а не перерисовка файла по
-/// памяти: в соседних блоках `[[connection]]` лежат ЗАШИФРОВАННЫЕ пароли,
+/// памяти: в соседних блоках `[[card]]` лежат ЗАШИФРОВАННЫЕ пароли,
 /// которые на этой машине могли не открыться (`Cfg::undecryptable`), и
 /// перепечатка подставила бы на их место пустую строку — это уже один раз
 /// чуть не случилось и было поймано ревью как Critical.
@@ -2496,7 +2518,7 @@ pub fn set_named(text: &str, name: &str, key: &str, value: &str) -> std::result:
 /// вызывающего (задача 2); у текста файла одна забота — вырезать блок.
 pub fn remove_named(text: &str, name: &str) -> std::result::Result<String, String> {
     let nth = block_in(text, name)?;
-    common::toml_render::remove_at(text, CONNECTION, nth).ok_or_else(|| stale_file(name))
+    common::toml_render::remove_at(text, CARD, nth).ok_or_else(|| stale_file(name))
 }
 
 /// Номер блока карточки `name` В ТЕКСТЕ файла — найденный по ключу `name`
@@ -2525,8 +2547,8 @@ pub fn block_in(text: &str, name: &str) -> std::result::Result<usize, String> {
     if name.is_empty() {
         return Ok(0);
     }
-    let mut named = (0..common::toml_render::count(text, CONNECTION))
-        .filter(|nth| common::toml_render::get_in(text, CONNECTION, *nth, "name").as_deref() == Some(name));
+    let mut named = (0..common::toml_render::count(text, CARD))
+        .filter(|nth| common::toml_render::get_in(text, CARD, *nth, "name").as_deref() == Some(name));
     let first = named.next().ok_or_else(|| stale_file(name))?;
     // Второй блок тем же именем — отказ, а не догадка (находка 6 ревью всей
     // ветки): `.find()` молча брал первый, а беда могла быть во втором.
@@ -2541,7 +2563,7 @@ pub fn block_in(text: &str, name: &str) -> std::result::Result<usize, String> {
 /// одна — файл на диске не тот, из которого читали, — и слов для неё хватает
 /// одних.
 fn stale_file(current: &str) -> String {
-    format!("{FILE}: в файле нет блока соединения «{current}» — настройки на диске изменились, перечитайте их и повторите")
+    format!("{FILE}: в файле нет блока [[card]] с именем «{current}» — настройки на диске изменились, перечитайте их и повторите")
 }
 
 /// Открывает одно поле паролем; не получилось — пустая строка и имя поля в
@@ -2930,7 +2952,7 @@ fn write_forbids(value: &toml::Value) -> bool {
 ///
 /// **Довод места при этом цел и на одном вопросе.** Пока на него отвечал наш
 /// построчный добытчик, а на соседний — настоящий разборщик, в одной дороге записи жили ДВА читателя одного текста, решавшие
-/// порознь, — и дыра выходила составной: добытчик не видел блока вовсе (`[[ connection ]]` в пробелах, BOM перед заголовком),
+/// порознь, — и дыра выходила составной: добытчик не видел блока вовсе (`[[ card ]]` в пробелах, BOM перед заголовком),
 /// сверка имён на этом молчании отвечала «сверять нечего», а разборщик ту же карточку видел и судил по ней (находка координатора
 /// 28.12.2026, подтверждена кругом `a_renamed_card_keeps_its_disk_prohibition_however_the_blocks_are_spelled`).
 ///
@@ -2977,24 +2999,22 @@ fn disk_now(text: &str) -> std::result::Result<DiskNow, String> {
         let head = format!("{FILE}: файл на диске не разбирается. Сохранение отменено: поверх такого файла не печатают");
         toml_refusal(&head, clean, &e)
     })?;
-    let rows: &[toml::Value] = match parsed.get("connection") {
+    let rows: &[toml::Value] = match parsed.get("card") {
         None => &[],
         Some(toml::Value::Array(rows)) => rows,
         // Блоки на месте не массива: такой файл не прочёлся бы и как настройки, а печатать поверх него нельзя тем же доводом, что
         // и поверх неразбираемого — что в нём стоит, мы не знаем.
         Some(_) => {
-            return Err(format!(
-                "{FILE}: на диске `connection` — не список блоков {CONNECTION}. Сохранение отменено: поверх такого файла не печатают"
-            ));
+            return Err(format!("{FILE}: на диске `card` — не список блоков {CARD}. Сохранение отменено: поверх такого файла не печатают"));
         }
     };
     let mut card_names = Vec::with_capacity(rows.len());
     for row in rows {
-        // Блок, который не таблица (`connection = ["x"]`): настройками такой файл не прочёлся бы вовсе, а печатать поверх него
+        // Блок, который не таблица (`card = ["x"]`): настройками такой файл не прочёлся бы вовсе, а печатать поверх него
         // нельзя тем же доводом, что и поверх неразбираемого — что в нём стоит, мы не знаем.
         if !row.is_table() {
             return Err(format!(
-                "{FILE}: на диске среди блоков {CONNECTION} есть не блок, а одиночное значение. Сохранение отменено: поверх такого \
+                "{FILE}: на диске среди блоков {CARD} есть не блок, а одиночное значение. Сохранение отменено: поверх такого \
                  файла не печатают"
             ));
         }
@@ -3004,9 +3024,7 @@ fn disk_now(text: &str) -> std::result::Result<DiskNow, String> {
             Some(toml::Value::String(n)) => n.clone(),
             // Нестроковое имя: настройки на таком файле отказали бы при разборе, и сверять наш список было бы не с чем.
             Some(_) => {
-                return Err(format!(
-                    "{FILE}: на диске у блока {CONNECTION} имя не строка. Сохранение отменено: поверх такого файла не печатают"
-                ));
+                return Err(format!("{FILE}: на диске у блока {CARD} имя не строка. Сохранение отменено: поверх такого файла не печатают"));
             }
         };
         card_names.push(name);
@@ -3047,7 +3065,7 @@ pub fn refuse_to_print_over_the_file(text: &str) -> std::result::Result<(), Stri
 /// Имена карточек, лежащих НА ДИСКЕ, настоящим разбором — для тех, кто решает по их числу или по занятости имени.
 ///
 /// Заведено ревью 6.3: заведение карточки спрашивало об этом построчный добытчик, а тот сличает заголовок буквально — на
-/// `[[ connection ]]` в пробелах и под BOM счёт выходил нулевой, и печать шла ПОЛНАЯ по файлу, где карточки есть. Правило места
+/// `[[ card ]]` в пробелах и под BOM счёт выходил нулевой, и печать шла ПОЛНАЯ по файлу, где карточки есть. Правило места
 /// то же, что у соседей: добытчик правит один ключ в чужом тексте, а решения по его молчанию не принимается ни одного.
 pub fn disk_card_names_of(text: &str) -> std::result::Result<Vec<String>, String> {
     Ok(disk_now(text)?.card_names)
@@ -3161,7 +3179,7 @@ pub fn write_checked(kit: &Kit, cfg: &mut Cfg, store: &secrets::Store) -> std::r
 /// **Имена приходят из НАСТОЯЩЕГО разбора файла** (`disk_card_names`), а не
 /// вычитываются построчным добытчиком отдельно.
 /// Прежде читателей у одного текста в одной дороге записи было два, и
-/// слабейший решал первым: заголовок, написанный `[[ connection ]]` в
+/// слабейший решал первым: заголовок, написанный `[[ card ]]` в
 /// пробелах или прикрытый BOM, добытчик не считал за блок вовсе, счёт
 /// выходил нулевой — и сверка отвечала «сверять нечего» на файле, где
 /// карточки есть. Это разом возвращало находку 3 ревью всей ветки
@@ -3222,7 +3240,7 @@ fn duplicate_block(name: &str) -> String {
 /// места не стоит.
 fn previous_literal(text: &str, name: &str, field: &str) -> Option<String> {
     let doc: toml::Value = toml::from_str(text).ok()?;
-    let blocks = doc.get("connection").and_then(|v| v.as_array())?;
+    let blocks = doc.get("card").and_then(|v| v.as_array())?;
     let mut named = blocks.iter().filter(|b| b.get("name").and_then(|v| v.as_str()) == Some(name));
     let first = named.next()?;
     // Два блока одним именем — чей из них шифртекст, неизвестно, и взять
@@ -3241,13 +3259,13 @@ fn previous_literal(text: &str, name: &str, field: &str) -> Option<String> {
 /// «сошлось» — то есть «шифрование, которое тихо не состоялось» (анти-цель
 /// спеки) прошло бы молча у всех карточек разом. Прежнюю секцию `[host]`
 /// задача 15 плана «Интерфейс» убрала из проверки вместе с самой секцией:
-/// наш писатель печатает только блоки `[[connection]]`, а файл с `[host]`
+/// наш писатель печатает только блоки `[[card]]`, а файл с `[host]`
 /// отказывает словами ещё при разборе — сюда он не попадает вовсе.
 fn sealed_or_empty(text: &str, key: &str) -> std::result::Result<(), String> {
     // Та же одна мера: сюда приезжает текст, уже записанный на диск, и его отрывок в сообщении был бы повтором того, что мы сами
     // только что напечатали, — включая строку пароля.
     let doc: toml::Value = toml::from_str(text).map_err(|e| toml_refusal(&format!("{FILE}: записанное не перечитывается"), text, &e))?;
-    let blocks = doc.get("connection").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    let blocks = doc.get("card").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
     for block in blocks {
         let value = block.get(key).and_then(|v| v.as_str()).unwrap_or("");
         if !value.is_empty() && !value.starts_with(secrets::PREFIX) {
@@ -3287,7 +3305,7 @@ mod tests {
     /// вместо объяснения (план `2026-11-11-env-removal.md`, раздел 2.3).
     #[test]
     fn a_file_from_before_the_environment_was_removed_still_loads_and_says_which_keys_are_gone() {
-        let text = "current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nserver = \"192.168.1.10:3393\"\ngitea = \
+        let text = "current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\nserver = \"192.168.1.10:3393\"\ngitea = \
                     \"http://localhost:3000\"\npassword = \"dev1\"\nworkstation = \"dev1\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n";
         let c: Cfg = toml::from_str(text).expect("старый файл обязан читаться, а не отказывать");
         assert_eq!(c.current().base_path, "C:\\Bases\\Buh", "и прочее в карточке на месте");
@@ -3422,16 +3440,16 @@ mod tests {
     /// Задача 15 плана «Интерфейс»: прежняя секция `[host]` — отказ словами
     /// у ОБОИХ читателей, командной строки и окна, а не склейка в одну
     /// карточку. Решение владельца 4.11: установок нет нигде, обратная
-    /// совместимость не нужна. Отказ называет соединение словом «соединение»
+    /// совместимость не нужна. Отказ называет список словами словаря («информационные базы»)
     /// — человек должен понять, что чинить, а не читать внутреннее имя типа.
     #[test]
     fn an_old_host_only_file_is_refused_in_words_by_every_reader() {
         let text = "[host]\nbase_path = \"C:\\\\Bases\\\\Buh\"\n";
         let e = format!("{:#}", Cfg::load_unchecked(&kit_with(text)).unwrap_err());
-        assert!(e.contains("соединение"), "окно отказывает словами о соединении: {e}");
+        assert!(e.contains("информационных баз"), "окно отказывает словами словаря: {e}");
         assert!(e.contains("[host]"), "{e}");
         let e = format!("{:#}", Cfg::load(&kit_with(text)).unwrap_err());
-        assert!(e.contains("соединение"), "командная строка — тем же словом: {e}");
+        assert!(e.contains("информационных баз"), "командная строка — тем же словом: {e}");
     }
 
     /// Печать не теряет ни одного поля карточки: образец блока — это и
@@ -3446,7 +3464,7 @@ mod tests {
         // попадает вовсе, и проверять его надо на заполненном.
         let h = Card { http_port: Some(8081), ..Card::default() };
         let value = toml::Value::try_from(&h).unwrap();
-        let block: Vec<&str> = EXAMPLE.lines().skip_while(|l| l.trim() != CONNECTION).collect();
+        let block: Vec<&str> = EXAMPLE.lines().skip_while(|l| l.trim() != CARD).collect();
         for key in value.as_table().expect("соединение сериализуется таблицей").keys() {
             // `id` — единственное поле, которого в образце нет НАРОЧНО (решение владельца 10.11: образец для человека не содержит того,
             // что человек не пишет), и печать его поэтому не теряет: `card_block` дописывает строку ключа своей рукой, а
@@ -3467,7 +3485,7 @@ mod tests {
     /// ДОПИСЫВАЛА её в конец файла. На файле с блоками это давало и запись,
     /// которую чтение игнорирует, и файл с обеими половинами — то есть
     /// отказ с задачи 3. Задача 15 убрала саму секцию — здесь остаётся
-    /// проверка на блоках `[[connection]]`: ключ идёт в блок текущего
+    /// проверка на блоках `[[card]]`: ключ идёт в блок текущего
     /// карточки, соседний не трогается, а ненайденная карточка —
     /// честный отказ, не запись наугад.
     #[test]
@@ -3505,7 +3523,7 @@ mod tests {
         let text = two.render(&store()).unwrap();
         // Человек поменял блоки местами руками: в памяти «Ромашка» вторая, в
         // файле стала первой. Имя её находит, номер — нет.
-        let sep = format!("\n{CONNECTION}\n");
+        let sep = format!("\n{CARD}\n");
         let parts: Vec<&str> = text.split(sep.as_str()).collect();
         assert_eq!(parts.len(), 3, "подготовка: шапка и два блока");
         let swapped = format!("{}{sep}{}{sep}{}", parts[0], parts[2], parts[1]);
@@ -3530,13 +3548,13 @@ mod tests {
 
     /// Круг починки 1 задачи 4, находка 2: заголовок с хвостовым
     /// комментарием — законная строка TOML, и писатель обязан её узнавать.
-    /// Прежнее сравнение «строка равна `[[connection]]`» её не узнавало: на
+    /// Прежнее сравнение «строка равна `[[card]]`» её не узнавало: на
     /// таком файле писатель считал, что блоков нет вовсе, уходил в ветку
     /// прежнего вида и ДОПИСЫВАЛ `[host]` — то есть сам создавал состояние
     /// «обе секции», которое чтение считает отказом.
     #[test]
     fn a_header_marked_with_a_comment_is_still_the_cards_block() {
-        let marked = "current = \"Ромашка\"\n\n[[connection]] # моя база\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n\n[[connection]] # база жены\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Р\"\n";
+        let marked = "current = \"Ромашка\"\n\n[[card]] # моя база\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n\n[[card]] # база жены\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Р\"\n";
         let cfg: Cfg = toml::from_str(marked).unwrap();
         let after = set_current(marked, &cfg, "platform", "\"8.3\"").unwrap();
         assert!(!after.contains("[host]"), "прежняя секция не дописывается: {after}");
@@ -3749,7 +3767,7 @@ mod tests {
     /// Образец — ровно то, что `render` напечатал бы для умолчаний: ни одного
     /// выдуманного значения, всё пусто или умолчание (решение владельца
     /// 26.10). Задача 3 сравнивает КАРТОЧКУ, а не весь `Cfg`: поля `host`
-    /// у `Cfg` больше нет, единственный блок `[[connection]]` образца читается
+    /// у `Cfg` больше нет, единственный блок `[[card]]` образца читается
     /// как единственная карточка, а `Cfg::default()` — это свежий
     /// комплект, где файла нет вовсе и карточек тоже. Имя — то, что несёт
     /// сам блок (`FIRST_CARD_NAME`), не выдумка разбора.
@@ -3869,7 +3887,7 @@ mod tests {
     #[test]
     fn a_mode_key_that_meant_one_machine_is_refused_and_the_rest_is_told_to_go() {
         assert!(!EXAMPLE.contains("\nmode ="), "образец ключа не несёт: человеку его больше не предлагают (а словами о снятом — говорит)");
-        let with = |said: &str| EXAMPLE.replacen("[[connection]]\n", &format!("[[connection]]\nmode = {said}\n"), 1);
+        let with = |said: &str| EXAMPLE.replacen("[[card]]\n", &format!("[[card]]\nmode = {said}\n"), 1);
 
         let e = toml::from_str::<Cfg>(&with("\"local\"")).map(|_| ()).unwrap_err().to_string();
         assert!(e.contains("mode") && e.contains("Информационная база 1"), "названы и ключ, и карточка — {e}");
@@ -4151,8 +4169,7 @@ EOF
     #[test]
     fn the_keys_that_moved_into_access_rights_are_refused_by_name() {
         for key in ["profile = \"developer\"", "toolset = \"developer\"", "tools = [\"cf_load\"]"] {
-            let kit =
-                kit_with(&format!("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n{key}\n"));
+            let kit = kit_with(&format!("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n{key}\n"));
             // `{:#}` — вся цепочка: отказ рождается при РАЗБОРЕ toml, а чтение оборачивает его своим «ошибка в файле параметров».
             // Смотреть только внешний слой значило бы проверять обёртку, а не то, что человек прочитает.
             let err = format!("{:#}", Cfg::load_unchecked(&kit).expect_err("уехавший ключ обязан отказать, а не отброситься молча"));
@@ -4160,6 +4177,28 @@ EOF
             assert!(err.contains("access.toml"), "и новое место настройки: {err}");
             assert!(err.contains("Разработчик"), "и чем её теперь задают: {err}");
         }
+    }
+
+    /// **Блок прежнего имени отвергается, и отказ называет НОВОЕ имя** (переименование модели, 1.1.2027).
+    ///
+    /// Закон проекта: миграций не пишем, старые ключи отвергаются с называнием новых. Проверяется здесь не «файл не прочёлся» —
+    /// это `deny_unknown_fields` сделал бы и сам, фразой «unknown field `connection`», из которой человеку не узнать, ЧЕМ
+    /// заменить. Проверяется, что в словах отказа стоит новое имя блока.
+    ///
+    /// Второй половиной — что новое имя читается: иначе проба проходила бы и у той починки, которая отвергает оба.
+    #[test]
+    fn a_block_of_the_old_name_is_refused_by_naming_the_new_one() {
+        let e = toml::from_str::<Cfg>("[[connection]]\nname = \"Buh\"\n").expect_err("блок старого имени обязан отказать").to_string();
+        assert!(e.contains("[[card]]"), "отказ называет НОВОЕ имя блока: {e}");
+        assert!(e.contains("[[connection]]"), "и старое — человек ищет в файле именно его: {e}");
+        assert!(!e.contains("unknown field"), "своими словами, а не разборщиком toml: {e}");
+        // Блок старого имени мог нести уже снятые ключи: про имя блока человек обязан прочесть РАНЬШЕ, чем про них.
+        let with_gone = toml::from_str::<Cfg>("[[connection]]\nname = \"Buh\"\nmode = \"local\"\nrole = \"dial\"\n")
+            .expect_err("и с прежними ключами внутри — отказ")
+            .to_string();
+        assert!(with_gone.contains("[[card]]"), "и он про имя блока, а не про ключи внутри: {with_gone}");
+        let c: Cfg = toml::from_str("[[card]]\nname = \"Buh\"\n").expect("новое имя блока читается");
+        assert_eq!(c.cards.len(), 1, "и даёт ровно одну карточку");
     }
 
     /// **Ключ `role` различается ЗНАЧЕНИЕМ: «не принимаю» — отказ, принимающее и пустое — «можете убрать»** (задача 6.4).
@@ -4174,7 +4213,7 @@ EOF
     #[test]
     fn a_role_key_that_refused_incoming_is_itself_refused() {
         let refusing = |said: &str| {
-            let text = format!("[[connection]]\nname = \"Buh\"\nrole = {said}\n");
+            let text = format!("[[card]]\nname = \"Buh\"\nrole = {said}\n");
             toml::from_str::<Cfg>(&text).map(|_| ()).unwrap_err().to_string()
         };
         for said in ["\"dial\"", "\"сервер\"", "17"] {
@@ -4184,7 +4223,7 @@ EOF
         }
         // Принимающее и пустое ничего не расширяют: прежняя мера читала их так же, как новая.
         for said in ["\"accept\"", "\"\""] {
-            let text = format!("[[connection]]\nname = \"Buh\"\nrole = {said}\n");
+            let text = format!("[[card]]\nname = \"Buh\"\nrole = {said}\n");
             let c: Cfg = toml::from_str(&text).unwrap_or_else(|e| panic!("{said}: безвредное слово — не отказ: {e}"));
             let gone = c.gone_keys();
             assert_eq!(gone.len(), 1, "{said}: о ключе сказано ровно раз: {gone:?}");
@@ -4301,13 +4340,13 @@ EOF
     /// какой из двух блоков его, решает человек.
     #[test]
     fn two_blocks_with_one_name_are_a_refusal_not_a_guess() {
-        let text = "[[connection]]\nname = \"Buh\"\ndb_password = \"первый\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"второй\"\n";
+        let text = "[[card]]\nname = \"Buh\"\ndb_password = \"первый\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"второй\"\n";
         let e = block_in(text, "Buh").unwrap_err();
         assert!(e.contains("Buh") && e.contains("два блока"), "{e}");
         assert!(set_named(text, "Buh", "db_password", "\"третий\"").is_err(), "писать наугад в один из двух нельзя");
         assert_eq!(previous_literal(text, "Buh", "db_password"), None, "чей из двух это шифртекст — неизвестно");
         // Один блок тем же именем по-прежнему находится и правится.
-        let one = "[[connection]]\nname = \"Buh\"\ndb_password = \"первый\"\n";
+        let one = "[[card]]\nname = \"Buh\"\ndb_password = \"первый\"\n";
         assert_eq!(block_in(one, "Buh"), Ok(0));
         assert_eq!(previous_literal(one, "Buh", "db_password").as_deref(), Some("\"первый\""));
     }
@@ -4321,9 +4360,9 @@ EOF
     /// ровно такими же, как были.
     #[test]
     fn remove_named_cuts_the_named_block_and_leaves_the_foreign_ciphertext_untouched() {
-        let text = "current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"ШИФР-Buh\"\n\n[[connection]]\nname = \"Ромашка\"\ndb_password = \"ШИФР-Ромашка\"\n";
+        let text = "current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"ШИФР-Buh\"\n\n[[card]]\nname = \"Ромашка\"\ndb_password = \"ШИФР-Ромашка\"\n";
         let out = remove_named(text, "Buh").unwrap();
-        assert_eq!(out, "current = \"Buh\"\n\n[[connection]]\nname = \"Ромашка\"\ndb_password = \"ШИФР-Ромашка\"\n");
+        assert_eq!(out, "current = \"Buh\"\n\n[[card]]\nname = \"Ромашка\"\ndb_password = \"ШИФР-Ромашка\"\n");
     }
 
     /// Имени нет ни в одном блоке — отказ тем же словами, что у `block_in` на
@@ -4331,7 +4370,7 @@ EOF
     /// отказа незачем, причина одна.
     #[test]
     fn remove_named_refuses_a_name_that_is_not_in_the_file() {
-        let text = "[[connection]]\nname = \"Buh\"\n";
+        let text = "[[card]]\nname = \"Buh\"\n";
         let e = remove_named(text, "Ромашка").unwrap_err();
         assert!(e.contains("Ромашка") && e.contains("настройки на диске изменились"), "{e}");
     }
@@ -4341,7 +4380,7 @@ EOF
     /// Текст при отказе не меняется вовсе.
     #[test]
     fn remove_named_refuses_two_blocks_with_the_same_name() {
-        let text = "[[connection]]\nname = \"Buh\"\ndb_password = \"первый\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"второй\"\n";
+        let text = "[[card]]\nname = \"Buh\"\ndb_password = \"первый\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"второй\"\n";
         let e = remove_named(text, "Buh").unwrap_err();
         assert!(e.contains("Buh") && e.contains("два блока"), "{e}");
     }
@@ -4520,7 +4559,7 @@ EOF
     }
 
     /// Задача 15 плана «Интерфейс»: файл, в котором есть И прежняя секция
-    /// `[host]`, И блоки `[[connection]]`, — тот же отказ, что у файла с
+    /// `[host]`, И блоки `[[card]]`, — тот же отказ, что у файла с
     /// одной только `[host]` (`an_old_host_only_file_is_refused_in_words_by_every_reader`
     /// в начале модуля): присутствие секции само по себе уже отказ, и
     /// разбираться, есть ли рядом список, незачем. У обоих читателей,
@@ -4530,12 +4569,12 @@ EOF
     fn a_file_carrying_both_shapes_is_refused_by_the_window_too() {
         let s = secrets::Store::file(&tmp("both-shapes"));
         let kit = kit_with(
-            "[host]\nbase_path = \"C:\\\\Bases\\\\Старая\"\n\n[[connection]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n",
+            "[host]\nbase_path = \"C:\\\\Bases\\\\Старая\"\n\n[[card]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n",
         );
         let e = format!("{:#}", Cfg::load_with(&kit, &s).unwrap_err());
-        assert!(e.contains("соединение"), "{e}");
+        assert!(e.contains("информационных баз"), "{e}");
         let e = format!("{:#}", Cfg::load_unchecked_with(&kit, &s).unwrap_err());
-        assert!(e.contains("соединение"), "окно отказывает тем же словом, не открывается на списке рядом: {e}");
+        assert!(e.contains("информационных баз"), "окно отказывает тем же словом, не открывается на списке рядом: {e}");
     }
 
     /// Круг починки 1, находка D: опечатка в `current` не имеет права запирать
@@ -4546,7 +4585,7 @@ EOF
     fn a_misspelled_current_refuses_the_command_line_but_lets_the_window_in() {
         let s = secrets::Store::file(&tmp("bad-current"));
         let kit = kit_with(
-            "current = \"Ромашк\"\n\n[[connection]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n\n[[connection]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n",
+            "current = \"Ромашк\"\n\n[[card]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n\n[[card]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n",
         );
         let e = format!("{:#}", Cfg::load_with(&kit, &s).unwrap_err());
         assert!(e.contains("Ромашк»") || e.contains("«Ромашк"), "отказ называет ненайденное имя: {e}");
@@ -4560,7 +4599,7 @@ EOF
 
     /// Карточка, дописанная в файл РУКАМИ, получает ключ сама — и получает один и тот же при каждом чтении (решение владельца 10.11).
     ///
-    /// Файл устроен под ручную правку: его копируют и дописывают в него блоки `[[connection]]`, а ключа человек не пишет и придумать не
+    /// Файл устроен под ручную правку: его копируют и дописывают в него блоки `[[card]]`, а ключа человек не пишет и придумать не
     /// может. Поэтому блок без ключа — не отказ и не пустой ключ.
     ///
     /// Второе чтение сверяется НАРОЧНО, и это главное в этом тесте. Записать ключ на диск при чтении запрещено (`reading_does_not_rewrite_the_file`),
@@ -4569,7 +4608,7 @@ EOF
     #[test]
     fn a_hand_written_card_gets_its_key_by_itself() {
         let s = secrets::Store::file(&tmp("derived-id"));
-        let kit = kit_with("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n");
+        let kit = kit_with("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n");
         let first = Cfg::load_unchecked_with(&kit, &s).expect("блок без ключа читается без отказа");
         let id = first.current().id();
         assert!(!id.as_str().is_empty(), "ключ у карточки есть, хотя в файле его нет");
@@ -4581,7 +4620,7 @@ EOF
         );
         // Карточка без пути к базе — тот же случай и тот же ответ: ключ считается от ИМЕНИ, а не от пути, поэтому две только что
         // заведённые (у обеих путь пуст) ключ не делят. Прежний признак базы делил, и это стоило ветке отдельного круга починки.
-        let empty = kit_with("current = \"А\"\n\n[[connection]]\nname = \"А\"\n\n[[connection]]\nname = \"Б\"\n");
+        let empty = kit_with("current = \"А\"\n\n[[card]]\nname = \"А\"\n\n[[card]]\nname = \"Б\"\n");
         let two = Cfg::load_unchecked_with(&empty, &s).unwrap();
         assert_ne!(two.cards[0].id(), two.cards[1].id(), "карточки без пути к базе обязаны иметь РАЗНЫЕ ключи");
     }
@@ -4595,7 +4634,7 @@ EOF
     fn two_copied_blocks_do_not_share_one_card_key() {
         let s = secrets::Store::file(&tmp("twin-id"));
         let kit = kit_with(
-            "current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nid = \"одинаковый\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n\n[[connection]]\nname = \"Buh\"\nid = \"одинаковый\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n",
+            "current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nid = \"одинаковый\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\n\n[[card]]\nname = \"Buh\"\nid = \"одинаковый\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n",
         );
         let c = Cfg::load_unchecked_with(&kit, &s).expect("повтор ключа — не повод не открыть окно");
         assert_eq!(c.cards[0].id().as_str(), "одинаковый", "первая карточка остаётся при своём ключе");
@@ -4618,7 +4657,7 @@ EOF
         // В файл первой карточке кладётся ровно тот ключ, который вывелся бы ВТОРОЙ от её имени.
         let stolen = CardId::from_name("Вторая");
         let kit = kit_with(&format!(
-            "current = \"Первая\"\n\n[[connection]]\nname = \"Первая\"\nid = {:?}\n\n[[connection]]\nname = \"Вторая\"\n",
+            "current = \"Первая\"\n\n[[card]]\nname = \"Первая\"\nid = {:?}\n\n[[card]]\nname = \"Вторая\"\n",
             stolen.as_str()
         ));
         let c = Cfg::load_unchecked_with(&kit, &s).expect("повтор ключа — не повод не открыть окно");
@@ -4644,7 +4683,7 @@ EOF
         // Ключ переименованной карточки — отпечаток имени, которое теперь носит блок ВЫШЕ неё.
         let settled = CardId::from_name("Ромашка");
         let kit = kit_with(&format!(
-            "current = \"Василёк\"\n\n[[connection]]\nname = \"Ромашка\"\n\n[[connection]]\nname = \"Василёк\"\nid = {:?}\n",
+            "current = \"Василёк\"\n\n[[card]]\nname = \"Ромашка\"\n\n[[card]]\nname = \"Василёк\"\nid = {:?}\n",
             settled.as_str()
         ));
         let c = Cfg::load_unchecked_with(&kit, &s).expect("повтор ключа — не повод не открыть окно");
@@ -4712,8 +4751,8 @@ EOF
     /// перенос был бы хуже отказа: человек не узнал бы, что его запрет переехал, и решил бы, что всё срослось само.
     #[test]
     fn a_write_key_is_found_when_it_forbids_and_only_named_when_it_does_not() {
-        let in_root = |value: &str| format!("write = \"{value}\"\ncurrent = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\n");
-        let in_card = |value: &str| format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"{value}\"\n");
+        let in_root = |value: &str| format!("write = \"{value}\"\ncurrent = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\n");
+        let in_card = |value: &str| format!("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = \"{value}\"\n");
 
         // **Запрет — находка разбора, называющая новое место.** Явный `read_only` и всякое нераспознанное слово: под прежним типом
         // оба значили «писать нельзя», и различать их теперь задним числом значило бы догадываться за человека.
@@ -4742,7 +4781,7 @@ EOF
         }
 
         // Ключа нет вовсе — ни находки, ни сведения: говорить не о чем.
-        let clean: Cfg = toml::from_str("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\n").expect("читается");
+        let clean: Cfg = toml::from_str("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\n").expect("читается");
         assert!(clean.read_notes.is_empty() && !clean.gone_write, "о своей обычной работе файл не докладывает");
 
         // И ни из одного места значение НИКУДА не доезжает: читать его больше некому. Спрашивается это у ПЕЧАТИ — единственного
@@ -4796,7 +4835,7 @@ EOF
     #[test]
     fn a_prohibition_read_at_load_survives_a_save_about_something_else() {
         let s = store();
-        let kit = kit_with("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nwrite = \"read_only\"\ndb_user = \"Администратор\"\n");
+        let kit = kit_with("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\nwrite = \"read_only\"\ndb_user = \"Администратор\"\n");
         let mut c = Cfg::load_unchecked_with(&kit, &s).expect("окно открывается и на таком файле");
         assert!(c.stale_prohibition, "вводная: запрет прочитан, и о нём сказано");
 
@@ -4827,7 +4866,7 @@ EOF
     fn a_broken_password_line_never_puts_the_password_into_the_refusal() {
         let secret = "ОченьСекретныйПароль42";
         // Ошибка ТИПА ровно в строке пароля: человек написал число там, где строка. Так выглядит правка файла руками.
-        let text = format!("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = {secret}\n");
+        let text = format!("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = {secret}\n");
         let kit = kit_with(&text);
         let e = Cfg::load_unchecked(&kit).expect_err("непонятное значение — отказ, а не молчаливое умолчание");
         let said = format!("{e:#}");
@@ -4837,7 +4876,7 @@ EOF
 
         // **Правило — про содержимое файла, а не про имя поля: глушится ЛЮБОЕ процитированное значение.** Здесь то же самое с
         // обычным полем — и отказ всё равно не немеет: человек получает строку и ИМЯ КЛЮЧА, то есть ровно то, что надо править.
-        let kit = kit_with("current = \"Buh\"\n\n[[connection]]\nname = 777\n");
+        let kit = kit_with("current = \"Buh\"\n\n[[card]]\nname = 777\n");
         let plain = format!("{:#}", Cfg::load_unchecked(&kit).expect_err("нестроковое имя — отказ"));
         assert!(!plain.contains("777"), "значение из файла не повторяется и тут: {plain}");
         assert!(plain.contains("`name`") && plain.contains("строка 4"), "но ключ и строка названы: {plain}");
@@ -4858,7 +4897,7 @@ EOF
     /// Безвредный ключ проверяется рядом нарочно: без него проба зеленела бы на ответчике, который отказывает всегда.
     #[test]
     fn a_prohibition_left_in_the_file_refuses_the_work_it_was_about() {
-        let card = |said: &str| format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"{said}\"\n");
+        let card = |said: &str| format!("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = \"{said}\"\n");
         for forbidding in ["read_only", "может быть"] {
             let c: Cfg = toml::from_str(&card(forbidding)).expect("окно обязано открыться и на таком файле");
             let e = refuse_on_read_notes(&c).expect_err("работать по файлу, где лежит неисполненный запрет, нельзя");
@@ -4913,20 +4952,20 @@ EOF
     #[test]
     fn a_non_string_word_about_writing_is_a_prohibition() {
         for said in ["1", "true", "[\"read_only\"]"] {
-            let text = format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = {said}\n");
+            let text = format!("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = {said}\n");
             let c: Cfg = toml::from_str(&text).expect("файл разбирается: непонятное значение — не повод не открыть окно");
             assert_eq!(c.read_notes.len(), 1, "«{said}»: о непонятном значении говорят словами: {:?}", c.read_notes);
             assert!(!c.gone_write, "«{said}»: это находка, а не сведение «можете убрать»");
         }
         // Таблица вместо строки — тот же запрет: разбор её принимает, а понять мы её не можем.
-        let table: Cfg = toml::from_str("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\n\n[connection.write]\nx = 1\n")
+        let table: Cfg = toml::from_str("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\n\n[card.write]\nx = 1\n")
             .expect("таблица в блоке — законный toml");
         assert_eq!(table.read_notes.len(), 1, "таблица вместо слова — находка: {:?}", table.read_notes);
         // **И в КОРНЕ — ровно то же самое** (ревью 6.3). Прежде поле корня было строковым, нестроковое значение отвергал сам
         // разборщик, и о НАЖАТОМ человеком запрете, написанном непонятно, программа говорила «файл не прочитан» вместо «запрет
         // лежит и не исполняется». Теперь вид значения решает один ответчик на оба места.
         for said in ["false", "1", "[\"read_only\"]"] {
-            let text = format!("write = {said}\ncurrent = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\n");
+            let text = format!("write = {said}\ncurrent = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\n");
             let c: Cfg = toml::from_str(&text).unwrap_or_else(|e| panic!("«{said}» в корне: файл обязан РАЗОБРАТЬСЯ, а не отказать: {e}"));
             assert!(c.stale_prohibition, "«{said}» в корне — неисполненный запрет, и обслуживание на нём стоит");
             assert_eq!(c.read_notes.len(), 1, "«{said}» в корне: и человеку сказано словами: {:?}", c.read_notes);
@@ -4968,7 +5007,7 @@ EOF
     /// **Переименованная карточка не уносит файл с собой — как бы в нём ни были написаны заголовки блоков.**
     ///
     /// Чем опасен случай (находка координатора 28.12.2026, половина, пережившая снос слова о записи). Сверка имён
-    /// (`same_cards_on_disk`) читала блоки построчным добытчиком, а тот сличает заголовок БУКВАЛЬНО: на `[[ connection ]]` в
+    /// (`same_cards_on_disk`) читала блоки построчным добытчиком, а тот сличает заголовок БУКВАЛЬНО: на `[[ card ]]` в
     /// пробелах и на заголовке, прикрытом BOM, счёт выходил нулевой — и сверка отвечала «сверять нечего» на файле, где карточки
     /// есть. Это разом возвращало находку 3 ревью всей ветки: блок, дописанный рукой после чтения настроек, исчезал молча.
     ///
@@ -4983,9 +5022,9 @@ EOF
     #[test]
     fn a_renamed_card_is_seen_on_disk_however_the_blocks_are_spelled() {
         for (how, head, bom) in [
-            ("заголовок в пробелах", "[[ connection ]]", ""),
-            ("BOM перед заголовком", "[[connection]]", "\u{feff}"),
-            ("обычный заголовок", "[[connection]]", ""),
+            ("заголовок в пробелах", "[[ card ]]", ""),
+            ("BOM перед заголовком", "[[card]]", "\u{feff}"),
+            ("обычный заголовок", "[[card]]", ""),
         ] {
             let s = store();
             let kit = kit_with(&format!(
@@ -5197,7 +5236,7 @@ EOF
         let t = c.render(&store).unwrap();
         // Объяснение поля — в шапке над блоками (решение плана 4), и
         // печать его не теряет.
-        assert!(t.contains("base_path = ") && t.contains("# base_path — путь к файловой базе"));
+        assert!(t.contains("base_path = ") && t.contains("# base_path — каталог файловой информационной базы"));
         // Прочитанное обратно отличается от напечатанного РОВНО ключом в файле: у `c` его не было (образец его не несёт), печать его
         // вывела и записала. Записываем то же в `c` — и дальше круг обязан быть полным, поле к полю.
         let settled = c.current().id();
@@ -5289,7 +5328,7 @@ EOF
     /// `write_checked`, которая с этого момента всегда шифрует.
     #[test]
     fn a_plaintext_file_still_loads() {
-        let kit = kit_with("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"тоже открытый\"\n");
+        let kit = kit_with("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"тоже открытый\"\n");
         let c = Cfg::load_unchecked(&kit).unwrap();
         assert_eq!(c.current().db_password, "тоже открытый");
         assert!(c.undecryptable.is_empty());
@@ -5331,7 +5370,7 @@ EOF
     // новому вводу, а имя поля уходит в список (задача 4 читает его). Тест,
     // проверявший эту находку на прежней секции `[host]`
     // (`the_window_load_reports_the_field_instead_of_refusing`), удалён
-    // задачей 15 вместе с секцией — та же находка на блоке `[[connection]]`
+    // задачей 15 вместе с секцией — та же находка на блоке `[[card]]`
     // живёт в `a_cards_undecryptable_password_is_named_in_the_list`.
 
     /// `validate` пароли НЕ проверяет (строки 350-380 выше), поэтому без
@@ -5344,7 +5383,7 @@ EOF
         // пароль, мол, бывает только в нём. Пароль базы читается у любой
         // карточки, и отказ этот — тоже; ключа больше нет.
         let kit = kit_with(&format!(
-            "current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"{}\"\n",
+            "current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"{}\"\n",
             mine.seal("db_password", "секрет").unwrap()
         ));
         let e = Cfg::load_with(&kit, &theirs).unwrap_err().to_string();
@@ -5356,7 +5395,7 @@ EOF
     /// человека — чтение файла ничего на диске не меняет.
     #[test]
     fn reading_does_not_rewrite_the_file() {
-        let kit = kit_with("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"открытый\"\n");
+        let kit = kit_with("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"открытый\"\n");
         let before = std::fs::read_to_string(kit.state_path(cfg::FILE)).unwrap();
         let _ = Cfg::load_unchecked(&kit).unwrap();
         assert_eq!(std::fs::read_to_string(kit.state_path(cfg::FILE)).unwrap(), before);
@@ -5374,7 +5413,7 @@ EOF
         let kit = kit_with(&c.render(&s).unwrap());
         // Человек дописал второй блок руками, пока окно было открыто.
         let read = std::fs::read_to_string(kit.state_path(cfg::FILE)).unwrap();
-        let on_disk = format!("{read}\n[[connection]]\nname = \"Ромашка\"\n");
+        let on_disk = format!("{read}\n[[card]]\nname = \"Ромашка\"\n");
         std::fs::write(kit.state_path(cfg::FILE), &on_disk).unwrap();
         c.current_mut().db_user = "другой".into();
         let e = cfg::write_checked(&kit, &mut c, &s).unwrap_err();
@@ -5382,7 +5421,7 @@ EOF
         assert_eq!(std::fs::read_to_string(kit.state_path(cfg::FILE)).unwrap(), on_disk, "файл не тронут ни на байт");
     }
 
-    /// Та же сверка на файле без единого блока `[[connection]]` — законный
+    /// Та же сверка на файле без единого блока `[[card]]` — законный
     /// вид настроек (так выглядит свежий комплект до первого «Сохранить»,
     /// общее ограничение плана), и запись обязана его пропускать, иначе
     /// сверка из находки 3 ломает уехавшее. Задача 15 плана «Интерфейс»
@@ -5393,7 +5432,7 @@ EOF
     #[test]
     fn the_check_against_the_disk_lets_a_blockless_file_through() {
         let s = secrets::Store::file(&tmp("blockless-file-write"));
-        let kit = kit_with("# правка руками, блока [[connection]] тут пока нет\nworkstation = \"dev2\"\n");
+        let kit = kit_with("# правка руками, блока [[card]] тут пока нет\nworkstation = \"dev2\"\n");
         let mut c = cfg_with(&["Buh"]);
         cfg::write_checked(&kit, &mut c, &s).expect("блоков на диске нет — сверка это пропускает");
     }
@@ -5457,11 +5496,11 @@ EOF
 
     /// Important 5 ревью задачи 7: `passwords_match` сравнивает расшифрованное с расшифрованным, и значение, подставленное ОТКРЫТЫМ ТЕКСТОМ (без префикса `enc1:`), эту проверку проходит — `Store::open` отдаёт значение без префикса как есть, и обе стороны читают одну и ту же строку. Без добавленной проверки текста на диске (`sealed_or_empty`) этот тест не падает — падает он именно её удалением.
     ///
-    /// Задача 10: подстановку прежнего шифртекста делает сама запись, и взять открытый текст ей есть откуда — пароль в блоке `[[connection]]` может лежать незашифрованным (переходный вид, его читает `Store::open`). Сходится всё: поле помечено непрочитанным, прежний литерал — открытый текст, и на диск он уходит как есть. Проверка на префикс — единственное, что стоит между этим и молчаливым «шифрование не состоялось».
+    /// Задача 10: подстановку прежнего шифртекста делает сама запись, и взять открытый текст ей есть откуда — пароль в блоке `[[card]]` может лежать незашифрованным (переходный вид, его читает `Store::open`). Сходится всё: поле помечено непрочитанным, прежний литерал — открытый текст, и на диск он уходит как есть. Проверка на префикс — единственное, что стоит между этим и молчаливым «шифрование не состоялось».
     #[test]
     fn write_checked_refuses_a_kept_password_that_is_not_sealed() {
         let s = secrets::Store::file(&tmp("plain-patch"));
-        let kit = kit_with("current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ndb_password = \"дев1\"\n");
+        let kit = kit_with("current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ndb_password = \"дев1\"\n");
         let mut c = filled();
         // Как после `load_unchecked` на непрочитанном поле: значение пустое, а
         // находка называет карточку и поле.
@@ -5478,9 +5517,9 @@ EOF
     /// `sealed_or_empty` сама по себе: пусто и честный шифртекст проходят, открытый текст и битый toml — отказ.
     #[test]
     fn sealed_or_empty_accepts_blank_and_prefixed_and_rejects_plain_text() {
-        assert!(sealed_or_empty("[[connection]]\ndb_password = \"\"\n", "db_password").is_ok());
-        assert!(sealed_or_empty(&format!("[[connection]]\ndb_password = \"{}deadbeef\"\n", secrets::PREFIX), "db_password").is_ok());
-        assert!(sealed_or_empty("[[connection]]\ndb_password = \"открытый\"\n", "db_password").is_err());
+        assert!(sealed_or_empty("[[card]]\ndb_password = \"\"\n", "db_password").is_ok());
+        assert!(sealed_or_empty(&format!("[[card]]\ndb_password = \"{}deadbeef\"\n", secrets::PREFIX), "db_password").is_ok());
+        assert!(sealed_or_empty("[[card]]\ndb_password = \"открытый\"\n", "db_password").is_err());
     }
 
     /// `write_checked` не обязан молчать, если запись самого файла не
@@ -5541,11 +5580,11 @@ EOF
         assert!(empty.cards.is_empty(), "свежий комплект — пустой список, не отказ");
         assert_eq!(empty.current, "", "текущего нет, пока нет ни одного соединения");
 
-        let e = Cfg::load(&kit_with("current = \"Ромашка\"\n\n[[connection]]\nname = \"Buh\"\n")).unwrap_err();
+        let e = Cfg::load(&kit_with("current = \"Ромашка\"\n\n[[card]]\nname = \"Buh\"\n")).unwrap_err();
         assert!(format!("{e:#}").contains("Ромашка"), "отказ называет имя, которого нет: {e:#}");
     }
 
-    /// Круг починки 1, находка 1: пароль НАСТОЯЩЕГО блока `[[connection]]`
+    /// Круг починки 1, находка 1: пароль НАСТОЯЩЕГО блока `[[card]]`
     /// обязан открыться точно так же, как пароль `[host]` — не только у
     /// клона, который `load_raw` делает из прежнего файла, а у каждого
     /// элемента списка.
@@ -5554,7 +5593,7 @@ EOF
         let s = secrets::Store::file(&tmp("two-cards-db_password"));
         let sealed = s.seal("db_password", "секрет2").unwrap();
         let text = format!(
-            "current = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n\n[[connection]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\ndb_password = {sealed:?}\n"
+            "current = \"Buh\"\n\n[[card]]\nname = \"Buh\"\nbase_path = \"C:\\\\Bases\\\\Buh\"\n\n[[card]]\nname = \"Ромашка\"\nbase_path = \"C:\\\\Bases\\\\Ромашка\"\ndb_password = {sealed:?}\n"
         );
         let kit = kit_with(&text);
         let c = Cfg::load_unchecked_with(&kit, &s).unwrap();
@@ -5569,7 +5608,7 @@ EOF
     fn a_cards_undecryptable_password_is_named_in_the_list() {
         let (mine, theirs) = (secrets::Store::file(&tmp("conn-u1")), secrets::Store::file(&tmp("conn-u2")));
         let sealed = mine.seal("db_password", "секрет").unwrap();
-        let text = format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\ndb_password = {sealed:?}\n");
+        let text = format!("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\ndb_password = {sealed:?}\n");
         let kit = kit_with(&text);
         let c = Cfg::load_unchecked_with(&kit, &theirs).expect("окно не отказывает на чужом шифртексте");
         assert_eq!(c.cards[0].db_password, "", "поле обязано быть пустым, а не мусором");
@@ -5640,7 +5679,7 @@ EOF
     /// `gui::save::tests::a_fresh_card_gets_its_base_record_on_save`).
     ///
     /// **Ось при этом остаётся, и причина у неё уже другая — замеренная 31.12.2026.** Заменить поле ответом «есть ли запись» нельзя
-    /// тремя дорогами разом: (1) запись рождается ТОЛЬКО сохранением из окна, кодом или правами — рукописный блок `[[connection]]`
+    /// тремя дорогами разом: (1) запись рождается ТОЛЬКО сохранением из окна, кодом или правами — рукописный блок `[[card]]`
     /// с базой здесь записи не имеет и был бы прочитан как «база на другом компьютере», то есть ответ зависел бы от того, кто писал
     /// файл; (2) переключатель «Где база» в сторону «там» обязан был бы снимать запись, а снятие записи — это `access::forget_base`,
     /// то есть все рёбра и коды базы разом: решение о продукте, не о коде; (3) читателей у оси в продукте 75 в 16 файлах

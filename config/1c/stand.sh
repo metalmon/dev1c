@@ -399,7 +399,7 @@ ZEDDB
 current = "$u"
 write = "read_write"
 
-[[connection]]
+[[card]]
 name = "$u"
 base_path = "$HOME/base"
 base_here = true

@@ -3360,7 +3360,7 @@ mod tests {
     fn a_half_filled_accepting_card_is_still_seen_by_the_peer() {
         use crate::cfg::Cfg;
         use crate::secrets;
-        let text = "current = \"\"\n\n[[connection]]\nname = \"Соединение 1\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\n\
+        let text = "current = \"\"\n\n[[card]]\nname = \"Соединение 1\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\n\
                     workstation = \"\"\nmode = \"tunnel\"\nbase_path = \"\"\nbase_here = true\nrole = \"accept\"\n";
         let dir = std::env::temp_dir().join(format!("peer-cards-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3405,7 +3405,7 @@ mod tests {
     fn two_cards_without_a_base_path_are_still_two_cards_on_the_wire() {
         let card = |name: &str, base_path: &str| {
             format!(
-                "\n[[connection]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
+                "\n[[card]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
                  \"tunnel\"\nbase_path = \"{base_path}\"\nbase_here = true\nrole = \"accept\"\n"
             )
         };
@@ -3475,7 +3475,7 @@ mod tests {
         let write = |base_here: &str| {
             std::fs::write(
                 dir.join(crate::cfg::FILE),
-                format!("current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nbase_path = \"\"\nbase_here = {base_here}\n"),
+                format!("current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nbase_path = \"\"\nbase_here = {base_here}\n"),
             )
             .unwrap()
         };
@@ -3503,7 +3503,7 @@ mod tests {
         // ним — со словом `local` файл теперь отвергает разбор, а без слова такая карточка неотличима от принимающей.
         let card = |name: &str, base_here: &str| {
             format!(
-                "\n[[connection]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nbase_path = \
+                "\n[[card]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nbase_path = \
                  \"\"\nbase_here = {base_here}\n"
             )
         };
@@ -3558,7 +3558,7 @@ mod tests {
         // База ЗДЕСЬ — то самое сочетание, в котором приём и появился бы сам.
         std::fs::write(
             dir.join(crate::cfg::FILE),
-            "current = \"Ромашка\"\n\n[[connection]]\nname = \"Ромашка\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = \
+            "current = \"Ромашка\"\n\n[[card]]\nname = \"Ромашка\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = \
              \"\"\nrole = \"dial\"\n",
         )
         .unwrap();
@@ -3595,7 +3595,7 @@ mod tests {
             panic!("файл не разбирается — карточек быть не может: {:?}", seen.cards)
         };
         assert!(why.contains("[host]"), "человек узнаёт, ЧТО в файле не так: {why}");
-        assert!(why.contains("[[connection]]"), "и что с этим делать: {why}");
+        assert!(why.contains("[[card]]"), "и что с этим делать: {why}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3639,7 +3639,7 @@ mod tests {
         // они законны для обеих мер (`cfg::Card::validate`).
         let card = |name: &str| {
             format!(
-                "\n[[connection]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
+                "\n[[card]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
                  \"tunnel\"\nbase_path = \"\"\nbase_here = true\nrole = \"accept\"\nconfiguration = \"бухгалтерия\"\n"
             )
         };

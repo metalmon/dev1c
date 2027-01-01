@@ -478,7 +478,7 @@ pub fn write_derived_fields(kit: &Kit, cfg: &mut Cfg, dry_run: bool) -> Result<V
         for (key, value) in &fields {
             // Блок ТЕКУЩЕЙ карточки, а не прежняя секция `[host]` (задача 4
             // плана «Модель соединений»): `set` по `[host]` на файле с блоками
-            // `[[connection]]` дописывала секцию в конец — выведенные поля не
+            // `[[card]]` дописывала секцию в конец — выведенные поля не
             // читал бы никто, а файл с обеими половинами стал бы отказом.
             text = crate::cfg::set_current(&text, cfg, key, value).map_err(anyhow::Error::msg)?;
         }
@@ -3162,11 +3162,11 @@ mod tests {
     /// вслух, потому что умолчание стало локальным 30.10, а адрес Gitea
     /// выводится только в туннельном режиме.
     ///
-    /// Блок `[[connection]]` с именем и корневым `current`, не секция
+    /// Блок `[[card]]` с именем и корневым `current`, не секция
     /// `[host]`: задача 15 плана «Интерфейс» убрала прежнюю форму из модели,
     /// и этот файл человека — ровно та форма, которую она теперь принимает.
     const MINE: &str = concat!(
-        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\nworkstation = \"dev2\"\n",
+        "# мои параметры, не трогать\ncurrent = \"Buh\"\n\n[[card]]\nname = \"Buh\"\nworkstation = \"dev2\"\n",
         "# среда в офисе\nserver = \"10.0.0.5:4403\"\n",
         "project = \"C:\\\\proj\\\\Buh\"\nbase_url = \"http://localhost/Buh/hs/mcp-1c\"\n"
     );

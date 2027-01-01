@@ -202,8 +202,8 @@ fn tray_text(ui: &Ui, path: &std::path::Path) -> Result<String, String> {
             let name = if ui.cfg.current.is_empty() { cfg::FIRST_CARD_NAME } else { ui.cfg.current.as_str() };
             let quoted = format!("{name:?}");
             let rooted = common::toml_render::set(cfg::EXAMPLE, "", "current", &quoted);
-            common::toml_render::set_in(&rooted, cfg::CONNECTION, 0, "name", &quoted)
-                .ok_or_else(|| format!("{}: в образце нет блока соединения — записывать ключ не во что", cfg::FILE))
+            common::toml_render::set_in(&rooted, cfg::CARD, 0, "name", &quoted)
+                .ok_or_else(|| format!("{}: в образце нет блока [[card]] — записывать ключ не во что", cfg::FILE))
         }
         Err(e) => Err(format!("{}: файл не прочитан — {e}", path.display())),
     }
@@ -217,7 +217,7 @@ pub fn save_tray_keys(ui: &mut Ui, keys: &[(&str, &str)]) -> Result<(), String> 
     let text = tray_text(ui, &path)?;
     // Ключ идёт в блок ТЕКУЩЕЙ карточки, а не в прежнюю секцию `[host]`
     // (задача 4 плана «Модель соединений», находка безопасности): `set` по
-    // `[host]` на файле с блоками `[[connection]]` ДОПИСЫВАЛА секцию в конец
+    // `[host]` на файле с блоками `[[card]]` ДОПИСЫВАЛА секцию в конец
     // — записанное не читал никто, а файл с обеими половинами стал отказом
     // при чтении, то есть один щелчок в трее делал настройки нечитаемыми.
     // Довод и разбор прежнего вида файла — в `cfg::set_current`.
@@ -341,7 +341,7 @@ pub fn add_card(ui: &mut Ui, answer: &str) -> Result<String, String> {
     cfg::refuse_to_print_over_the_file(&text)?;
 
     // **Блоки и имена — из НАСТОЯЩЕГО разбора, а не построчным добытчиком** (ревью 6.3). Добытчик сличает заголовок буквально: на
-    // `[[ connection ]]` в пробелах и под BOM он считал блоков ноль — и ветвь полной печати ниже бралась на файле, где карточки
+    // `[[ card ]]` в пробелах и под BOM он считал блоков ноль — и ветвь полной печати ниже бралась на файле, где карточки
     // ЕСТЬ, то есть переписывала его целиком с модели. Та же слепота давала и занятое имя новой карточке. Разбор на этой дороге
     // теперь один, и он честный.
     let disk_names = cfg::disk_card_names_of(&text)?;
@@ -1225,7 +1225,7 @@ pub fn delete_card(cx: &mut App, name: &str) -> Result<(), String> {
     // Иначе блок, дописанный в файл рукой уже после загрузки и неизвестный
     // `ui.cfg`, остался бы в тексте, а корневой `current` всё равно
     // обнулился бы — хотя в тексте есть блок, на который можно сослаться.
-    let no_blocks_left = common::toml_render::count(&text, cfg::CONNECTION) == 0;
+    let no_blocks_left = common::toml_render::count(&text, cfg::CARD) == 0;
     if no_blocks_left {
         // Удалённая карточка была названа корневым `current` — её блока в
         // файле уже нет, и ключ обязан стать пустым тем же текстовым

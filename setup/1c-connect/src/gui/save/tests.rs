@@ -655,7 +655,7 @@ fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
 
 /// Находка безопасности задачи 4 плана «Модель соединений»: переключатель в
 /// трее писал ключ в `[host]`, а `toml_render::set` при отсутствии секции
-/// дописывала её в конец файла — на файле с блоками `[[connection]]`
+/// дописывала её в конец файла — на файле с блоками `[[card]]`
 /// записанное не читал никто (чтение берёт список), а сам файл с обеими
 /// половинами стал с задачи 3 отказом при чтении. То есть один щелчок в меню
 /// значка делал настройки нечитаемыми, а человек видел ужесточение, которое
@@ -837,14 +837,14 @@ fn saving_keeps_every_card_on_disk_not_just_the_current_one() {
         save_host(cx, host).unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "на диске обязаны остаться обе карточки:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 2, "на диске обязаны остаться обе карточки:\n{after}");
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 1, "name").as_deref(),
             Some("Ромашка"),
             "вторая карточка — на своём месте и под своим именем:\n{after}"
         );
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 0, "db_user").as_deref(),
             Some("Петров"),
             "правка текущей карточки доехала до диска:\n{after}"
         );
@@ -872,9 +872,9 @@ fn a_half_filled_neighbour_neither_refuses_the_save_nor_disappears() {
         save_host(cx, host).expect("чужая незаполненная карточка не запирает работу с текущей");
 
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "соседняя карточка цела на диске:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 2, "соседняя карточка цела на диске:\n{after}");
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "base_path").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 1, "base_path").as_deref(),
             Some(""),
             "и её незаполненное поле осталось незаполненным, а не выдумано:\n{after}"
         );
@@ -897,7 +897,7 @@ fn saving_one_card_leaves_an_unreadable_password_of_another_untouched() {
         let foreign = crate::secrets::Store::file(&foreign_store_dir("another-card"));
         let sealed_elsewhere = foreign.seal("db_password", "секрет с другой машины").unwrap();
         let text = cfg::cfg_with(&["Buh", "Ромашка"]).render(&local).unwrap();
-        let text = common::toml_render::set_in(&text, cfg::CONNECTION, 1, "db_password", &format!("{sealed_elsewhere:?}"))
+        let text = common::toml_render::set_in(&text, cfg::CARD, 1, "db_password", &format!("{sealed_elsewhere:?}"))
             .expect("во втором блоке есть пароль");
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         std::fs::write(&path, &text).unwrap();
@@ -920,11 +920,11 @@ fn saving_one_card_leaves_an_unreadable_password_of_another_untouched() {
         // текущей пароль свой, а не чужой (находка 2 круга починки 1/5).
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_password").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 1, "db_password").as_deref(),
             Some(sealed_elsewhere.as_str()),
             "байты чужого шифртекста обязаны остаться в блоке своей карточки дословно:\n{after}"
         );
-        let mine = common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").expect("у текущей карточки пароль напечатан");
+        let mine = common::toml_render::get_in(&after, cfg::CARD, 0, "db_password").expect("у текущей карточки пароль напечатан");
         assert_ne!(mine, sealed_elsewhere, "чужой шифртекст не обязан появиться в блоке текущей карточки:\n{after}");
     });
 }
@@ -1273,7 +1273,7 @@ fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
 
         assert!(!ui.cfg.by_name(&name).expect("карточка в памяти").base_is_here(), "ответ лёг на ось карточки");
         let written = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).expect("и на диске");
-        assert_eq!(common::toml_render::count(&written, cfg::CONNECTION), 1, "{written}");
+        assert_eq!(common::toml_render::count(&written, cfg::CARD), 1, "{written}");
         assert!(written.contains(&format!("name = {name:?}")), "{written}");
         // Онбординг кончается СОСТОЯНИЕМ: список больше не пуст.
         assert!(!crate::gui::link::onboarding_shown(&ui.cfg), "онбординг кончился — карточка есть");
@@ -1414,8 +1414,8 @@ fn adding_a_card_appends_one_block_and_leaves_the_rest_byte_for_byte() {
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.starts_with(&before), "прежний текст файла обязан остаться дословно впереди:\n{after}");
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "{after}");
-        assert_eq!(common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(), Some(name.as_str()), "{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 2, "{after}");
+        assert_eq!(common::toml_render::get_in(&after, cfg::CARD, 1, "name").as_deref(), Some(name.as_str()), "{after}");
         assert_eq!(ui_of(cx).cfg.cards.len(), 2, "новая карточка попала и в память");
     });
 }
@@ -1429,7 +1429,7 @@ fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
         assert!(!ui_of(cx).kit.state_path(cfg::FILE).exists());
         let name = add_card(ui_of(cx), "accept").unwrap();
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert_eq!(common::toml_render::count(&text, cfg::CONNECTION), 2, "{text}");
+        assert_eq!(common::toml_render::count(&text, cfg::CARD), 2, "{text}");
         let back: Cfg = toml::from_str(&text).expect("файл разбирается");
         assert!(back.cards.iter().any(|c| c.name == name));
         assert_eq!(back.current, ui_of(cx).cfg.current, "текущее соединение не сменилось");
@@ -1437,7 +1437,7 @@ fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
 }
 
 /// Круг починки 1, Critical ревью: `add_card` на файле без блоков
-/// `[[connection]]` печатает список целиком из памяти. Если пароль
+/// `[[card]]` печатает список целиком из памяти. Если пароль
 /// какого-то карточки не расшифровался на этой машине, он лежит в памяти
 /// ПУСТОЙ строкой (`ui.cfg.undecryptable` называет поле) — наивная печать
 /// записала бы это пустое поле на диск поверх настоящего шифртекста,
@@ -1469,9 +1469,9 @@ fn add_card_refuses_instead_of_wiping_an_unreadable_password_when_disk_has_no_bl
         let name = ui_of(cx).cfg.current().name.clone();
         let ciphertext = store.seal("db_password", "секрет с другой машины").unwrap();
         let path = ui_of(cx).kit.state_path(cfg::FILE);
-        let before = format!("# правка руками, блока [[connection]] тут пока нет\ndb_password = {ciphertext:?}\n");
+        let before = format!("# правка руками, блока [[card]] тут пока нет\ndb_password = {ciphertext:?}\n");
         std::fs::write(&path, &before).unwrap();
-        assert_eq!(common::toml_render::count(&before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
+        assert_eq!(common::toml_render::count(&before, cfg::CARD), 0, "фикстура: файл без единого блока");
 
         // «Чужая машина»: пароль не открылся, поле пустое, имя — в списке
         // непрочитанного, тем же приёмом, что у соседних тестов `save_host`.
@@ -1501,9 +1501,9 @@ fn add_card_refuses_instead_of_wiping_an_unreadable_password_when_disk_has_no_bl
 fn add_card_refuses_with_a_number_agreeing_reason_for_several_unreadable_cards() {
     in_app(|cx| {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
-        let before = "# правка руками, блока [[connection]] тут пока нет\n";
+        let before = "# правка руками, блока [[card]] тут пока нет\n";
         std::fs::write(&path, before).unwrap();
-        assert_eq!(common::toml_render::count(before, cfg::CONNECTION), 0, "фикстура: файл без единого блока");
+        assert_eq!(common::toml_render::count(before, cfg::CARD), 0, "фикстура: файл без единого блока");
 
         ui_of(cx).cfg.current_mut().db_password = String::new();
         ui_of(cx).cfg.undecryptable =
@@ -2186,15 +2186,15 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
         std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let staying_password =
-            common::toml_render::get_in(&before, cfg::CONNECTION, 0, "db_password").expect("у оставшейся карточки есть пароль");
+            common::toml_render::get_in(&before, cfg::CARD, 0, "db_password").expect("у оставшейся карточки есть пароль");
 
         delete_card(cx, "Ромашка").unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "блок удалённой карточки ушёл:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 1, "блок удалённой карточки ушёл:\n{after}");
         assert!(!after.contains("Ромашка"), "имени удалённой карточки в файле не осталось:\n{after}");
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_password").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 0, "db_password").as_deref(),
             Some(staying_password.as_str()),
             "шифртекст оставшейся карточки не тронут ни байтом:\n{after}"
         );
@@ -2224,7 +2224,7 @@ fn deleting_the_only_card_leaves_a_file_with_no_cards_and_an_empty_current() {
         delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "блоков не осталось:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 0, "блоков не осталось:\n{after}");
         assert!(after.contains("current = \"\""), "{after}");
         assert!(ui_of(cx).cfg.cards.is_empty(), "и в памяти список пуст");
         assert_eq!(ui_of(cx).cfg.current, "");
@@ -2294,7 +2294,7 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
         delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 0, "{after}");
         assert!(conn(cx).raised_publication, "Ok(false) — «не наша публикация» — признак не трогает");
     });
 }
@@ -2412,7 +2412,7 @@ fn deleting_the_last_known_card_does_not_blank_current_when_a_hand_added_block_r
         delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "рукописный блок остался на месте:\n{after}");
+        assert_eq!(common::toml_render::count(&after, cfg::CARD), 1, "рукописный блок остался на месте:\n{after}");
         assert!(!after.contains("current = \"\""), "в тексте остался настоящий блок — корень не обязан стать пустым:\n{after}");
     });
 }
@@ -3500,12 +3500,12 @@ fn fields_of_a_card_that_is_not_the_current_one_reach_its_own_block() {
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 1, "db_user").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 1, "db_user").as_deref(),
             Some("Кассир"),
             "правка легла в блок правленой карточки:\n{after}"
         );
         assert_eq!(
-            common::toml_render::get_in(&after, cfg::CONNECTION, 0, "db_user").as_deref(),
+            common::toml_render::get_in(&after, cfg::CARD, 0, "db_user").as_deref(),
             Some("Администратор"),
             "и не уехала в блок текущей:\n{after}"
         );

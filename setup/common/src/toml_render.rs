@@ -8,12 +8,12 @@
 //! (`the_line_endings_and_the_missing_last_newline_survive_a_write`).
 
 /// Имя таблицы, которую открывает эта строка файла: `[host]`,
-/// `[[connection]]` — или `None`, если строка заголовком не является. ОДНО
+/// `[[card]]` — или `None`, если строка заголовком не является. ОДНО
 /// правило на всех, кто разбирает заголовок: печать (`render`), правка
 /// (`set_in`), чтение (`get_in`), счёт блоков (`count`) и писатели, которым
 /// нужно узнать вид файла (`cfg::set_current`).
 /// Три копии этого правила с РАЗНЫМИ мерками уже разошлись: сравнение
-/// `trim() == "[[connection]]"` не узнавало законный заголовок с хвостовым
+/// `trim() == "[[card]]"` не узнавало законный заголовок с хвостовым
 /// комментарием, и писатель на таком файле уходил в ветку прежнего вида и
 /// дописывал `[host]` — то есть сам создавал состояние «обе секции», которое
 /// чтение считает отказом (круг починки 1 задачи 4, находка 2).
@@ -33,7 +33,7 @@ pub fn section_of(line: &str) -> Option<&str> {
 
 /// Сколько раз секция открыта в тексте — тем же распознаванием заголовка
 /// (`section_of`), которым её правят и читают. Для повторяющейся секции это
-/// число блоков: `[[connection]]` считается столько раз, сколько их в файле.
+/// число блоков: `[[card]]` считается столько раз, сколько их в файле.
 pub fn count(text: &str, section: &str) -> usize {
     text.lines().filter(|l| section_of(l) == Some(section)).count()
 }
@@ -71,7 +71,7 @@ pub fn render(example: &str, value: impl Fn(&str, &str) -> Option<String>) -> St
 /// Отличие от `render`: та перерисовывает файл по образцу, и свои строки
 /// человека переживают правку только если образец — его же файл.
 ///
-/// Повторяющаяся секция (`[[connection]]`) правится первым блоком — за
+/// Повторяющаяся секция (`[[card]]`) правится первым блоком — за
 /// остальными и за отказом вместо дописывания идите в `set_in` ниже: писать
 /// одной карточке ключ в чужой блок или в дописанный пустой нельзя.
 pub fn set(text: &str, section: &str, key: &str, value: &str) -> String {
@@ -86,7 +86,7 @@ pub fn set(text: &str, section: &str, key: &str, value: &str) -> String {
     lines.join("\n")
 }
 
-/// `set` для `nth`-го блока ПОВТОРЯЮЩЕЙСЯ секции (`[[connection]]`, блоки
+/// `set` для `nth`-го блока ПОВТОРЯЮЩЕЙСЯ секции (`[[card]]`, блоки
 /// считаются от нуля) и для КОРНЯ файла (`section` пуст — всё до первой
 /// `[таблицы]`, там живёт ключ `current`).
 ///
@@ -153,7 +153,7 @@ pub fn set_in(text: &str, section: &str, nth: usize, key: &str, value: &str) -> 
 /// ним, чтобы на месте удалённого блока не осталось двух пустых строк
 /// подряд. Соседние блоки и корень файла не трогаются ни единым байтом: это
 /// и есть повод писать удаление текстом, а не перепечаткой файла по памяти
-/// (`Cfg::render`) — в соседних блоках `[[connection]]` лежат ЗАШИФРОВАННЫЕ
+/// (`Cfg::render`) — в соседних блоках `[[card]]` лежат ЗАШИФРОВАННЫЕ
 /// пароли, которые на этой машине могли не открыться (`Cfg::undecryptable`),
 /// и перепечатка подставила бы на их место пустую строку.
 ///
@@ -288,8 +288,8 @@ mod tests {
     /// целиком и своими концами строк. Тот же счёт и у последнего перевода строки — его отсутствие тоже свойство чужого файла.
     #[test]
     fn the_line_endings_and_the_missing_last_newline_survive_a_write() {
-        let text = "current = \"a\"\r\n\r\n[[connection]]\r\nname = \"Ромашка\"\r\nbase_path = \"\"";
-        let out = set_in(text, "[[connection]]", 0, "name", "\"Пион\"").expect("блок в тексте есть");
+        let text = "current = \"a\"\r\n\r\n[[card]]\r\nname = \"Ромашка\"\r\nbase_path = \"\"";
+        let out = set_in(text, "[[card]]", 0, "name", "\"Пион\"").expect("блок в тексте есть");
         assert_eq!(out.matches("\r\n").count(), text.matches("\r\n").count(), "концы строк не те же: {out:?}");
         assert!(!out.ends_with('\n'), "последнего перевода строки не было — дописывать его не наше дело: {out:?}");
         assert!(out.contains("name = \"Пион\"\r\n"), "правка не легла или потеряла возврат каретки: {out:?}");
@@ -342,47 +342,44 @@ mod tests {
     /// адрес, которым пишет текущая карточка (`cfg::set_current`).
     #[test]
     fn set_in_edits_the_asked_block_and_leaves_its_neighbours_alone() {
-        let two = "[[connection]]\nname = \"Buh\"\nwrite = \"read_only\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"read_only\"\n";
-        let out = set_in(two, "[[connection]]", 1, "write", "\"read_write\"").unwrap();
-        assert_eq!(
-            out,
-            "[[connection]]\nname = \"Buh\"\nwrite = \"read_only\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"read_write\"\n"
-        );
+        let two = "[[card]]\nname = \"Buh\"\nwrite = \"read_only\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = \"read_only\"\n";
+        let out = set_in(two, "[[card]]", 1, "write", "\"read_write\"").unwrap();
+        assert_eq!(out, "[[card]]\nname = \"Buh\"\nwrite = \"read_only\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = \"read_write\"\n");
         // Ключа в блоке нет — дописывается в конец СВОЕГО блока, не чужого.
-        let out = set_in(two, "[[connection]]", 0, "dump", "\"C:\\\\src\"").unwrap();
+        let out = set_in(two, "[[card]]", 0, "dump", "\"C:\\\\src\"").unwrap();
         assert_eq!(
             out,
-            "[[connection]]\nname = \"Buh\"\nwrite = \"read_only\"\ndump = \"C:\\\\src\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"read_only\"\n"
+            "[[card]]\nname = \"Buh\"\nwrite = \"read_only\"\ndump = \"C:\\\\src\"\n\n[[card]]\nname = \"Ромашка\"\nwrite = \"read_only\"\n"
         );
-        assert_eq!(get_in(two, "[[connection]]", 1, "name"), Some("Ромашка".into()));
+        assert_eq!(get_in(two, "[[card]]", 1, "name"), Some("Ромашка".into()));
         // Блока с таким номером нет — `None`, а не дописанный пустой блок.
-        assert_eq!(set_in(two, "[[connection]]", 2, "write", "\"read_write\""), None);
-        assert_eq!(get_in(two, "[[connection]]", 2, "write"), None);
+        assert_eq!(set_in(two, "[[card]]", 2, "write", "\"read_write\""), None);
+        assert_eq!(get_in(two, "[[card]]", 2, "write"), None);
     }
 
     /// Хвостовой комментарий у заголовка — законная строка TOML, и узнавать
     /// её обязаны ВСЕ: правка, чтение и счёт блоков (круг починки 1 задачи
-    /// 4, находка 2). Прежнее сравнение `trim() == "[[connection]]"` такой
+    /// 4, находка 2). Прежнее сравнение `trim() == "[[card]]"` такой
     /// заголовок не узнавало, и писатель на помеченном файле считал, что
     /// блоков нет вовсе, — то есть дописывал `[host]` и своей же рукой делал
     /// файл отказом при чтении.
     #[test]
     fn a_section_header_is_recognised_through_its_trailing_comment() {
         assert_eq!(section_of("[host]"), Some("[host]"));
-        assert_eq!(section_of("  [[connection]] # Ромашка"), Some("[[connection]]"));
+        assert_eq!(section_of("  [[card]] # Ромашка"), Some("[[card]]"));
         assert_eq!(section_of("name = \"Buh\""), None);
         assert_eq!(section_of("# [host] в комментарии — не заголовок"), None);
-        let two = "[[connection]] # моя база\nname = \"Buh\"\n\n[[connection]] # база жены\nname = \"Ромашка\"\n";
-        assert_eq!(count(two, "[[connection]]"), 2, "помеченные блоки считаются");
-        assert_eq!(get_in(two, "[[connection]]", 1, "name"), Some("Ромашка".into()));
-        let out = set_in(two, "[[connection]]", 1, "write", "\"read_write\"").unwrap();
+        let two = "[[card]] # моя база\nname = \"Buh\"\n\n[[card]] # база жены\nname = \"Ромашка\"\n";
+        assert_eq!(count(two, "[[card]]"), 2, "помеченные блоки считаются");
+        assert_eq!(get_in(two, "[[card]]", 1, "name"), Some("Ромашка".into()));
+        let out = set_in(two, "[[card]]", 1, "write", "\"read_write\"").unwrap();
         assert_eq!(
-            out, "[[connection]] # моя база\nname = \"Buh\"\n\n[[connection]] # база жены\nname = \"Ромашка\"\nwrite = \"read_write\"\n",
+            out, "[[card]] # моя база\nname = \"Buh\"\n\n[[card]] # база жены\nname = \"Ромашка\"\nwrite = \"read_write\"\n",
             "ключ встал в помеченный блок, и пометка цела"
         );
         // Та же мерка у печати: `render` узнаёт секцию и не теряет пометку.
         assert_eq!(
-            render(two, |s, k| (s == "[[connection]]" && k == "name").then(|| "\"X\"".to_string())),
+            render(two, |s, k| (s == "[[card]]" && k == "name").then(|| "\"X\"".to_string())),
             two.replace("\"Buh\"", "\"X\"").replace("\"Ромашка\"", "\"X\"")
         );
     }
@@ -392,13 +389,13 @@ mod tests {
     /// дописывается ПЕРЕД первой таблицей, иначе он уехал бы внутрь неё.
     #[test]
     fn a_root_key_is_addressed_by_an_empty_section() {
-        let text = "# шапка\ncurrent = \"Buh\"\n\n[[connection]]\nname = \"Buh\"\ncurrent = \"чужой\"\n";
+        let text = "# шапка\ncurrent = \"Buh\"\n\n[[card]]\nname = \"Buh\"\ncurrent = \"чужой\"\n";
         assert_eq!(get(text, "", "current"), Some("Buh".into()), "корень читается, а не одноимённый ключ блока");
         let out = set(text, "", "current", "\"Ромашка\"");
-        assert_eq!(out, "# шапка\ncurrent = \"Ромашка\"\n\n[[connection]]\nname = \"Buh\"\ncurrent = \"чужой\"\n");
+        assert_eq!(out, "# шапка\ncurrent = \"Ромашка\"\n\n[[card]]\nname = \"Buh\"\ncurrent = \"чужой\"\n");
         // Ключа в корне нет — встаёт до первой таблицы, а не в её конец.
-        let no_root = "# шапка\n[[connection]]\nname = \"Buh\"\n";
-        assert_eq!(set(no_root, "", "current", "\"Buh\""), "# шапка\ncurrent = \"Buh\"\n[[connection]]\nname = \"Buh\"\n");
+        let no_root = "# шапка\n[[card]]\nname = \"Buh\"\n";
+        assert_eq!(set(no_root, "", "current", "\"Buh\""), "# шапка\ncurrent = \"Buh\"\n[[card]]\nname = \"Buh\"\n");
         // Файл без таблиц вовсе — ключ просто дописывается.
         assert_eq!(set("# шапка\n", "", "current", "\"Buh\""), "# шапка\ncurrent = \"Buh\"\n");
     }
@@ -419,26 +416,26 @@ mod tests {
     /// Удаление не правит текст соседа, а вырезает чужие строки целиком.
     #[test]
     fn remove_at_cuts_one_block_and_leaves_the_rest_byte_for_byte() {
-        let text = "current = \"a\"\n\n[[connection]]\nname = \"a\"\npassword = \"ШИФР-A\"\n\n[[connection]]\nname = \"b\"\npassword = \"ШИФР-B\"\n";
-        let out = remove_at(text, "[[connection]]", 0).unwrap();
-        assert_eq!(out, "current = \"a\"\n\n[[connection]]\nname = \"b\"\npassword = \"ШИФР-B\"\n");
-        let out = remove_at(text, "[[connection]]", 1).unwrap();
-        assert_eq!(out, "current = \"a\"\n\n[[connection]]\nname = \"a\"\npassword = \"ШИФР-A\"\n");
+        let text = "current = \"a\"\n\n[[card]]\nname = \"a\"\npassword = \"ШИФР-A\"\n\n[[card]]\nname = \"b\"\npassword = \"ШИФР-B\"\n";
+        let out = remove_at(text, "[[card]]", 0).unwrap();
+        assert_eq!(out, "current = \"a\"\n\n[[card]]\nname = \"b\"\npassword = \"ШИФР-B\"\n");
+        let out = remove_at(text, "[[card]]", 1).unwrap();
+        assert_eq!(out, "current = \"a\"\n\n[[card]]\nname = \"a\"\npassword = \"ШИФР-A\"\n");
     }
 
     /// Комментарии соседних блоков и корня — не часть удаляемого блока, и
     /// остаются на месте буква в букву.
     #[test]
     fn remove_at_keeps_comments_of_the_neighbours_and_the_root() {
-        let text = "# шапка\ncurrent = \"a\"\n\n[[connection]]\n# про a\nname = \"a\"\n\n[[connection]]\n# про b\nname = \"b\"\n";
-        assert_eq!(remove_at(text, "[[connection]]", 0).unwrap(), "# шапка\ncurrent = \"a\"\n\n[[connection]]\n# про b\nname = \"b\"\n");
+        let text = "# шапка\ncurrent = \"a\"\n\n[[card]]\n# про a\nname = \"a\"\n\n[[card]]\n# про b\nname = \"b\"\n";
+        assert_eq!(remove_at(text, "[[card]]", 0).unwrap(), "# шапка\ncurrent = \"a\"\n\n[[card]]\n# про b\nname = \"b\"\n");
     }
 
     /// Блока с таким номером нет вовсе — `None`, а не дописанный пустым или
     /// урезанный чужой: тем же правилом, что у `set_in`.
     #[test]
     fn remove_at_without_such_a_block_changes_nothing() {
-        assert_eq!(remove_at("current = \"a\"\n", "[[connection]]", 0), None);
-        assert_eq!(remove_at("[[connection]]\nname = \"a\"\n", "[[connection]]", 1), None);
+        assert_eq!(remove_at("current = \"a\"\n", "[[card]]", 0), None);
+        assert_eq!(remove_at("[[card]]\nname = \"a\"\n", "[[card]]", 1), None);
     }
 }

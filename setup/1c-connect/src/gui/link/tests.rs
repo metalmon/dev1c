@@ -338,7 +338,7 @@ fn one_answer_about_serving_on_every_road() {
     let base = crate::cfg::filled_for_test();
     let card = |tail: &str| {
         format!(
-            "[[connection]]\nname = \"Buh\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
+            "[[card]]\nname = \"Buh\"\nmode = \"tunnel\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
              \"Администратор\"\nproject = {:?}\n{tail}\n",
             base.current().base_path,
             base.current().project

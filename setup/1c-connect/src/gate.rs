@@ -363,7 +363,7 @@ mod tests {
         let base = crate::cfg::filled_for_test();
         let card = |name: &str, tail: &str| {
             format!(
-                "[[connection]]\nname = \"{name}\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
+                "[[card]]\nname = \"{name}\"\nbase_here = true\nbase_path = {:?}\ndb_user = \
                  \"Администратор\"\nproject = {:?}\n{tail}\n",
                 base.current().base_path,
                 base.current().project

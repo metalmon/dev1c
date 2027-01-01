@@ -1367,18 +1367,18 @@ fn the_answer_about_the_base_creates_a_card_with_the_base_where_it_was_said() {
     });
 }
 
-/// Пустой путь базы у новой карточки — имя «Соединение N», тем же правилом,
-/// что у первого соединения свежего комплекта (`cfg::default_name`).
+/// Пустой путь базы у новой карточки — имя «Информационная база N», тем же
+/// правилом, что у первой карточки свежего комплекта (`cfg::default_name`).
 #[test]
 fn an_empty_base_path_names_the_card_by_number() {
     in_app(|cx| {
         let name = add_connection(ui_of(cx), "accept").unwrap();
-        assert_eq!(name, "Соединение 1");
+        assert_eq!(name, "Информационная база 1");
     });
 }
 
 /// Главная мина (Review Focus плана, тот же приём, что у `rename`): блок с
-/// именем «Соединение 1» дописан в файл руками, пока окно открыто — `ui.cfg`
+/// именем «Информационная база 1» дописан в файл руками, пока окно открыто — `ui.cfg`
 /// об этом не знает. Занятость имени смотрим и на ДИСКЕ, не только в
 /// памяти, иначе вторая карточка получила бы то же имя, что и дописанная
 /// руками, и следующее чтение отвергло бы файл целиком (`Cfg::validate`,
@@ -1388,18 +1388,18 @@ fn a_name_taken_only_on_disk_is_skipped_too() {
     in_app(|cx| {
         with_params_file(ui_of(cx)); // на диске — только "Buh"
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
-        let hand = Connection { name: "Соединение 1".into(), ..Connection::default() };
+        let hand = Connection { name: "Информационная база 1".into(), ..Connection::default() };
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str(&cfg::connection_block(&hand, &store).unwrap());
         std::fs::write(&path, &text).unwrap();
 
         let name = add_connection(ui_of(cx), "accept").unwrap();
-        // `cfg::default_name` отделяет хвостовой номер занятого «Соединение 1» от
-        // базового имени и наращивает ЕГО — «Соединение 2», а не «Соединение 1 2»
-        // (то же правило, что у двух одноимённых баз, применённое к собственному
-        // номеру базового имени).
-        assert_eq!(name, "Соединение 2", "«Соединение 1» занято на диске, в памяти его не было вовсе");
+        // `cfg::default_name` отделяет хвостовой номер занятого «Информационная база 1»
+        // от базового имени и наращивает ЕГО — «… база 2», а не «… база 1 2» (то же
+        // правило, что у двух одноимённых баз, применённое к собственному номеру
+        // базового имени).
+        assert_eq!(name, "Информационная база 2", "«Информационная база 1» занято на диске, в памяти его не было вовсе");
     });
 }
 

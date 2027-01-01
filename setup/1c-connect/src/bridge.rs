@@ -537,7 +537,7 @@ impl Rules {
 /// JSON-RPC `tools/call`, и уходит оно в трубу stdin уже запущенному
 /// `vrunner-mcp` — `tasklist`/диспетчер задач его не видят, так что заботы
 /// задачи 5 (пароль не в командной строке) это место не касается.
-pub fn connection_args(cfg: &crate::cfg::Cfg) -> Value {
+pub fn card_args(cfg: &crate::cfg::Cfg) -> Value {
     let mut a = serde_json::json!({"ibconnection": crate::ops_host::ib_switch(&cfg.current().base_path), "db-user": cfg.current().db_user});
     if !cfg.current().db_password.is_empty() {
         a["db-pwd"] = Value::String(cfg.current().db_password.clone());
@@ -1414,7 +1414,7 @@ async fn handle_request(
     // Приговором целиком, а не признаком: отказу нужны ТРИ разных слова (нет доступа, приостановлен, право не дано), а списку —
     // только «да». Сведи его к `bool` здесь, и слова пришлось бы доставать вторым вопросом к той же проверке доступа.
     let for_project_files = crate::authorize::may_project_files(&rules.kit, &cfg, &cfg.current().id(), &rules.asking);
-    let defaults = connection_args(&cfg);
+    let defaults = card_args(&cfg);
     match jsonrpc::route_request_with(&line, allowed, &defaults) {
         Route::Drop => Ok(()),
         Route::Reject { id, code, why } => {
@@ -2849,17 +2849,17 @@ mod tests {
     }
 
     #[test]
-    fn connection_args_carry_the_base_and_its_user() {
+    fn card_args_carry_the_base_and_its_user() {
         let mut cfg = crate::cfg::filled_for_test();
         cfg.current_mut().base_path = "C:\\Bases\\Бух".into();
         cfg.current_mut().db_user = "mcp".into();
         cfg.current_mut().db_password = "p w".into();
-        let a = connection_args(&cfg);
+        let a = card_args(&cfg);
         assert_eq!(a["ibconnection"], "/FC:\\Bases\\Бух");
         assert_eq!(a["db-user"], "mcp");
         assert_eq!(a["db-pwd"], "p w");
         cfg.current_mut().db_password = String::new();
-        assert!(connection_args(&cfg).get("db-pwd").is_none(), "an empty password is not sent as a value");
+        assert!(card_args(&cfg).get("db-pwd").is_none(), "an empty password is not sent as a value");
     }
 
     #[tokio::test]
@@ -3913,7 +3913,7 @@ mod tests {
     /// Не половина старой и половина новой конфигурации в одном вызове:
     /// каждый ответ несёт строку подключения, пользователя и пароль из
     /// одного и того же снимка `Cfg` — то, что подставляет мост в аргументы
-    /// вызова (`connection_args`), читается один раз на весь вызов.
+    /// вызова (`card_args`), читается один раз на весь вызов.
     #[tokio::test]
     async fn config_change_never_mixes_old_and_new_into_one_calls_arguments() {
         let mut cfg_a = test_cfg();
@@ -3989,8 +3989,8 @@ mod tests {
         };
         let args1 = args_of(&replies[0]);
         let args2 = args_of(&replies[1]);
-        let expected_a = connection_args(&cfg_a);
-        let expected_b = connection_args(&cfg_b);
+        let expected_a = card_args(&cfg_a);
+        let expected_b = card_args(&cfg_b);
         assert_eq!(args1["ibconnection"], expected_a["ibconnection"]);
         assert_eq!(args1["db-user"], expected_a["db-user"]);
         assert_eq!(args1["db-pwd"], expected_a["db-pwd"]);

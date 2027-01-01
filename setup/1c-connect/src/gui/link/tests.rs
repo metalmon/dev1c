@@ -2,7 +2,7 @@ use super::*;
 // `use gpui_kit::*` в `mod.rs` затаскивает в область имя `test` (атрибут
 // `#[gpui::test]`), и глоб перекрывает встроенный. Явный импорт возвращает
 // обычный `#[test]`: одиночный импорт сильнее глоба.
-use crate::cfg::{cfg_with, Connection};
+use crate::cfg::{cfg_with, Card};
 use crate::peer_out::Flow;
 use crate::session::State;
 use common::check::Check;
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 /// относятся вовсе, — и дописывать им четвёртым аргументом пустой `Enroll`
 /// значило бы повторить одно и то же шестнадцать раз. Тесты САМОГО
 /// зачисления зовут `super::row` и `super::list` со своими фактами.
-fn row(c: &Connection, current: bool, l: Option<&State>) -> Row {
+fn row(c: &Card, current: bool, l: Option<&State>) -> Row {
     super::row(c, current, l, &Enroll::default())
 }
 
@@ -644,11 +644,11 @@ fn the_gate_never_switches_serving_back_on() {
 /// вовсе, проверять нечего.
 ///
 /// Карточка нарочно с базой на том компьютере (`base_here: false`): умолчание
-/// `Connection::default()` — база здесь, а у такой карточки своя пара слов,
+/// `Card::default()` — база здесь, а у такой карточки своя пара слов,
 /// проверенная отдельным тестом ниже.
 #[test]
 fn row_folds_eight_contract_states_into_five_words() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).state, "подключено");
     assert_eq!(row(&c, false, Some(&State::Connecting)).state, "подключается");
     assert_eq!(row(&c, false, Some(&State::Retrying(String::new()))).state, "подключается снова");
@@ -665,7 +665,7 @@ fn row_folds_eight_contract_states_into_five_words() {
 /// только открыл, улетела первой строкой наверх списка.
 #[test]
 fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     assert_eq!(row(&c, true, Some(&State::Off)).state, "не подключено");
 }
 
@@ -675,7 +675,7 @@ fn a_card_that_never_connected_does_not_say_it_waits_for_permission() {
 /// протокольный стенд-ин, как был `Off`. Три состояния — три разных слова.
 #[test]
 fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let off = row(&c, true, Some(&State::Off)).state;
     let connecting = row(&c, true, Some(&State::Connecting)).state;
     let retrying = row(&c, true, Some(&State::Retrying(String::new()))).state;
@@ -688,77 +688,74 @@ fn connecting_keeps_its_own_word_apart_from_off_and_retrying() {
 }
 
 /// Задача 16 плана `2026-11-03-interface`, «третье, оттуда же»: живого
-/// хранилища состояний на соединение в продукте пока нет, заглушка-поиск
+/// хранилища состояний на карточка в продукте пока нет, заглушка-поиск
 /// отдаёт `None` для всех карточек, кроме текущей, — и «ждёт разрешения»
 /// для сохранённой карточки, которую никто не трогал, неправда на экране.
 /// Правило «ждущие — первой строкой» (`list`) при этом не отменяется: оно
 /// просто перестаёт срабатывать на всех разом, потому что срабатывать ему
 /// больше не на чём.
 #[test]
-fn a_connection_with_no_known_state_is_not_waiting_for_permission() {
-    let c = Connection { base_here: false, ..Default::default() };
+fn a_card_with_no_known_state_is_not_waiting_for_permission() {
+    let c = Card { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).state, "не подключено");
 }
 
-/// Локальному соединению ни одно из пяти слов не годится: подключаться там
+/// Локальной карточке ни одно из пяти слов не годится: подключаться там
 /// не к кому, оба конца на этой машине. Словарь берём НЕ новый — тот, что у
 /// карточки состояния уже есть («MCP включены»/«MCP выключены»,
-/// `panel::card`), в короткой форме: имя соединения строка и так назвала.
+/// `panel::card`), в короткой форме: имя карточки строка и так назвала.
 /// Вопрос владельца 3.11, из которого эта проверка и взялась.
 #[test]
-fn a_local_connection_speaks_about_tools_not_about_a_link() {
-    let local = Connection::default();
+fn a_local_card_speaks_about_tools_not_about_a_link() {
+    let local = Card::default();
     assert_eq!(row(&local, true, Some(&State::Up { since: Instant::now() })).state, "включено");
     assert_eq!(row(&local, true, None).state, "выключено");
 }
 
 /// Окно 380 точек: вторая строка (имя базы) — только у текущего
-/// соединения; у остальных её не поместить, не читая — разработчик с
+/// карточки; у остальных её не поместить, не читая — разработчик с
 /// десятью заказчиками получил бы двадцать строк.
 #[test]
 fn only_the_current_row_carries_the_base_name() {
-    let c = Connection { base_path: r"C:\Bases\Buh".into(), ..Default::default() };
+    let c = Card { base_path: r"C:\Bases\Buh".into(), ..Default::default() };
     assert!(row(&c, true, None).base.is_some());
     assert_eq!(row(&c, false, None).base, None, "окно 380 точек: двадцать строк не поместятся");
 }
 
-/// Review Focus брифа, задача 6: переключение текущей на соединение, у
+/// Review Focus брифа, задача 6: переключение текущей на карточка, у
 /// которого база на той стороне, — путь к базе пустой законно, и это не
 /// повод запирать окно. Здесь — соседний случай, что `row` на пустом пути
 /// отдаёт `None`, а не пустую строку.
 #[test]
-fn a_current_connection_with_the_base_on_the_other_side_shows_no_base_name() {
-    let c = Connection { base_path: String::new(), ..Default::default() };
+fn a_current_card_with_the_base_on_the_other_side_shows_no_base_name() {
+    let c = Card { base_path: String::new(), ..Default::default() };
     assert_eq!(row(&c, true, None).base, None);
 }
 
 /// Заглушка-поиск состояния по имени: живого хранилища состояний на
-/// соединение в продукте пока нет (решение исполнителя задачи 1), и `list`
+/// карточка в продукте пока нет (решение исполнителя задачи 1), и `list`
 /// в тестах кормят ею же.
 fn none(_: &str) -> Option<State> {
     None
 }
 
-/// Один род (все соединения принимают) — подписей не бывает: список
+/// Один род (все карточки принимают) — подписей не бывает: список
 /// короткий специально, он проверяет только отсутствие подписей.
 fn cfg_all_accept() -> Cfg {
     Cfg {
-        connections: vec![
-            Connection { name: "Ромашка".into(), ..Default::default() },
-            Connection { name: "Лютик".into(), ..Default::default() },
-        ],
+        cards: vec![Card { name: "Ромашка".into(), ..Default::default() }, Card { name: "Лютик".into(), ..Default::default() }],
         ..Default::default()
     }
 }
 
-/// По одному соединению на каждую из двух групп — ровно то смешение,
+/// По одной карточке на каждую из двух групп — ровно то смешение,
 /// которое спрашивал владелец 3.11 (третья группа, «всё на одной машине»,
 /// снята с ключом `mode` задачей 6.4).
 fn cfg_accept_dial_local() -> Cfg {
     Cfg {
-        connections: vec![
-            Connection { name: "Ромашка".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
+        cards: vec![
+            Card { name: "Ромашка".into(), ..Default::default() },
+            Card { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -787,9 +784,9 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
 /// были нужны (`show_captions`).
 fn cfg_accept_and_dial() -> Cfg {
     Cfg {
-        connections: vec![
-            Connection { name: "Василёк".into(), ..Default::default() },
-            Connection { name: "Клевер".into(), base_here: false, ..Default::default() },
+        cards: vec![
+            Card { name: "Василёк".into(), ..Default::default() },
+            Card { name: "Клевер".into(), base_here: false, ..Default::default() },
         ],
         ..Default::default()
     }
@@ -797,7 +794,7 @@ fn cfg_accept_and_dial() -> Cfg {
 
 /// Заглушка-поиск состояния: «Василёк» просто не успел подключиться
 /// (`State::Off` — та же заглушка, что держит `gui::link_body` для текущего
-/// соединения до первого события сеанса), «Клевер» молчит (`None`, то есть
+/// карточки до первого события сеанса), «Клевер» молчит (`None`, то есть
 /// «не подключено» и для него). До находки живого прогона 9.11
 /// `Some(State::Off)` читался как «ждёт разрешения» и уносил «Василёк» выше
 /// подписи его роли — ровно то, что видел владелец, впервые открыв окно
@@ -874,7 +871,7 @@ fn the_two_onboarding_answers_set_the_topology() {
     assert_eq!([a[0].1, a[1].1], ["true", "false"]);
 }
 
-/// **Вопрос «База и агенты» задают двое — переключатель раскрытой карточки и меню «+ Новое соединение», — и перечень у него ОДИН**
+/// **Вопрос «База и агенты» задают двое — переключатель раскрытой карточки и меню «+ Новая карточка», — и перечень у него ОДИН**
 /// (находка владельца 8.12 на живом окне: «а у нас не должно быть ещё локальное подключение, всё на этой машине?»; до той правки
 /// меню знало не все ответы, а порядок жил только в отрисовке карточки).
 ///
@@ -890,10 +887,10 @@ fn the_topology_question_has_one_list_of_answers() {
 }
 
 /// Онбординг кончается СОСТОЯНИЕМ, а не флагом (спека: «Кончается онбординг
-/// состоянием, а не флагом»): первое соединение заведено — значит он
+/// состоянием, а не флагом»): первая карточка заведена — значит он
 /// кончился. Ключа «онбординг пройден» в настройках не заводим.
 #[test]
-fn onboarding_ends_when_the_first_connection_exists() {
+fn onboarding_ends_when_the_first_card_exists() {
     assert!(onboarding_shown(&cfg_with(&[])));
     assert!(!onboarding_shown(&cfg_with(&["Buh"])), "флага «прошёл онбординг» в настройках не заводим");
 }
@@ -931,7 +928,7 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
 /// вместо приглашения ответить.
 #[test]
 fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let declined = Enroll { declined: true, ..Default::default() };
     assert_eq!(super::row(&c, false, None, &declined).state, "отклонено");
     let again = Enroll { declined: true, waiting: true, ..Default::default() };
@@ -945,7 +942,7 @@ fn a_refusal_is_an_outcome_and_a_new_request_overrides_it() {
 /// живёт она рядом с ним (`contract::tests::being_enrolled_is_not_a_contract_state`).
 #[test]
 fn being_enrolled_is_not_a_word_on_the_row() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let enrolled = Enroll { enrolled: 3, ..Default::default() };
     assert_eq!(super::row(&c, false, None, &enrolled).state, "не подключено");
 }
@@ -959,7 +956,7 @@ fn being_enrolled_is_not_a_word_on_the_row() {
 /// слово, то есть врали про три из четырёх.
 #[test]
 fn each_card_shows_the_life_of_its_own_stream() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let with = |f: Flow| Enroll { flow: Some(f), ..Default::default() };
 
     assert_eq!(super::row(&c, false, None, &with(Flow::Calling)).state, "подключается");
@@ -976,7 +973,7 @@ fn each_card_shows_the_life_of_its_own_stream() {
 /// значило бы сказать «не подключено» там, где сеанс поднят.
 #[test]
 fn the_cards_own_stream_outranks_the_machines_transport() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let up = State::Up { since: Instant::now() };
 
     let broken_stream = Enroll { flow: Some(Flow::Broken), ..Default::default() };
@@ -991,17 +988,17 @@ fn the_cards_own_stream_outranks_the_machines_transport() {
 /// карточке, по которой первая уже подключена).
 #[test]
 fn a_waiting_request_still_wins_over_a_live_stream() {
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     let both = Enroll { waiting: true, flow: Some(Flow::Up), ..Default::default() };
     assert_eq!(super::row(&c, false, None, &both).state, "ждёт разрешения");
 }
 
 /// Локальной карточке зачислять некого — её пара слов не слушает `Enroll`
 /// вовсе. Без этой защиты застрявший в файле исход сказал бы про
-/// соединение, у которого оба конца здесь, «ждёт разрешения».
+/// карточка, у которого оба конца здесь, «ждёт разрешения».
 #[test]
 fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
-    let c = Connection::default();
+    let c = Card::default();
     let noisy = Enroll { waiting: false, agent_waiting: false, declined: true, enrolled: 2, flow: Some(Flow::Up) };
     assert_eq!(super::row(&c, false, None, &noisy).state, "выключено");
     assert_eq!(super::row(&c, false, Some(&State::Up { since: Instant::now() }), &noisy).state, "включено");
@@ -1041,10 +1038,10 @@ fn a_local_card_keeps_its_own_two_words_whatever_the_book_says() {
 fn the_window_tells_the_control_the_state_of_every_card() {
     let mut ui = Ui::for_test();
     ui.cfg = cfg_with(&["Ромашка", "Клевер", "Своя"]);
-    for c in &mut ui.cfg.connections {
+    for c in &mut ui.cfg.cards {
         c.base_here = false;
     }
-    ui.cfg.connections[2].base_here = true;
+    ui.cfg.cards[2].base_here = true;
     let mut d = LinkData::new(None);
     d.link = State::Up { since: Instant::now() };
 
@@ -1091,7 +1088,7 @@ fn a_word_and_a_colour_are_set_together() {
     }
     // Состояния контракта нет вовсе — обслуживание не поднято. Слово ставит `row`, цвет — та же серая точка, что у `Contract::No`.
     assert_eq!(dot_of(None), Dot::Off);
-    let c = Connection { base_here: false, ..Default::default() };
+    let c = Card { base_here: false, ..Default::default() };
     assert_eq!(row(&c, false, None).dot, Dot::Off, "«не подключено» — серая точка");
     assert_eq!(row(&c, false, Some(&State::Up { since: Instant::now() })).dot, Dot::Up, "«подключено» — зелёная");
     assert_eq!(row(&c, false, Some(&State::Failed(String::new()))).dot, Dot::Down, "«разорвано» — красная");

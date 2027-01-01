@@ -73,7 +73,7 @@ pub fn render(example: &str, value: impl Fn(&str, &str) -> Option<String>) -> St
 ///
 /// Повторяющаяся секция (`[[connection]]`) правится первым блоком — за
 /// остальными и за отказом вместо дописывания идите в `set_in` ниже: писать
-/// одному соединению ключ в чужой блок или в дописанный пустой нельзя.
+/// одной карточке ключ в чужой блок или в дописанный пустой нельзя.
 pub fn set(text: &str, section: &str, key: &str, value: &str) -> String {
     if let Some(out) = set_in(text, section, 0, key, value) {
         return out;
@@ -98,7 +98,7 @@ pub fn set(text: &str, section: &str, key: &str, value: &str) -> String {
 /// обязаны стоять до неё, иначе ключ молча уехал бы в чужую таблицу.
 ///
 /// `None` — такого блока в тексте нет, и дописывать его тут нечем: ключ
-/// одного соединения в наспех дописанный пустой блок — это молча неверная
+/// одной карточки в наспех дописанный пустой блок — это молча неверная
 /// запись, а не запись. Решать, что с этим делать, — вызывающему
 /// (`cfg::set_current` отказывает словами).
 pub fn set_in(text: &str, section: &str, nth: usize, key: &str, value: &str) -> Option<String> {
@@ -339,7 +339,7 @@ mod tests {
 
     /// Блок повторяющейся секции адресуется номером: ключ правится в том
     /// блоке, который попросили, а соседний не трогается вовсе. Это и есть
-    /// адрес, которым пишет текущее соединение (`cfg::set_current`).
+    /// адрес, которым пишет текущая карточка (`cfg::set_current`).
     #[test]
     fn set_in_edits_the_asked_block_and_leaves_its_neighbours_alone() {
         let two = "[[connection]]\nname = \"Buh\"\nwrite = \"read_only\"\n\n[[connection]]\nname = \"Ромашка\"\nwrite = \"read_only\"\n";

@@ -84,7 +84,7 @@ fn absolute_found(found: Option<std::ffi::OsString>) -> Option<PathBuf> {
 ///   словами через `ensure_state_decision`, когда состояние выведено из
 ///   среды;
 /// * `skills::state()` (отпечатки раскладки) — `refuse_guessed_state_dir`;
-/// * `publication::Paths::of` (`.vrd` со строкой соединения) — то же;
+/// * `publication::Paths::of` (`.vrd` со строкой карточки) — то же;
 /// * тень учебной платформы, `Tools::apply` (ветка Windows) — то же, мягко:
 ///   шаг не падает, регистрация не делается, человек слышит причину. Круг 4
 ///   оставлял её без гейта нарочно, считая, что там «хардлинки, а не
@@ -155,7 +155,7 @@ fn unix_env_missing(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsSt
 
 /// Отказ для тех, кто зовёт `state_dir()` САМ, минуя `kit.state()`, и уводит
 /// туда секреты: `skills::state()` (отпечатки раскладки),
-/// `publication::Paths::of` (`.vrd` со строкой соединения) и шаг
+/// `publication::Paths::of` (`.vrd` со строкой карточки) и шаг
 /// `tools_state` на Windows — его план, установка тени учебной платформы и
 /// её уборка (`Tools::plan`/`apply`/`revert`/`revert_apply`). Круг 4 (решение
 /// владельца процесса): отказ обязан стоять там, где угаданный каталог
@@ -430,13 +430,13 @@ pub fn write_derived_fields(kit: &Kit, cfg: &mut Cfg, dry_run: bool) -> Result<V
     // Страж от воскрешения карточки-фантома, вторая дорога (Important 3 ревью
     // всей ветки; первую закрыла задача 6 тем же
     // приёмом — страж у ЗАЩИЩАЕМОЙ функции, а не у зовущего). Ниже стоит
-    // `cfg.current_mut()`, а он на пустом списке ЗАВОДИТ первое соединение
+    // `cfg.current_mut()`, а он на пустом списке ЗАВОДИТ первую карточку
     // по умолчанию — «Информационная база 1», которого человек не заводил. На пустом
     // списке (свежий комплект или результат удаления последней карточки)
     // «Инструменты» → «Установить расширение» так и делало: запись в файл
     // отказывала, а фантом оставался в памяти — онбординг исчезал
     // (`link::onboarding_shown` становился ложью), и «Связь» показывала
-    // карточку, которой на диске нет. Слова — у `Cfg::no_connections_refusal()`,
+    // карточку, которой на диске нет. Слова — у `Cfg::no_cards_refusal()`,
     // одного источника на все дороги.
     //
     // **Страж стоит НИЖЕ раннего выхода «файла настроек нет», и это важно**
@@ -444,14 +444,14 @@ pub fn write_derived_fields(kit: &Kit, cfg: &mut Cfg, dry_run: bool) -> Result<V
     // машина, и `1c-connect install` на ней обязан доходить до операций, а
     // не обрываться отказом (`main.rs`, `?` на этом вызове). Ровно такой
     // обрыв 27.10 останавливал на стенде ЛЮБУЮ установку — довод записан в
-    // докстроке `Connection::validate`. Дорога фантома от переноса не
+    // докстроке `Card::validate`. Дорога фантома от переноса не
     // пострадала: `cfg.current_mut()` живёт ниже, и без файла до него дело
     // не доходит вовсе — писать некуда, и в памяти ничего не правится.
     let path = kit.state_path(crate::cfg::FILE);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    anyhow::ensure!(!cfg.connections.is_empty(), "{}", crate::cfg::Cfg::no_connections_refusal());
+    anyhow::ensure!(!cfg.cards.is_empty(), "{}", crate::cfg::Cfg::no_cards_refusal());
     let mut fields: Vec<(&str, String)> = Vec::new();
     if cfg.current().dump.is_empty() {
         let dir = cfg.dump_dir();
@@ -476,7 +476,7 @@ pub fn write_derived_fields(kit: &Kit, cfg: &mut Cfg, dry_run: bool) -> Result<V
     if !dry_run {
         let mut text = std::fs::read_to_string(&path).with_context(|| format!("не прочитать {}", path.display()))?;
         for (key, value) in &fields {
-            // Блок ТЕКУЩЕГО соединения, а не прежняя секция `[host]` (задача 4
+            // Блок ТЕКУЩЕЙ карточки, а не прежняя секция `[host]` (задача 4
             // плана «Модель соединений»): `set` по `[host]` на файле с блоками
             // `[[connection]]` дописывала секцию в конец — выведенные поля не
             // читал бы никто, а файл с обеими половинами стал бы отказом.
@@ -893,7 +893,7 @@ pub fn install_command(cfg: &Cfg, kit: &Kit, detected: Option<&str>) -> Result<t
 fn install_profile(cfg: &Cfg, detected: Option<&str>) -> Result<&'static str, String> {
     match cfg.configuration()? {
         // Секцию фраза не называет (задача 4 плана «Модель соединений»): поле
-        // живёт в блоке соединения, и подсказка «[host] configuration» вела бы
+        // живёт в блоке карточки, и подсказка «[host] configuration» вела бы
         // человека в секцию, которой в его файле может не быть вовсе.
         "auto" => detected.map(profile_for_configuration_name).ok_or_else(|| {
             "не могу выбрать профиль расширения сам: укажите вид конфигурации в поле configuration своего соединения в 1c-connect.toml (generic или buh_3_0)".to_string()
@@ -1007,7 +1007,7 @@ fn configuration_name(ctx: &Ctx) -> Option<String> {
 /// причине, что и раньше: другого способа отдать пароль платформе 1С нет. В
 /// журнал строка как есть не идёт — `proc::redact_text` затирает `/P…`
 /// построчно.
-fn designer_auth(h: &crate::cfg::Connection) -> Vec<String> {
+fn designer_auth(h: &crate::cfg::Card) -> Vec<String> {
     let mut out = Vec::new();
     if !h.db_user.is_empty() {
         out.push(format!("/N{}", h.db_user));
@@ -1604,7 +1604,7 @@ pub fn base_voice() -> std::sync::MutexGuard<'static, ()> {
 const RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Потолок ОДНОЙ попытки спросить базу — см. `extension_reach`. Молчащая база
-/// (соединение приняла, отвечать не отвечает) после него объявляется не
+/// (соединение принято, отвечать не отвечает) после него объявляется не
 /// отвечающей, и это честный ответ на 45 секунд раньше прежнего; голос к базе
 /// столько же и держится, а не до минуты.
 const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -1646,7 +1646,7 @@ fn version_once(base_url: &str, user: &str, password: &str, timeout: std::time::
         return Probe::Unreachable("не удалось собрать HTTP-клиент".to_string());
     };
     let Ok(r) = c.get(format!("{base_url}/version")).basic_auth(user, Some(password)).send() else {
-        // Соединения нет вовсе — это забота факта публикации, не нашего
+        // Карточки нет вовсе — это забота факта публикации, не нашего
         // ожидания: висеть тут весь срок незачем.
         return Probe::Unreachable(format!("{base_url}/version не отвечает"));
     };
@@ -2852,7 +2852,7 @@ mod tests {
     }
 
     /// Круг починки 5 задачи 16 — находка двух ревьюеров одновременно: при
-    /// переключении текущего соединения гашение прежней публикации обязано
+    /// переключении текущей карточки гашение прежней публикации обязано
     /// смотреть на СТАРУЮ карточку (ту, чей httpd гасим), а не на НОВУЮ,
     /// которая уже заняла её место в `Cfg` к моменту вызова. Старая auto
     /// (наш httpd поднят), новая webserver — `Ctx` новой карточки решил бы
@@ -2891,7 +2891,7 @@ mod tests {
     }
 
     /// Настоящие HTTP-ответы без стороннего крейта: слушатель отдаёт `replies`
-    /// по одному на соединение, в порядке списка, и останавливается сам.
+    /// по одному на карточку, в порядке списка, и останавливается сам.
     /// Нескольких ответов хватает, чтобы проверить и повтор пробы: исход
     /// решает не только статус, но и текст тела — отказ платформы приходит
     /// 5xx с текстом (решение владельца 26.10).
@@ -3206,7 +3206,7 @@ mod tests {
     }
 
     /// Important 3 ревью всей ветки, вторая дорога воскрешения
-    /// карточки-фантома: на ПУСТОМ списке соединений (свежий комплект или
+    /// карточки-фантома: на ПУСТОМ списке карточек (свежий комплект или
     /// результат удаления последней карточки) `cfg.current_mut()` ниже
     /// завёл бы в памяти «Информационная база 1», которого человек не заводил, —
     /// запись в файл отказала бы, а фантом остался: онбординг исчезает
@@ -3214,16 +3214,16 @@ mod tests {
     /// карточку, которой на диске нет. Страж стоит у ЗАЩИЩАЕМОЙ функции, а
     /// не у зовущего («Инструменты» → «Установить расширение» и
     /// `1c-connect install` — две дороги, слова у них одни), и говорит
-    /// словами `Cfg::no_connections_refusal()`.
+    /// словами `Cfg::no_cards_refusal()`.
     #[test]
-    fn an_empty_connection_list_refuses_instead_of_inventing_a_card() {
+    fn an_empty_card_list_refuses_instead_of_inventing_a_card() {
         let kit = TomlKit::new("phantom");
         kit.put("current = \"\"\n");
         let mut cfg = Cfg::default();
-        cfg.connections.clear();
+        cfg.cards.clear();
         let e = write_derived_fields(&kit, &mut cfg, false).unwrap_err().to_string();
-        assert!(e.contains(&crate::cfg::Cfg::no_connections_refusal()), "{e}");
-        assert!(cfg.connections.is_empty(), "фантомной карточки в памяти не завелось");
+        assert!(e.contains(&crate::cfg::Cfg::no_cards_refusal()), "{e}");
+        assert!(cfg.cards.is_empty(), "фантомной карточки в памяти не завелось");
     }
 
     /// Правка 1 повторного ревью волны: страж пустого списка НЕ смеет
@@ -3238,10 +3238,10 @@ mod tests {
     fn a_kit_without_a_parameters_file_is_not_refused_even_with_an_empty_list() {
         let kit = TomlKit::new("phantom-nofile");
         let mut cfg = Cfg::default();
-        cfg.connections.clear();
+        cfg.cards.clear();
         assert!(!kit.state_path(crate::cfg::FILE).exists(), "фикстура: файла настроек нет");
         assert!(write_derived_fields(&kit, &mut cfg, false).unwrap().is_empty(), "писать некуда — молчим, а не отказываем");
-        assert!(cfg.connections.is_empty(), "и карточки в памяти не завелось");
+        assert!(cfg.cards.is_empty(), "и карточки в памяти не завелось");
     }
 
     /// Единообразие: после настройки файл — полная картина того, чем
@@ -4064,13 +4064,13 @@ mod tests {
     /// `run_mcp` вовсе, и снятие проверки срока/холодного замка (или подмена
     /// `watch_mcp` на всегда разрешённый) прошло бы любым прогоном пакета.
     /// Пустой каталог состояния — ни файла параметров, ни `mcp-1c` в
-    /// комплекте, ни единого соединения — обязан отказать словами того же
+    /// комплекте, ни единой карточки — обязан отказать словами того же
     /// замка, что видит окно (`gate::gate_now`), раньше, чем дело дойдёт до
     /// tokio и настоящих stdin/stdout.
     ///
     /// Сверено с источником, а не с литералом (круг починки 2 задачи 5
     /// плана «После живого прогона»): слова замка меняются по решению
-    /// владельца (пустой список соединений сейчас отказывает «соединений
+    /// владельца (пустой список карточек сейчас отказывает «карточек
     /// нет — заведите первое», раньше отказывал словами про файл
     /// параметров) — тест зовёт тот же `gate::gate_now` на той же `Cfg`,
     /// что и `run_mcp`, и сравнивает с его ответом, а не держит вторую
@@ -4208,7 +4208,7 @@ mod tests {
         assert_eq!(live.get().1.current().base_path, "C:\\Bases\\Buh", "файл годный — читается как есть");
 
         // Файл ломается: путь с «..» не проходит `validate()` (пустой путь с 23.11 законен — полнота ушла к делу,
-        // `Connection::validate`). В ячейке обязан остаться ПРЕЖНИЙ годный снимок, а не битый новый.
+        // `Card::validate`). В ячейке обязан остаться ПРЕЖНИЙ годный снимок, а не битый новый.
         write_cfg("C:\\Bases\\..\\Buh");
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert_eq!(live.get().1.current().base_path, "C:\\Bases\\Buh", "сломанный файл в ячейку не едет");

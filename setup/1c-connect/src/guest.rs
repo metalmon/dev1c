@@ -1330,7 +1330,7 @@ mod tests {
     /// допуска отвечает «да».
     fn here(names: &[&str]) -> Cfg {
         let mut c = crate::cfg::cfg_with(names);
-        for conn in c.connections.iter_mut() {
+        for conn in c.cards.iter_mut() {
             conn.base_here = true;
         }
         c
@@ -1346,7 +1346,7 @@ mod tests {
     /// правок.
     fn elsewhere(names: &[&str]) -> Cfg {
         let mut c = crate::cfg::cfg_with(names);
-        for conn in c.connections.iter_mut() {
+        for conn in c.cards.iter_mut() {
             conn.base_here = false;
         }
         assert!(!c.current().base_is_here(), "образец обязан держать базу не здесь, иначе тест ничего не сторожит");
@@ -1659,7 +1659,7 @@ mod tests {
 
         // Текущая карточка переключается на ту, где база НА ТОМ компьютере.
         let mut after = here(&["Buh", "Away"]);
-        after.connections.iter_mut().find(|c| c.name == "Away").unwrap().base_here = false;
+        after.cards.iter_mut().find(|c| c.name == "Away").unwrap().base_here = false;
         after.switch_current("Away").unwrap();
         assert!(!after.current().base_is_here(), "карточка «Away» держит базу на том компьютере");
         s.live.as_ref().expect("обслуживание есть").set(after);

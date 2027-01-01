@@ -3,7 +3,7 @@ use crate::gui::Ui;
 
 /// Заявка по ТЕКУЩЕЙ карточке — та, которую вопрос и показывает
 /// (`panel::asking_now` берёт первую живую).
-fn a_waiting_request(card: &crate::cfg::Connection) -> Request {
+fn a_waiting_request(card: &crate::cfg::Card) -> Request {
     Request {
         who: crate::enroll::Who::Peer(iroh::SecretKey::from_bytes(&[7u8; 32]).public()),
         about: crate::enroll::About::Card {

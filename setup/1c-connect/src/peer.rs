@@ -115,7 +115,7 @@ enum Cmd {
         /// Роняется вместе с концом трубы — по нему слушатель узнаёт, что второй дескриптор этого соединения держать больше незачем.
         done: tokio::sync::oneshot::Sender<()>,
     },
-    /// **Обменять папку этого соединения с той стороной** — по слову человека (кнопка «Синхронизировать папку»).
+    /// **Обменять папку этой карточки с той стороной** — по слову человека (кнопка «Синхронизировать папку»).
     ///
     /// Команда, а не вызов из окна: канал живёт в этом потоке и больше нигде, и второй его держатель был бы вторым пробиванием NAT
     /// (тот же довод, что у `Calls`). Окну в ответ едут строки журнала — обычной дорогой `say`, как у всякой долгой работы.
@@ -245,7 +245,7 @@ impl Peer {
     // код выдаёт звонящий: человек вставлял строку здесь, а предъявлял её разговор, потому что своей рукой дозваниваться этой
     // стороне было нечем. Звонит теперь тот, у кого агенты, и код он предъявляет сам, в дозвоне, — вставлять и хранить нечего.
 
-    /// Обменять папку соединения с той стороной. Отказ здесь один: потока узла нет — значит и обмениваться нечем.
+    /// Обменять папку карточки с той стороной. Отказ здесь один: потока узла нет — значит и обмениваться нечем.
     pub fn sync(&self, card: &CardId) -> Result<(), String> {
         self.cmd.send(Cmd::Sync { card: card.clone(), told: None }).map_err(|_| NO_NODE.to_string())
     }
@@ -1091,7 +1091,7 @@ fn start_call(
 /// НЕ стирается: она — память о том, куда карточка звонила, и возвращённый на место переключатель возвращает и её.
 fn target(kit: &Kit, card: &CardId, code: &str) -> Result<EndpointAddr, String> {
     let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
-    if cfg.connections.iter().any(|c| c.id() == *card && c.base_is_here()) {
+    if cfg.cards.iter().any(|c| c.id() == *card && c.base_is_here()) {
         return Err(BASE_HERE_DOES_NOT_DIAL.to_string());
     }
     if !code.trim().is_empty() {
@@ -1384,8 +1384,8 @@ async fn one_round(
             // снятая строка лучше пустого обещания (`wire::KNOWN`).
             // **Пока поток держится, вызовы обслуживает ЭТА сторона** — в паре B база здесь, у звонящего (шаг 6 плана пары B).
             //
-            // Допуск у потоков вызовов один на обе пары: «есть живой управляющий поток этой карточки к этому ключу» (`Live::admits`).
-            // Поэтому карточка кладётся в тот же учёт, что у принимающей стороны, — вожжей у неё нет (поток держим мы сами), и
+            // Допуск у потоков вызовов один на обе пары: «есть живой управляющий поток этого соединения к этому ключу» (`Live::admits`).
+            // Поэтому соединение кладётся в тот же учёт, что у принимающей стороны, — вожжей у неё нет (поток держим мы сами), и
             // снимается запись вместе с кругом: кончился круг — кончился и допуск, без второго читателя книги.
             let watch = Watch {
                 live,
@@ -1695,7 +1695,7 @@ async fn sync_folder(
     card: &CardId,
 ) -> Result<crate::folder::exchange::Done, String> {
     let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
-    let conn = cfg.connections.iter().find(|c| c.id() == *card).ok_or(crate::folder::exchange::NO_CARD)?;
+    let conn = cfg.cards.iter().find(|c| c.id() == *card).ok_or(crate::folder::exchange::NO_CARD)?;
     // Права агентов ЭТОЙ машины — с ребра, а не из карточки (задача 4б-3). Нужны они обмену за одним: назвать папку тем словом,
     // каким её зовёт профиль, и решить, исходники это или документы. Приговор «можно ли» спрашивают ниже и у проверки доступа.
     let developer = crate::access::works_as_developer(&crate::access::granted_here(kit.state(), card)?);
@@ -1713,7 +1713,7 @@ async fn sync_folder(
     let partners = Partners::open(kit.state()).map_err(|e| e.to_string())?;
     let route = crate::enrolled::route(partners.route_of(card)).map_err(|w| w.to_string())?;
     let channel = channels.of(route.key).ok_or(crate::folder::exchange::NOT_HELD)?;
-    // Допуск: живой управляющий поток этой карточки к этому ключу. Потолок,
+    // Допуск: живой управляющий поток этого соединения к этому ключу. Потолок,
     // который он отдаёт, обмену НЕ годится — и с задачи 4а уже не потому, что
     // он сложен (сложенного в учёте больше нет, там лежит собственное
     // объявление той стороны). Причина осталась одна и живёт у
@@ -1785,8 +1785,7 @@ async fn serve_folder(
         // файла («parent hash mismatch»).
         let theirs = opened.theirs().cloned().ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let cfg = crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("{e:#}"))?;
-        let conn =
-            cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
+        let conn = cfg.cards.iter().find(|c| c.id().on_wire() == *base_id).ok_or_else(|| crate::folder::exchange::NO_CARD.to_string())?;
         let card = conn.id();
         // Допуск, и только он: потолок из учёта разговоров обмену не годится —
         // не оттого, что он сложен (с задачи 4а в учёте лежит сырое объявление
@@ -1890,8 +1889,8 @@ async fn serve_blob(
     //
     // Поэтому отказ здесь говорится В СВОЙ ЖУРНАЛ (отказ про НАШУ машину, и читает его хозяин этой машины), а поток просто
     // закрывается: та сторона увидит обрыв перевозки и скажет это своими словами.
-    let found = crate::cfg::Cfg::load_unchecked(kit)
-        .map(|cfg| (cfg.connections.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()), cfg));
+    let found =
+        crate::cfg::Cfg::load_unchecked(kit).map(|cfg| (cfg.cards.iter().find(|c| c.id().on_wire() == *base_id).map(|c| c.id()), cfg));
     let (card, cfg) = match found {
         Ok((Some(card), cfg)) => (card, cfg),
         _ => {
@@ -1999,7 +1998,7 @@ impl Admission {
     ///    разрешений для вызовов не заводится, а отзыв и прощание гасят вызовы сами собой — вместе с управляющим потоком уходит и
     ///    допуск. Оттуда же приезжает потолок той машины: обе величины пришли из одного кадра `hello`.
     /// 3. Включено ли обслуживание (`Serving::now`). Пусто — доступ к 1С выключен, и это ответ, а не беда.
-    /// 4. **Мост поднят по ТЕКУЩЕМУ соединению машины, и база в нём — его.** Значит вызов по другой карточке уехал бы в чужую
+    /// 4. **Мост поднят по ТЕКУЩЕЙ карточке машины, и база в нём — её.** Значит вызов по другой карточке уехал бы в чужую
     ///    базу: допуск спрашивали по одной, а обслужили бы другую (находка проверки безопасности 11.11). Это ограничение движка,
     ///    а не замысла; снимется оно тогда, когда мост научится подниматься ПО КАРТОЧКЕ.
     ///
@@ -2314,7 +2313,7 @@ impl Machine {
     /// такой файл целиком). Сломанный toml остаётся отказом и здесь:
     /// `load_unchecked` снимает проверку ЗНАЧЕНИЙ, а не проверку читаемости —
     /// заполненности она не снимает уже ни у кого, её с 23.11 не спрашивает и
-    /// строгая мера (`cfg::Connection::validate`).
+    /// строгая мера (`cfg::Card::validate`).
     fn read_with(kit: &Kit, store: &crate::secrets::Store) -> Machine {
         match crate::cfg::Cfg::load_unchecked_with(kit, store) {
             Ok(cfg) => Machine::of(kit.state(), &cfg),
@@ -2371,7 +2370,7 @@ impl Machine {
     /// переключателя на экране нет.
     fn of(state_dir: &std::path::Path, cfg: &crate::cfg::Cfg) -> Machine {
         let (mut accepting, mut not_accepting) = (Vec::new(), Vec::new());
-        for c in &cfg.connections {
+        for c in &cfg.cards {
             let card = enroll::Card {
                 name: c.name.clone(),
                 // Где база — то, от чего зависит, может ли эта машина обслуживать по карточке вызовы (`Cards::serving_named`).
@@ -2431,7 +2430,7 @@ impl Machine {
         // стороне запись, которой уже нет. Разбор идёт по действию человека, не в цикле; станет дорого — дешеветь надо книге
         // (один файл на все базы), а не этому месту.
         let limits = enroll::Limits::of(
-            cfg.connections
+            cfg.cards
                 .iter()
                 .map(|c| {
                     let granted = crate::access::granted_here(state_dir, &c.id()).unwrap_or_default();
@@ -2468,7 +2467,7 @@ impl Machine {
 /// Чтение терпимое (`load_unchecked`) и одним разом на весь подъём звонков: настройки не прочлись — имён просто нет, и звонки от этого
 /// не отменяются, допуск дала та сторона, а не наш файл.
 fn card_names(kit: &Kit) -> HashMap<CardId, String> {
-    crate::cfg::Cfg::load_unchecked(kit).map(|cfg| cfg.connections.iter().map(|c| (c.id(), c.name.clone())).collect()).unwrap_or_default()
+    crate::cfg::Cfg::load_unchecked(kit).map(|cfg| cfg.cards.iter().map(|c| (c.id(), c.name.clone())).collect()).unwrap_or_default()
 }
 
 /// Что ДЕЙСТВУЮЩЕ дано зачисленной стороне — итог с указанием, какая сторона ограничила (спека контракта: «в карточке видно не „мой
@@ -2507,7 +2506,7 @@ fn card_names(kit: &Kit) -> HashMap<CardId, String> {
 /// **Не за фичей `gui` с задачи 9, и по той же причине, по которой оттуда уехал словарь состояний связи:** зачисленные печатает ещё и
 /// набранный `1c-connect peers` (`control::peers_for`), а свёртка мер в одно слово обязана быть одна. Окно зовёт её прежним именем
 /// (`gui::panel::access_label`).
-pub fn access_label(c: &crate::cfg::Connection) -> &'static str {
+pub fn access_label(c: &crate::cfg::Card) -> &'static str {
     if crate::access::to_a_party(&c.project).contains(&crate::access::Ability::WriteData) {
         "Чтение и запись"
     } else {
@@ -2758,13 +2757,13 @@ mod tests {
 
         // Две карточки: у «Buh» база здесь, у «Zup» — на той стороне. Текущая — «Buh».
         let mut cfg = crate::cfg::cfg_with(&["Buh", "Zup"]);
-        cfg.connections.iter_mut().find(|c| c.name == "Zup").unwrap().base_here = false;
+        cfg.cards.iter_mut().find(|c| c.name == "Zup").unwrap().base_here = false;
         // Каталога состояния у стенда нет — книга рёбер пуста, и объявляемый потолок выходит узким. Поля `write` карточек идут не
         // от книги, а от своего ответчика (довод у `Machine::of`), но этой пробе безразличны и они: она про то, какая карточка в
         // какую кучу легла, а не про права.
         let cards = Machine::of(std::path::Path::new("нет-такого-каталога"), &cfg).cards;
-        // Ключ карточки — НЕ её имя: его выводит сама карточка (`Connection::id`), и на провод он едет в своём виде.
-        let wire_of = |name: &str| cfg.connections.iter().find(|c| c.name == name).unwrap().id().on_wire();
+        // Ключ карточки — НЕ её имя: его выводит сама карточка (`Card::id`), и на провод он едет в своём виде.
+        let wire_of = |name: &str| cfg.cards.iter().find(|c| c.name == name).unwrap().id().on_wire();
         let buh = cards.serving_named(&wire_of("Buh")).expect("у «Buh» база здесь").id().clone();
 
         let dir = std::env::temp_dir().join(format!("onec-admission-{}", std::process::id()));
@@ -2932,7 +2931,7 @@ mod tests {
     /// **Присмотр ЗВОНЯЩЕЙ стороны: допуск такой же, а вожжей нет** (шаг 6 плана пары B).
     ///
     /// В паре B база у звонящего, и вызовы обслуживает он. Правило допуска одно на обе пары — «есть живой управляющий поток этой
-    /// карточки к этому ключу», — поэтому карточка ложится в тот же учёт. Рвать этот поток отзывом нам нечем и незачем: держим его мы
+    /// соединения к этому ключу», — поэтому соединение ложится в тот же учёт. Рвать этот поток отзывом нам нечем и незачем: держим его мы
     /// сами, и кончается он вместе с кругом звонка. Отсюда `None` вместо вожжей — и `cut` такой разговор не трогает.
     #[test]
     fn the_dialling_side_is_admitted_without_reins_and_is_not_cut() {
@@ -3060,8 +3059,8 @@ mod tests {
         far.name = "Торговля".into();
         far.base_here = false;
         far.project = r"C:\proj\trade".into();
-        cfg.connections.push(far);
-        let card = cfg.connections.iter().find(|c| c.name == "Торговля").unwrap().id();
+        cfg.cards.push(far);
+        let card = cfg.cards.iter().find(|c| c.name == "Торговля").unwrap().id();
         assert_ne!(cfg.current().id(), card, "карточка обмена нарочно НЕ текущая");
 
         let owner = iroh::SecretKey::from_bytes(&[41u8; 32]).public();
@@ -3106,7 +3105,7 @@ mod tests {
         let cfg = crate::cfg::cfg_with(&["Buh"]);
         // Права этой пробе безразличны (см. соседнюю): каталога нет, книга пуста.
         let cards = Machine::of(std::path::Path::new("нет-такого-каталога"), &cfg).cards;
-        let card = cfg.connections[0].id();
+        let card = cfg.cards[0].id();
         let wire = card.on_wire();
 
         let dir = std::env::temp_dir().join(format!("onec-revoke-proof-{}", std::process::id()));
@@ -3374,7 +3373,7 @@ mod tests {
         // **Прежде здесь стояла обратная проверка** — «строгое чтение этот
         // файл ОТВЕРГАЕТ», — и держала она премиссу, которой с 23.11 нет:
         // пустые поля больше не делают карточку негодной (решение владельца,
-        // довод у `cfg::Connection::validate` — полнота это вопрос дела, а не
+        // довод у `cfg::Card::validate` — полнота это вопрос дела, а не
         // чтения файла). Полузаполненная карточка теперь проходит ОБЕ меры, и
         // тому, зачем приёмной стороне своя, терпимая, остался один сторож —
         // `the_declared_right_follows_each_cards_own_grant` ниже:
@@ -3628,8 +3627,8 @@ mod tests {
         use crate::cfg::Cfg;
         use crate::secrets;
         use crate::wire::Ceiling;
-        // Два полузаполненных принимающих соединения: текущее и соседнее, оба
-        // с разрешённой записью. Текущее названо нарочно: без `current` разбор
+        // Две полузаполненные принимающие карточки: текущая и соседняя, обе
+        // с разрешённой записью. Текущая названа нарочно: без `current` разбор
         // взял бы первое сам, и проба проверяла бы умолчание, а не выбор
         // человека.
         //
@@ -3637,7 +3636,7 @@ mod tests {
         // выглядит файл, правленный руками, и ровно на этом держится первая
         // половина проверки ниже: строгое чтение такой файл отвергает,
         // терпимое — читает. Пустых полей для этого уже не хватает: с 23.11
-        // они законны для обеих мер (`cfg::Connection::validate`).
+        // они законны для обеих мер (`cfg::Card::validate`).
         let card = |name: &str| {
             format!(
                 "\n[[connection]]\nname = \"{name}\"\nserver = \"\"\ngitea = \"\"\npassword = \"\"\nworkstation = \"\"\nmode = \
@@ -3658,7 +3657,7 @@ mod tests {
         assert!(Cfg::load_with(&kit, &store).is_err(), "строгое чтение обязано отвергать чужое слово в виде конфигурации");
 
         let parsed = Cfg::load_unchecked_with(&kit, &store).expect("терпимое чтение этот файл принимает");
-        let id_of = |name: &str| parsed.connections.iter().find(|c| c.name == name).unwrap().id();
+        let id_of = |name: &str| parsed.cards.iter().find(|c| c.name == name).unwrap().id();
         let wire_of = |name: &str| id_of(name).on_wire();
 
         // **Первая половина: прав не выдано — объявлять нечего.** Запретить себе запись настройкам больше нечем, так что узкий

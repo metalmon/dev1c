@@ -235,7 +235,7 @@ async fn accept_maybe(l: &Option<TcpListener>) -> std::io::Result<(TcpStream, st
 /// расходится по обеим его копиям дескриптора.
 /// Куда вести принятое соединение: в СВОЙ мост или трубой в канал, к той стороне, где база.
 ///
-/// Решается один раз, на весь сеанс, по сочетанию соединения (`cfg::Combo`) — не по каждому соединению и не по порту. «Уйти в канал,
+/// Решается один раз, на весь сеанс, по сочетанию карточки (`cfg::Combo`) — не по каждому соединению и не по порту. «Уйти в канал,
 /// когда база здесь» и «поднять своего ребёнка, когда базы нет» этим становятся невыразимы, а не запрещены условием.
 ///
 /// Канал зовётся ЗАМЫКАНИЕМ, а не ручкой потока узла: слушатель собирается и без окна (`cargo build` без фичи `gui`), а поток узла
@@ -263,7 +263,7 @@ impl Toward {
     /// потому что узел (`peer::start`) поднимает и окно, и `connect`/`serve` (задача 4 плана «Сопряжение переезжает в бек»). До неё
     /// `serve` узла не поднимал, ручки не имел — и сторона без базы отказывала словами «связь держит окно программы». Отказ был
     /// правдой ровно пока окно было единственным местом, где живёт узел.
-    pub fn of(c: &crate::cfg::Connection, to_channel: ToChannel) -> Toward {
+    pub fn of(c: &crate::cfg::Card, to_channel: ToChannel) -> Toward {
         match Bridge::of(c) {
             Bridge::Here => Toward::Child,
             Bridge::ThatSide => Toward::Channel(to_channel),
@@ -280,7 +280,7 @@ impl Toward {
 /// (замер 25.11, раздел «Живой агент pi на местной модели» живого чек-листа): две дороги к одному ответу расходились, и расхождение
 /// выглядело как «продукт ничего не умеет».
 ///
-/// Своей меры здесь нет: ответ целиком берётся у единственного ответчика оси (`Connection::base_is_here`), и наружу он отдаётся
+/// Своей меры здесь нет: ответ целиком берётся у единственного ответчика оси (`Card::base_is_here`), и наружу он отдаётся
 /// словом, а не `bool` — иначе у двух читателей опять оказалось бы два словаря. До 6.4 спрашивалось сочетание (`Combo`); ось
 /// осталась одна, и спрашивается сама карточка.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,7 +292,7 @@ pub enum Bridge {
 }
 
 impl Bridge {
-    pub fn of(c: &crate::cfg::Connection) -> Bridge {
+    pub fn of(c: &crate::cfg::Card) -> Bridge {
         if c.base_is_here() {
             Bridge::Here
         } else {
@@ -557,8 +557,8 @@ mod tests {
     /// всегда, потому что узел поднимает и окно, и `connect`/`serve`. «Ручки нет» перестало быть выразимым — вместе с `Option` у
     /// второго параметра и с `Result` у ответа.
     #[test]
-    fn where_a_connection_is_led_follows_the_one_axis_that_says_where_the_base_is() {
-        let card = |base_here: bool| crate::cfg::Connection { base_here, ..Default::default() };
+    fn where_a_card_is_led_follows_the_one_axis_that_says_where_the_base_is() {
+        let card = |base_here: bool| crate::cfg::Card { base_here, ..Default::default() };
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
         assert!(matches!(Toward::of(&card(true), channel.clone()), Toward::Child), "база здесь — свой мост");
         assert!(matches!(Toward::of(&card(false), channel.clone()), Toward::Channel(_)), "база на той стороне — труба в канал");
@@ -570,7 +570,7 @@ mod tests {
     /// называет ОБА значения оси, какие есть: новое покраснеет здесь, а не у человека на второй машине.
     #[test]
     fn both_roads_to_the_bridge_ask_one_question_where_the_base_is() {
-        let card = |base_here: bool| crate::cfg::Connection { base_here, ..Default::default() };
+        let card = |base_here: bool| crate::cfg::Card { base_here, ..Default::default() };
         let channel: ToChannel = std::sync::Arc::new(|_, _| Err("в тесте канал не зовут".to_string()));
         assert_eq!(Bridge::of(&card(true)), Bridge::Here, "база здесь");
         assert_eq!(Bridge::of(&card(false)), Bridge::ThatSide, "база на другом компьютере");

@@ -38,8 +38,8 @@ pub fn cold_gate(
     // рисует факт и два ответа, не форму) — отказ ниже звал бы человека
     // туда, куда с этого экрана не попасть (разбор живого прогона 9.11,
     // владелец смотрел в окно вместе с исполнителем). Причина говорит про
-    // то, что видно: соединений нет — первое заводится ответом на экране.
-    if cfg.connections.is_empty() {
+    // то, что видно: карточек нет — первое заводится ответом на экране.
+    if cfg.cards.is_empty() {
         return Some("соединений нет — создайте первое".into());
     }
     if !params_exists {
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn the_first_screen_does_not_send_the_person_after_fields_it_does_not_show() {
         let mut c = crate::cfg::filled_for_test();
-        c.connections.clear();
+        c.cards.clear();
         let why = cold_gate(&c, false, true, &done(), Ok(Path::new("1cv8.exe")), true, &licence::State::Valid)
             .expect("пустая «Связь» обязана запереть переключатель");
         assert_eq!(why, "соединений нет — создайте первое");

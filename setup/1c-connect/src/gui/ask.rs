@@ -176,7 +176,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
         }
         About::Card { card_name, card, base, says_name } => {
             // Где база — у НАШЕЙ карточки, а не у того, что приехало по проводу: своё состояние мы знаем сами.
-            let here = cfg.connections.iter().find(|c| &c.id() == card);
+            let here = cfg.cards.iter().find(|c| &c.id() == card);
             let base_is_here = here.is_some_and(|c| c.base_is_here());
             let event = format!("С другого компьютера запрашивают подключение к базе «{card_name}»");
             let them = crate::enroll::who_says_of_a_node(says_name);
@@ -273,7 +273,7 @@ fn minutes(n: u64) -> &'static str {
 }
 
 /// `pub(crate)`, а не частной: задача 4 плана «Окно в okta-ui» склоняет тот
-/// же счёт у подписи узла дерева соединений (`link::kind_note`) — второй
+/// же счёт у подписи узла дерева карточек (`link::kind_note`) — второй
 /// функции русского склонения рядом не заводим.
 pub(crate) fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     let (last, two) = (n % 10, n % 100);
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn switching_the_current_card_while_a_local_client_waits_takes_the_base_off_the_screen() {
         let mut cfg = crate::cfg::cfg_with(&["Buh", "Клевер"]);
-        for c in cfg.connections.iter_mut() {
+        for c in cfg.cards.iter_mut() {
             c.base_here = true;
         }
         // Имя базы у «Buh» СВОЁ, не совпадающее с именем карточки: иначе тест не отличил бы ушедшую с экрана базу от карточки,

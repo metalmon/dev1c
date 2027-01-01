@@ -81,13 +81,13 @@ const GUEST_ENTRY_PATIENCE: Duration = crate::peer::ONLINE_WAIT;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
     Status,
-    /// Выдать карточке новый код подключения. `card` — имя карточки; `None` — текущее соединение.
+    /// Выдать карточке новый код подключения. `card` — имя карточки; `None` — текущая карточка.
     ///
     /// Всегда перевыпуск, а не «показать»: строку уже выданного кода команда отдать не может — её нет нигде, кроме памяти живого (`codes::Codes`), и второй набранный `code` человек набирает ровно затем, зачем нажимает «Выдать новый код» в окне. Прежние коды этой базы при этом гаснут (`access::issue_code`), и это то же самое правило, что на экране.
     Code {
         card: Option<String>,
     },
-    /// Позвонить по коду и ДОЖДАТЬСЯ исхода. `card` — имя зовущей карточки; `None` — текущее соединение.
+    /// Позвонить по коду и ДОЖДАТЬСЯ исхода. `card` — имя зовущей карточки; `None` — текущая карточка.
     Dial {
         code: String,
         card: Option<String>,
@@ -115,7 +115,7 @@ pub enum Ask {
     /// оборвать живой поток той стороны), а список и отзыв человек читает и набирает подряд. Дай им разные источники — и строка,
     /// которую он копирует, однажды будет не о том, что сейчас в книге.
     ///
-    /// `card` — имя карточки; `None` — все карточки настроек. Текущее соединение здесь НЕ подставляется (в отличие от `Code` и
+    /// `card` — имя карточки; `None` — все карточки настроек. Текущая карточка здесь НЕ подставляется (в отличие от `Code` и
     /// `Dial`): те делают одно дело одной карточкой, а этот рассказывает, и умолчанием «только текущая» он прятал бы от человека
     /// разрешения соседних карточек ровно тогда, когда тот пришёл посмотреть, кому он что дал.
     Peers {
@@ -137,7 +137,7 @@ pub enum Ask {
         card: Option<String>,
         fingerprint: String,
     },
-    /// **Обменять папку соединения с той стороной — и дождаться исхода.** `card` — имя соединения; `None` — текущее.
+    /// **Обменять папку карточки с той стороной — и дождаться исхода.** `card` — имя карточки; `None` — текущее.
     ///
     /// Та же работа, что у кнопки «Синхронизировать папку» в окне, и тем же путём: канал просит живой экземпляр, а делает он
     /// (`peer::Cmd::Sync`). Второй дороги к обмену не заводится — иначе их стало бы две, и однажды они разошлись бы.
@@ -286,7 +286,7 @@ pub struct PartyView {
 
 /// То, что о себе рассказывает живой экземпляр, и ТОЛЬКО это: обслуживает ли он сейчас и что со связью по карточкам. Ни одного поля про запас: кому разрешено подключаться — отдельный вопрос с отдельным ответом (`Ask::Peers`), и повторять его здесь значило бы завести вторую меру на то же самое.
 ///
-/// Чего здесь нет нарочно: всего, что `status` и так читает с диска (соединение, находки разбора, таблица фактов). Канал нужен ровно для того, чего на диске НЕТ, — и комплект, появившийся здесь кругом правок 3, не исключение: на диске лежит комплект СПРАШИВАЮЩЕГО, а узнать надо, какой обслуживает ЖИВОЙ.
+/// Чего здесь нет нарочно: всего, что `status` и так читает с диска (карточка, находки разбора, таблица фактов). Канал нужен ровно для того, чего на диске НЕТ, — и комплект, появившийся здесь кругом правок 3, не исключение: на диске лежит комплект СПРАШИВАЮЩЕГО, а узнать надо, какой обслуживает ЖИВОЙ.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusView {
     /// Поднято ли обслуживание вызовов агента прямо сейчас.
@@ -412,7 +412,7 @@ pub const WRONG_ANSWER: &str = "живой экземпляр ответил н�
 
 /// Что живой УМЕЕТ — одно место на оба пути подъёма (`gui::launch` и `fn serve` в сборке без окна): клиенты у канала одни, и делать по их вопросам положено одно и то же.
 ///
-/// Берёт ровно то, чего нет на диске: ручку на живой узел и общий запас выданных кодов. Настройки, наоборот, читаются с диска на каждый вопрос — правда про соединения живёт в файле, и человек правит его при живом беке.
+/// Берёт ровно то, чего нет на диске: ручку на живой узел и общий запас выданных кодов. Настройки, наоборот, читаются с диска на каждый вопрос — правда про карточки живёт в файле, и человек правит его при живом беке.
 pub fn serves(kit: Kit, peer: crate::peer::Peer, codes: crate::codes::Codes, requests: crate::enroll::Requests) -> Serves {
     Arc::new(move |q| match q {
         // Снимок отдаёт сам канал (`reply`), сюда `Status` не доходит; умолчание здесь — «ничего не знаю», и выдумывать за канал нечего.
@@ -556,14 +556,14 @@ pub const AMBIGUOUS_PARTY: &str = "Этому описанию отвечает 
 pub fn peers_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Result<Vec<PartyView>, String> {
     let cfg = settings(kit)?;
     let book = crate::enrolled::Book::open(kit.state())?;
-    let asked: Vec<&crate::cfg::Connection> = match card {
+    let asked: Vec<&crate::cfg::Card> = match card {
         Some(name) => vec![cfg.by_name(name).ok_or_else(|| no_such_card(name))?],
-        None => cfg.connections.iter().collect(),
+        None => cfg.cards.iter().collect(),
     };
     let mut out: Vec<PartyView> = asked.iter().flat_map(|c| book.of(&c.id()).into_iter().map(|p| party_view(c, &p))).collect();
     // Агентские клиенты — своя память (`guests::Guests`), не книга, и к ОДНОЙ карточке не привязаны: гость следует за текущей
     // базой, а не за названной (докстрока модуля `guest.rs`, «Список гостей»). Показываем их только в обзоре по всем
-    // соединениям: спроси человек про именованную «Б», а мы приплели бы агента — он читал бы про «Б» то, что на деле про текущую.
+    // карточкам: спроси человек про именованную «Б», а мы приплели бы агента — он читал бы про «Б» то, что на деле про текущую.
     if card.is_none() {
         out.extend(agent_party_views(kit, peer, &cfg)?);
     }
@@ -571,7 +571,7 @@ pub fn peers_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Res
 }
 
 /// Одна зачисленная сторона готовыми словами — одно место, где они складываются.
-fn party_view(c: &crate::cfg::Connection, p: &crate::enrolled::Party) -> PartyView {
+fn party_view(c: &crate::cfg::Card, p: &crate::enrolled::Party) -> PartyView {
     let full = p.key.to_string();
     PartyView {
         card: Some(c.name.clone()),
@@ -602,7 +602,7 @@ fn party_view(c: &crate::cfg::Connection, p: &crate::enrolled::Party) -> PartyVi
 /// дорога работает только пока эта карточка ТЕКУЩАЯ — иначе его вызовы получают отказ (`session::Serve::is_for`), то есть он и
 /// ходит «к открытой базе», как её зовёт готовая строка списка.
 ///
-/// «Работает сейчас» — живость соединения гостевого входа (`guest::Entry::live`, то есть `Channel::is_open`), а не отдельный счёт
+/// «Работает сейчас» — живость карточки гостевого входа (`guest::Entry::live`, то есть `Channel::is_open`), а не отдельный счёт
 /// (замысел 7.12, «Живой реестр гостей не заводится»). **У местного клиента этих слов не бывает**, и это не упущение: его живой
 /// мост держит поток слушателя (`http::Children`), ни окну, ни каналу он не виден ничем, а обещать то, чего нечем смерить, хуже
 /// молчания (закон окна, группа «Кому разрешено»).
@@ -695,7 +695,7 @@ pub fn revoke_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>, finge
 /// докстроке `revoke_for` выше.
 fn revoke_party_for(kit: &Kit, peer: &crate::peer::Peer, card: &str, fingerprint: &str) -> Result<String, String> {
     let cfg = settings(kit)?;
-    let key = cfg.by_name(card).map(crate::cfg::Connection::id).ok_or_else(|| no_such_card(card))?;
+    let key = cfg.by_name(card).map(crate::cfg::Card::id).ok_or_else(|| no_such_card(card))?;
     let mut book = crate::enrolled::Book::open(kit.state())?;
     // **Сторона ищется по ВЛАСТИ — по рёбрам книги доступа** (задача 6.2, шаг 4; довод целиком у `AccessBook::parties`). Искали её
     // прежде по книге допуска, и оборванный отзыв оставлял сторону, которую не назвать уже ничем: ребро в файле есть и отказывает,
@@ -852,12 +852,12 @@ pub fn peer_lines(v: &[PartyView], card: Option<&str>) -> Vec<String> {
     out
 }
 
-/// Настройки соединений — с ДИСКА на каждый вопрос, а не из памяти держателя: правда про соединения живёт в файле, и человек правит его при живом беке.
+/// Настройки карточек — с ДИСКА на каждый вопрос, а не из памяти держателя: правда про карточки живёт в файле, и человек правит его при живом беке.
 fn settings(kit: &Kit) -> Result<crate::cfg::Cfg, String> {
     crate::cfg::Cfg::load_unchecked(kit).map_err(|e| format!("Настройки соединений не прочитались: {e:#}"))
 }
 
-/// Имя карточки, о которой спрашивают, — названное либо текущее соединение.
+/// Имя карточки, о которой спрашивают, — названное либо текущая карточка.
 fn named(cfg: &crate::cfg::Cfg, card: Option<&str>) -> String {
     card.map_or_else(|| cfg.current().name.clone(), str::to_string)
 }
@@ -949,7 +949,7 @@ pub const BASE_NOT_HERE: &str = "база этой карточки стоит �
 fn dial_for(kit: &Kit, peer: &crate::peer::Peer, code: &str, card: Option<&str>) -> Result<crate::enroll::Outcome, String> {
     let cfg = settings(kit)?;
     let name = named(&cfg, card);
-    let key = cfg.by_name(&name).map(crate::cfg::Connection::id).ok_or_else(|| crate::codes::gone(&name))?;
+    let key = cfg.by_name(&name).map(crate::cfg::Card::id).ok_or_else(|| crate::codes::gone(&name))?;
     peer.dial_waiting(&key, &name, code)?
         .recv_timeout(DIAL_WAIT)
         .map_err(|_| format!("«{name}»: ответа так и не было. Проверьте, запущена ли программа на том компьютере, и позвоните снова."))?
@@ -975,7 +975,7 @@ pub fn dialled_words(card: &str, o: &crate::enroll::Outcome) -> Result<String, S
 fn sync_for(kit: &Kit, peer: &crate::peer::Peer, card: Option<&str>) -> Result<String, String> {
     let cfg = settings(kit)?;
     let name = named(&cfg, card);
-    let key = cfg.by_name(&name).map(crate::cfg::Connection::id).ok_or_else(|| crate::codes::gone(&name))?;
+    let key = cfg.by_name(&name).map(crate::cfg::Card::id).ok_or_else(|| crate::codes::gone(&name))?;
     let waiting = peer.sync_waiting(&key)?;
     match waiting.recv_timeout(SYNC_WAIT) {
         Ok(Ok(done)) => Ok(format!("«{name}»: {}", crate::folder::exchange::said(&done))),
@@ -1448,7 +1448,7 @@ pub(crate) fn holder_pid(name: &str) -> Option<u32> {
     rt.block_on(async { server_pid(&knock(name).await.ok()?).ok() })
 }
 
-/// На Linux тот же вопрос задаётся тем же способом, что и на стороне приёма: `SO_PEERCRED` отвечает обеим сторонам соединения, и клиент спрашивает им, чей процесс держит сокет.
+/// На Linux тот же вопрос задаётся тем же способом, что и на стороне приёма: `SO_PEERCRED` отвечает обеим сторонам карточки, и клиент спрашивает им, чей процесс держит сокет.
 ///
 /// **Прежде здесь стоял `Ok(())` с доводом «сокет лежит в нашем каталоге состояния, куда чужой не пишет», и довод был НЕПРОВЕРЕННЫЙ** (находка ревью круга 2). Дерево его опровергает: `Kit::at` кладёт состояние в корень комплекта, каталог создаётся по umask, 0700 ему никто не ставит, а путь задаётся снаружи (`--kit`, `ONEC_CONNECT_KIT`) и указывает куда угодно. На пути `bind` я такую же опору уже отверг и поставил проверку у ядра — а на клиентском конце оставил рассуждение. Вопрос один («кто на другом конце»), и ответ на него обязан быть один.
 #[cfg(not(windows))]
@@ -1968,13 +1968,13 @@ pub(crate) mod tests {
     pub(crate) fn a_stand(tag: &str, base_here: bool) -> Stand {
         let dir = crate::project::tempdir::Dir::new();
         let kit = Kit::at(dir.path());
-        let card = crate::cfg::Connection {
+        let card = crate::cfg::Card {
             name: "Ромашка".into(),
             base_here,
             base_path: if base_here { dir.path().join("Бухгалтерия.1CD").display().to_string() } else { String::new() },
             ..Default::default()
         };
-        let cfg = crate::cfg::Cfg { current: "Ромашка".into(), connections: vec![card], ..Default::default() };
+        let cfg = crate::cfg::Cfg { current: "Ромашка".into(), cards: vec![card], ..Default::default() };
         let store = crate::secrets::Store::file(&dir.path().join("secrets"));
         let text = cfg.render(&store).expect("настройки напечатались");
         std::fs::write(kit.state_path(crate::cfg::FILE), text).expect("настройки записались");
@@ -2102,7 +2102,7 @@ pub(crate) mod tests {
         let mut second = cfg.current().clone();
         second.name = name.into();
         second.base_path = stand._dir.path().join(format!("{name}.1CD")).display().to_string();
-        cfg.connections.push(second);
+        cfg.cards.push(second);
         let store = crate::secrets::Store::file(&stand._dir.path().join("secrets"));
         let text = cfg.render(&store).expect("настройки напечатались");
         std::fs::write(stand.kit.state_path(crate::cfg::FILE), text).expect("настройки записались");

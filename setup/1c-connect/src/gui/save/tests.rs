@@ -2,7 +2,7 @@ use super::*;
 // `use gpui_kit::*` в `mod.rs` затаскивает в область имя `test` (атрибут
 // `#[gpui::test]`), и глоб перекрывает встроенный. Явный импорт возвращает
 // обычный `#[test]`: одиночный импорт сильнее глоба.
-use crate::cfg::{self, Connection};
+use crate::cfg::{self, Card};
 use crate::gui::{Busy, Running, Which};
 use crate::session::State;
 use common::op::OpState;
@@ -29,15 +29,15 @@ fn foreign_store_dir(name: &str) -> std::path::PathBuf {
 /// Задача 6 плана «Модель соединений», решение владельца 1: у документов
 /// нет истории, затирание в чужой папке — молчаливая потеря файлов.
 /// Вложенность, а не только совпадение, обязана отказать, и отказ называет
-/// соединение-владельца папки, а не абстрактную «папку».
+/// карточка-владельца папки, а не абстрактную «папку».
 #[test]
-fn save_host_refuses_a_project_folder_already_owned_by_another_connection() {
+fn save_host_refuses_a_project_folder_already_owned_by_another_card() {
     in_app(|cx| {
         let mut other = ui_of(cx).cfg.current().clone();
         other.name = "Ромашка".into();
         other.base_path = "C:\\Bases\\Ромашка".into();
         other.project = "C:\\proj\\Ромашка".into();
-        ui_of(cx).cfg.connections.push(other);
+        ui_of(cx).cfg.cards.push(other);
         let mut host = ui_of(cx).cfg.current().clone();
         host.project = "C:\\proj\\Ромашка\\src".into(); // внутри чужой папки
         let err = save_host(cx, host).unwrap_err();
@@ -60,7 +60,7 @@ fn save_host_with_an_empty_project_does_not_conflict_with_anyone() {
         other.name = "Ромашка".into();
         other.base_path = "C:\\Bases\\Ромашка".into();
         other.project = String::new();
-        ui_of(cx).cfg.connections.push(other);
+        ui_of(cx).cfg.cards.push(other);
         let mut host = ui_of(cx).cfg.current().clone();
         host.project = String::new();
         save_host(cx, host).unwrap();
@@ -92,8 +92,7 @@ fn save_host_does_not_touch_the_granted_rights() {
 fn carried_base_url_keeps_an_override_and_follows_the_default() {
     // Поля «Адрес публикации» в окне нет: умолчание идёт за каталогом
     // базы, а правка в toml переживает смену базы.
-    let mut saved =
-        Connection { base_path: "C:\\Bases\\Buh".into(), base_url: cfg::derived_base_url("C:\\Bases\\Buh"), ..Connection::default() };
+    let mut saved = Card { base_path: "C:\\Bases\\Buh".into(), base_url: cfg::derived_base_url("C:\\Bases\\Buh"), ..Card::default() };
     assert_eq!(carried_base_url(&saved, "C:\\Bases\\Torg"), "http://localhost/Torg/hs/mcp-1c");
     saved.base_url = "http://localhost:8081/InfoBase/hs/mcp-1c".into();
     assert_eq!(carried_base_url(&saved, "C:\\Bases\\Torg"), "http://localhost:8081/InfoBase/hs/mcp-1c");
@@ -107,7 +106,7 @@ fn carried_base_url_keeps_an_override_and_follows_the_default() {
 #[test]
 fn carried_dump_follows_the_project_unless_it_was_chosen_by_hand() {
     let new = cfg::derived_dump("C:\\proj\\Torg");
-    let mut saved = Connection { project: "C:\\proj\\Buh".into(), dump: cfg::derived_dump("C:\\proj\\Buh"), ..Connection::default() };
+    let mut saved = Card { project: "C:\\proj\\Buh".into(), dump: cfg::derived_dump("C:\\proj\\Buh"), ..Card::default() };
     assert_eq!(carried_dump(&saved, "C:\\proj\\Torg"), new);
     saved.dump = "D:\\dump".into();
     assert_eq!(carried_dump(&saved, "C:\\proj\\Torg"), "D:\\dump");
@@ -173,11 +172,11 @@ fn saving_a_new_project_moves_a_derived_dump_with_it() {
 /// менялось — строк нет.
 #[test]
 fn every_move_gets_a_line_including_the_branch_but_not_the_port() {
-    let old = Connection {
+    let old = Card {
         project: "C:\\proj\\Buh".into(),
         dump: cfg::derived_dump("C:\\proj\\Buh"),
         http_port: Some(cfg::derived_http_port()),
-        ..Connection::default()
+        ..Card::default()
     };
     assert!(moved_lines(&old, &old).is_empty());
 
@@ -197,17 +196,17 @@ fn every_move_gets_a_line_including_the_branch_but_not_the_port() {
     assert!(moved_lines(&own, &own_new).is_empty());
 }
 
-/// Круг починки 1, находка B: «Сохранить» правит ТЕКУЩЕЕ соединение, а не
+/// Круг починки 1, находка B: «Сохранить» правит ТЕКУЩАЯ карточка, а не
 /// подменяет собой весь список. `cfg`, собранная из полей формы, несёт одно
-/// соединение, и прежнее `ui.cfg = cfg` стирало человеку все остальные
+/// карточка, и прежнее `ui.cfg = cfg` стирало человеку все остальные
 /// карточки — в памяти окна, молча. Диск этим не лечится и не должен:
 /// `render` печатает одну секцию `[host]` без имени и без `current`, запись
 /// списка целиком — задача 4.
 #[test]
-fn saving_edits_the_current_connection_and_keeps_the_others() {
+fn saving_edits_the_current_card_and_keeps_the_others() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -217,10 +216,10 @@ fn saving_edits_the_current_connection_and_keeps_the_others() {
         let mut host = ui_of(cx).cfg.current().clone();
         host.db_user = "mcp".into();
         save_host(cx, host).unwrap();
-        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "второе соединение переживает сохранение");
+        assert_eq!(ui_of(cx).cfg.cards.len(), 2, "второе соединение переживает сохранение");
         assert_eq!(ui_of(cx).cfg.current, current_name, "текущим осталось то же соединение");
         assert_eq!(ui_of(cx).cfg.current().db_user, "mcp", "правка доехала до текущего");
-        let other = ui_of(cx).cfg.connections.iter().find(|c| c.name == "Ромашка").expect("соседняя карточка на месте");
+        let other = ui_of(cx).cfg.cards.iter().find(|c| c.name == "Ромашка").expect("соседняя карточка на месте");
         assert_eq!(other.base_path, "C:\\Bases\\Ромашка", "и её поля не тронуты");
     });
 }
@@ -231,7 +230,7 @@ fn saving_edits_the_current_connection_and_keeps_the_others() {
 /// Отказ здесь сверяет правку с СОСЕДНИМИ карточками `ui.cfg` отдельно от
 /// `validate()` и называет имя уже СУЩЕСТВУЮЩЕЙ карточки, а не той, что
 /// сохраняют, — и говорит это словами ОКНА («карточка»), а не модели
-/// («соединение»): с задачи 10 `validate()` внутри `save_host` видит весь
+/// («карточка»): с задачи 10 `validate()` внутри `save_host` видит весь
 /// список и тот же запрет ловит сама, но на своём языке. Разница
 /// в написании — только хвостовой разделитель, без смены регистра: тест
 /// обязан проходить и на Linux.
@@ -239,7 +238,7 @@ fn saving_edits_the_current_connection_and_keeps_the_others() {
 fn saving_to_a_base_another_card_already_holds_is_refused_by_its_name() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -257,7 +256,7 @@ fn saving_to_a_base_another_card_already_holds_is_refused_by_its_name() {
 /// **Смена базы у карточки с базой здесь не рвёт слушатели — параметры подменяются живому сеансу** (спека: смена базы незаметна
 /// для Zed, следующий вызов агента уходит в новую базу). До 6.4 так вела себя карточка «всё на одной машине», а принимающая со
 /// второй стороной перезапускала сеанс целиком; карточка теперь одна, и у неё та дорога, которой требовала спека: слушатели и
-/// принятые соединения живут, журнал получает ровно одну строку.
+/// принятые карточки живут, журнал получает ровно одну строку.
 #[test]
 fn saving_a_new_base_updates_the_live_session_and_writes_one_journal_line() {
     in_app(|cx| {
@@ -285,7 +284,7 @@ fn saving_a_new_base_updates_the_live_session_and_writes_one_journal_line() {
 fn saving_a_new_base_in_local_mode_keeps_the_session_and_does_not_restart() {
     in_app(|cx| {
         // Блокирующая находка целостного ревью: раньше «Сохранить» рвало
-        // слушатели и принятые соединения в локальном режиме, и человеку
+        // слушатели и принятые карточки в локальном режиме, и человеку
         // приходилось переподключать два сервера в Zed руками. Спека прямо
         // требует, чтобы это было незаметно: слушатели не трогаются, сеанс
         // не перезапускается, следующий вызов уходит в новую базу через
@@ -465,12 +464,10 @@ fn save_needs_confirm_only_when_all_three_hold() {
 /// оба списка.
 #[test]
 fn descriptor_changed_ignores_credentials_but_database_changed_does_not() {
-    let base = Connection {
-        base_path: "C:\\Bases\\Buh".into(),
-        db_user: "Администратор".into(),
-        db_password: "секрет".into(),
-        ..Connection::default()
-    };
+    let base =
+        Card {
+            base_path: "C:\\Bases\\Buh".into(), db_user: "Администратор".into(), db_password: "секрет".into(), ..Card::default()
+        };
 
     let mut password_only = base.clone();
     password_only.db_password = "новый-пароль".into();
@@ -576,7 +573,7 @@ fn confirm_connect_agents_text_names_the_card_not_an_error() {
 
 #[test]
 fn what_a_person_typed_is_what_gets_written() {
-    let saved = Connection { publication: "webserver".into(), ..Connection::default() };
+    let saved = Card { publication: "webserver".into(), ..Card::default() };
     assert_eq!(base_url_to_write(&saved, "http://localhost/Buh", "webserver", "C:\\Bases\\Buh"), "http://localhost/Buh/hs/mcp-1c");
     // Пустое поле остаётся пустым: выдуманного адреса здесь не появляется.
     assert_eq!(base_url_to_write(&saved, "   ", "webserver", "C:\\Bases\\Buh"), "");
@@ -584,29 +581,29 @@ fn what_a_person_typed_is_what_gets_written() {
 
 #[test]
 fn an_own_address_survives_a_workstation_move() {
-    let saved = Connection { publication: "webserver".into(), base_url: "http://localhost/UNF/hs/mcp-1c".into(), ..Connection::default() };
+    let saved = Card { publication: "webserver".into(), base_url: "http://localhost/UNF/hs/mcp-1c".into(), ..Card::default() };
     assert_eq!(base_url_to_write(&saved, "http://localhost/UNF", "webserver", "C:\\Bases\\Other"), "http://localhost/UNF/hs/mcp-1c");
 }
 
 #[test]
 fn a_foreign_address_waits_through_a_round_trip_to_our_own_httpd() {
     // Переключились на «публикует коннектор» и обратно — вписанное не стёрто.
-    let saved = Connection {
+    let saved = Card {
         publication: "auto".into(),
         base_url: "http://localhost/UNF/hs/mcp-1c".into(),
         base_path: "C:\\Bases\\UNF".into(),
-        ..Connection::default()
+        ..Card::default()
     };
     assert_eq!(base_url_to_write(&saved, "", "auto", "C:\\Bases\\UNF"), "http://localhost/UNF/hs/mcp-1c");
 }
 
 #[test]
 fn in_auto_mode_the_address_still_follows_the_base_folder() {
-    let saved = Connection {
+    let saved = Card {
         publication: "auto".into(),
         base_path: "C:\\Bases\\Buh".into(),
         base_url: cfg::derived_base_url("C:\\Bases\\Buh"),
-        ..Connection::default()
+        ..Card::default()
     };
     assert_eq!(base_url_to_write(&saved, "", "auto", "C:\\Bases\\UNF"), cfg::derived_base_url("C:\\Bases\\UNF"));
 }
@@ -618,7 +615,7 @@ fn a_tray_key_is_written_even_when_the_rest_is_not_filled_in() {
         // переключатель в меню значка — намерение человека, а не действие над
         // базой, и оно обязано пережить открытие окна: окно читает файл при
         // каждом показе, так что «в памяти» такое намерение не живёт вовсе.
-        *ui_of(cx).cfg.current_mut() = Connection::default();
+        *ui_of(cx).cfg.current_mut() = Card::default();
         let mut host = ui_of(cx).cfg.current().clone();
         host.publication = "webserver".into();
         assert!(Cfg::of_one(host.clone()).validate().is_err(), "набор нарочно негодный");
@@ -627,7 +624,7 @@ fn a_tray_key_is_written_even_when_the_rest_is_not_filled_in() {
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert!(text.contains("publication = \"webserver\""), "{text}");
         // Круг починки 1 задачи 4: записанный из образца файл называет блок и
-        // `current` ТЕКУЩИМ соединением окна, а не подстановкой образца, — иначе
+        // `current` ТЕКУЩЕЙ карточкой окна, а не подстановкой образца, — иначе
         // следующая запись не нашла бы в нём своего блока и отказала бы.
         let back: Cfg = toml::from_str(&text).expect("файл из образца разбирается");
         assert_eq!(back.current, ui_of(cx).cfg.current, "{text}");
@@ -664,21 +661,21 @@ fn an_unreadable_but_existing_file_refuses_instead_of_overwriting() {
 /// значка делал настройки нечитаемыми, а человек видел ужесточение, которое
 /// перезапуск тихо откатывал.
 #[test]
-fn a_tray_key_lands_in_the_current_connections_block_and_keeps_the_file_readable() {
+fn a_tray_key_lands_in_the_current_cards_block_and_keeps_the_file_readable() {
     in_app(|cx| {
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
         let mut two = cfg::cfg_with(&["Buh", "Ромашка"]);
         two.current = "Ромашка".into();
         std::fs::write(ui_of(cx).kit.state_path(cfg::FILE), two.render(&store).unwrap()).unwrap();
         ui_of(cx).cfg = two;
-        let neighbour = ui_of(cx).cfg.connections[0].base_url.clone();
+        let neighbour = ui_of(cx).cfg.cards[0].base_url.clone();
         save_tray_key(ui_of(cx), "base_url", "http://localhost/Buh/hs/mcp-1c").unwrap();
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert!(!text.contains("[host]"), "обеих половин в файле быть не должно — такой файл чтение отвергает:\n{text}");
         let back: Cfg = toml::from_str(&text).expect("файл после записи разбирается");
         assert!(back.read_notes.is_empty(), "и читается без находок: {:?}", back.read_notes);
         assert_eq!(back.current().base_url, "http://localhost/Buh/hs/mcp-1c", "ключ попал в блок текущего соединения");
-        assert_eq!(back.connections[0].base_url, neighbour, "а соседний блок не тронут");
+        assert_eq!(back.cards[0].base_url, neighbour, "а соседний блок не тронут");
     });
 }
 
@@ -821,20 +818,20 @@ fn a_missing_previous_ciphertext_refuses_the_save_and_touches_nothing() {
 }
 
 /// Задача 10 плана «Модель соединений»: цель плана — человек может завести
-/// второе соединение, — на практике не выполнялась, потому что единственный
-/// писатель в продукте («Сохранить») сворачивал настройки в ОДНО соединение
+/// вторая карточка, — на практике не выполнялась, потому что единственный
+/// писатель в продукте («Сохранить») сворачивал настройки в ОДНА карточка
 /// (`Cfg::of_one`), и вторая карточка исчезала с диска при первом же
 /// сохранении. Утверждение читает ФАЙЛ, а не память: потеря данных случается
 /// на диске, и доказывать её надо байтами файла.
 #[test]
-fn saving_keeps_every_connection_on_disk_not_just_the_current_one() {
+fn saving_keeps_every_card_on_disk_not_just_the_current_one() {
     in_app(|cx| {
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
         ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
 
-        // Правим ТЕКУЩЕЕ соединение — ровно то, что делает человек в окне.
+        // Правим ТЕКУЩАЯ карточка — ровно то, что делает человек в окне.
         let mut host = ui_of(cx).cfg.current().clone();
         host.db_user = "Петров".into();
         save_host(cx, host).unwrap();
@@ -855,7 +852,7 @@ fn saving_keeps_every_connection_on_disk_not_just_the_current_one() {
 }
 
 /// Круг починки 1/5 задачи 10, находка 1: пока «Сохранить» сворачивала
-/// настройки в одно соединение, негодная соседняя карточка ставила выбор
+/// настройки в одна карточка, негодная соседняя карточка ставила выбор
 /// «отказать или молча унести её с диска». Теперь есть третий исход — писать
 /// весь список, а полноту спрашивать у текущей карточки (`Cfg::validate`), —
 /// и он проверяется с двух концов: отказа нет, и соседняя карточка цела на
@@ -866,8 +863,8 @@ fn a_half_filled_neighbour_neither_refuses_the_save_nor_disappears() {
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
         ui_of(cx).cfg = cfg::cfg_with(&["Buh", "Ромашка"]);
         // Так выглядит дописанный руками блок: имя есть, поля ещё не заполнены.
-        ui_of(cx).cfg.connections[1].base_path = String::new();
-        ui_of(cx).cfg.connections[1].project = String::new();
+        ui_of(cx).cfg.cards[1].base_path = String::new();
+        ui_of(cx).cfg.cards[1].project = String::new();
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
 
@@ -909,7 +906,7 @@ fn saving_one_card_leaves_an_unreadable_password_of_another_untouched() {
         // пустое поле у чужой карточки и её имя в списке непрочитанных.
         let kit = ui_of(cx).kit.clone();
         ui_of(cx).cfg = Cfg::load_unchecked_with(&kit, &local).unwrap();
-        assert_eq!(ui_of(cx).cfg.connections[1].db_password, "", "фикстура: пароль чужой карточки не открылся");
+        assert_eq!(ui_of(cx).cfg.cards[1].db_password, "", "фикстура: пароль чужой карточки не открылся");
         assert!(!ui_of(cx).cfg.undecryptable.is_empty(), "фикстура: загрузка обязана назвать непрочитанное поле");
 
         let host = ui_of(cx).cfg.current().clone();
@@ -949,7 +946,7 @@ fn an_empty_name_is_refused_with_words() {
 fn a_name_already_taken_is_refused_and_touches_nothing() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -979,9 +976,9 @@ fn a_name_already_taken_is_refused_and_touches_nothing() {
 #[test]
 fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
     in_app(|cx| {
-        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.cards.clear();
         ui_of(cx).cfg.current = String::new();
-        let made = add_connection(ui_of(cx), "accept").unwrap();
+        let made = add_card(ui_of(cx), "accept").unwrap();
 
         rename(ui_of(cx), &made, "Бухгалтерия").unwrap();
 
@@ -1001,7 +998,7 @@ fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
 /// человек не нажал ни «Выдать код», ни профиль. Теперь создатель у записи — «Сохранить», и запись есть у всякой сохранённой
 /// карточки с базой здесь.
 ///
-/// Свежая карточка (`add_connection`) записи ещё НЕ получает: у неё нет каталога базы, и база без каталога — не база. Запись
+/// Свежая карточка (`add_card`) записи ещё НЕ получает: у неё нет каталога базы, и база без каталога — не база. Запись
 /// рождается первым «Сохранить», которое каталог и приносит.
 ///
 /// Поля записи читаются текстом файла, а не книгой: состав записей наружу книга не отдаёт
@@ -1009,9 +1006,9 @@ fn a_freshly_created_card_can_be_given_a_name_before_its_fields_are_filled() {
 #[test]
 fn a_fresh_card_gets_its_base_record_on_save() {
     in_app(|cx| {
-        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.cards.clear();
         ui_of(cx).cfg.current = String::new();
-        let made = add_connection(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
+        let made = add_card(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
         let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
         let state = ui_of(cx).kit.state().to_path_buf();
         assert!(
@@ -1038,9 +1035,9 @@ fn a_fresh_card_gets_its_base_record_on_save() {
 #[test]
 fn renaming_a_saved_card_renames_its_base_record_and_keeps_the_number() {
     in_app(|cx| {
-        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.cards.clear();
         ui_of(cx).cfg.current = String::new();
-        let made = add_connection(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
+        let made = add_card(ui_of(cx), crate::gui::link::BASE_HERE_ANSWER).unwrap();
         let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
         let mut host = ui_of(cx).cfg.by_name(&made).unwrap().clone();
         host.base_path = "C:\\Bases\\Buh".into();
@@ -1062,9 +1059,9 @@ fn renaming_a_saved_card_renames_its_base_record_and_keeps_the_number() {
 #[test]
 fn a_card_with_the_base_elsewhere_gets_no_record_on_save() {
     in_app(|cx| {
-        ui_of(cx).cfg.connections.clear();
+        ui_of(cx).cfg.cards.clear();
         ui_of(cx).cfg.current = String::new();
-        let made = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
+        let made = add_card(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
         let key = ui_of(cx).cfg.by_name(&made).unwrap().id();
         let host = ui_of(cx).cfg.by_name(&made).unwrap().clone();
         save_host(cx, host).unwrap();
@@ -1086,7 +1083,7 @@ fn renaming_still_obeys_the_rules_of_the_list() {
     // Две карточки к ОДНОЙ базе — запрет учебной лицензии.
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current });
+        ui_of(cx).cfg.cards.push(Card { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current });
         with_params_file(ui_of(cx));
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
@@ -1100,7 +1097,7 @@ fn renaming_still_obeys_the_rules_of_the_list() {
     // переименование отказало бы раньше, за одну базу на двоих.
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Buh\\inner".into(),
@@ -1116,7 +1113,7 @@ fn renaming_still_obeys_the_rules_of_the_list() {
 /// её имя: собственный блок и корневой `current` — иначе файл остался бы со
 /// ссылкой на имя, которого в списке больше нет.
 #[test]
-fn renaming_the_current_connection_rewrites_both_the_block_and_the_root_current() {
+fn renaming_the_current_card_rewrites_both_the_block_and_the_root_current() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
         rename(ui_of(cx), "Buh", "Ромашка").unwrap();
@@ -1189,10 +1186,10 @@ fn renaming_a_card_that_does_not_exist_is_refused_even_when_the_names_match() {
 /// задача 2): корневой `current` трогать не должно, а переименованная
 /// карточка переживает запись со своими полями.
 #[test]
-fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
+fn renaming_a_card_that_is_not_current_leaves_the_root_current_alone() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1201,7 +1198,7 @@ fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
         with_params_file(ui_of(cx));
         rename(ui_of(cx), "Ромашка", "Василёк").unwrap();
         assert_eq!(ui_of(cx).cfg.current, "Buh", "текущим осталось прежнее соединение");
-        let renamed = ui_of(cx).cfg.connections.iter().find(|c| c.name == "Василёк").expect("карточка переименована в памяти");
+        let renamed = ui_of(cx).cfg.cards.iter().find(|c| c.name == "Василёк").expect("карточка переименована в памяти");
         assert_eq!(renamed.base_path, "C:\\Bases\\Ромашка", "поля карточки не тронуты, тронуто только имя");
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert!(text.contains("current = \"Buh\""), "{text}");
@@ -1229,7 +1226,7 @@ fn renaming_a_connection_that_is_not_current_leaves_the_root_current_alone() {
 fn a_new_card_inherits_no_rights() {
     in_app(|cx| {
         set_profile(cx, "Buh", "developer").expect("у прежней карточки права есть");
-        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let name = add_card(ui_of(cx), "accept").unwrap();
         let state = ui_of(cx).kit.state().to_path_buf();
         let fresh = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена").id();
         assert!(
@@ -1245,15 +1242,15 @@ fn a_new_card_inherits_no_rights() {
 fn adding_a_card_does_not_switch_the_current_base() {
     in_app(|cx| {
         let was = ui_of(cx).cfg.current().name.clone();
-        add_connection(ui_of(cx), "accept").unwrap();
+        add_card(ui_of(cx), "accept").unwrap();
         assert_eq!(ui_of(cx).cfg.current().name, was, "переключение текущей — отдельное действие человека");
     });
 }
 
-/// Первый экран продукта: список соединений ПУСТ (свежий комплект — файла
+/// Первый экран продукта: список карточек ПУСТ (свежий комплект — файла
 /// настроек нет вовсе, `disk_count == 0`), человек жмёт ответ онбординга.
 /// Решение ведущего второй волны починки: это обязано заводить карточку, а
-/// не отказывать. До правки `add_connection` спрашивал полноту полей новой
+/// не отказывать. До правки `add_card` спрашивал полноту полей новой
 /// карточки (`Cfg::validate`), а на пустом списке она же становится ТЕКУЩЕЙ
 /// (`Cfg::current()` отдаёт первую при пустом корневом `current`) — и первое
 /// нажатие в жизни программы отвечало «base_path — путь к базе или
@@ -1268,11 +1265,11 @@ fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
     {
         let answer = crate::gui::link::BASE_THERE_ANSWER;
         let mut ui = Ui::for_test();
-        ui.cfg.connections.clear();
+        ui.cfg.cards.clear();
         ui.cfg.current = String::new();
         assert!(!ui.kit.state_path(cfg::FILE).exists(), "свежий комплект: файла настроек нет вовсе");
 
-        let name = add_connection(&mut ui, answer).unwrap();
+        let name = add_card(&mut ui, answer).unwrap();
 
         assert!(!ui.cfg.by_name(&name).expect("карточка в памяти").base_is_here(), "ответ лёг на ось карточки");
         let written = std::fs::read_to_string(ui.kit.state_path(cfg::FILE)).expect("и на диске");
@@ -1289,7 +1286,7 @@ fn an_onboarding_answer_on_an_empty_list_creates_the_first_card() {
 /// починен был один из пары, наш старейший разряд. Теперь обе зовут один отказ (`cfg::refuse_to_print_over_the_file`), и проба
 /// стоит у ВТОРОЙ: у первой свои круги в `cfg`.
 ///
-/// Круг целиком: запрет дописан рукой в файл → «Новое соединение» → отказ словами, называющий место → **файл не тронут ни на байт**
+/// Круг целиком: запрет дописан рукой в файл → «Новая карточка» → отказ словами, называющий место → **файл не тронут ни на байт**
 /// и новой карточки в памяти не появилось. Последние два шага и есть вся проба: отказ, после которого карточка всё-таки заведена,
 /// не стоит ничего.
 #[test]
@@ -1300,16 +1297,16 @@ fn creating_a_card_does_not_erase_a_prohibition_either() {
         let host = ui_of(cx).cfg.current().clone();
         save_host(cx, host).unwrap();
         let was = std::fs::read_to_string(&path).unwrap();
-        let before = ui_of(cx).cfg.connections.len();
+        let before = ui_of(cx).cfg.cards.len();
 
         // Человек дописал запрет руками, пока окно открыто.
         let on_disk = format!("write = \"read_only\"\n{was}");
         std::fs::write(&path, &on_disk).unwrap();
 
-        let err = add_connection(ui_of(cx), "accept").expect_err("печать стёрла бы запрет — карточке тут не завестись");
+        let err = add_card(ui_of(cx), "accept").expect_err("печать стёрла бы запрет — карточке тут не завестись");
         assert!(err.contains("в корне"), "отказ называет место, которое править: {err}");
         assert!(std::fs::read_to_string(&path).unwrap() == on_disk, "файл не тронут ни на байт");
-        assert_eq!(ui_of(cx).cfg.connections.len(), before, "и в памяти карточки не прибавилось");
+        assert_eq!(ui_of(cx).cfg.cards.len(), before, "и в памяти карточки не прибавилось");
     });
 }
 
@@ -1323,12 +1320,12 @@ fn creating_a_card_does_not_erase_a_prohibition_either() {
 #[test]
 fn creating_a_card_still_obeys_the_rules_of_the_list() {
     // Та же база у двух карточек — запрет учебной лицензии (одна база, одно
-    // соединение).
+    // карточка).
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        let twin = Connection { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current };
-        ui_of(cx).cfg.connections.push(twin);
-        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        let twin = Card { name: "Ромашка".into(), project: "C:\\proj\\Ромашка".into(), ..current };
+        ui_of(cx).cfg.cards.push(twin);
+        let err = add_card(ui_of(cx), "accept").unwrap_err();
         assert!(err.contains("одна база, одно соединение"), "{err}");
     });
 
@@ -1337,15 +1334,15 @@ fn creating_a_card_still_obeys_the_rules_of_the_list() {
     // отказала бы раньше, уже за повтор имени.
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        let twin = Connection { name: "Ромашка".into(), base_path: "C:\\Bases\\Ромашка".into(), ..current };
-        ui_of(cx).cfg.connections.push(twin);
-        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        let twin = Card { name: "Ромашка".into(), base_path: "C:\\Bases\\Ромашка".into(), ..current };
+        ui_of(cx).cfg.cards.push(twin);
+        let err = add_card(ui_of(cx), "accept").unwrap_err();
         assert!(err.contains("папка принадлежит одному соединению"), "{err}");
     });
 }
 
 /// Ответ человека на вопрос «База и агенты» (`link::topology_answers`) ложится на ось заводимой карточки — и на диск той же
-/// записью. До 6.4 вопрос был о второй стороне, и до правки 9.11 `add_connection` оставлял ось умолчанием — первый же экран после
+/// записью. До 6.4 вопрос был о второй стороне, и до правки 9.11 `add_card` оставлял ось умолчанием — первый же экран после
 /// ответа противоречил ответу (замер на живом окне 9.11). Ответ берётся из словаря, а не литералом: это ровно то, что человек
 /// нажмёт в меню.
 ///
@@ -1355,9 +1352,9 @@ fn creating_a_card_still_obeys_the_rules_of_the_list() {
 fn the_answer_about_the_base_creates_a_card_with_the_base_where_it_was_said() {
     in_app(|cx| {
         for (label, answer) in crate::gui::link::topology_answers() {
-            ui_of(cx).cfg.connections.clear();
+            ui_of(cx).cfg.cards.clear();
             ui_of(cx).cfg.current = String::new();
-            let name = add_connection(ui_of(cx), answer).unwrap();
+            let name = add_card(ui_of(cx), answer).unwrap();
             let card = ui_of(cx).cfg.by_name(&name).expect("карточка добавлена");
             let here = answer == crate::gui::link::BASE_HERE_ANSWER;
             assert_eq!(card.base_is_here(), here, "«{label}»: место базы карточки — то, что человек ответил");
@@ -1372,7 +1369,7 @@ fn the_answer_about_the_base_creates_a_card_with_the_base_where_it_was_said() {
 #[test]
 fn an_empty_base_path_names_the_card_by_number() {
     in_app(|cx| {
-        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let name = add_card(ui_of(cx), "accept").unwrap();
         assert_eq!(name, "Информационная база 1");
     });
 }
@@ -1388,13 +1385,13 @@ fn a_name_taken_only_on_disk_is_skipped_too() {
     in_app(|cx| {
         with_params_file(ui_of(cx)); // на диске — только "Buh"
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
-        let hand = Connection { name: "Информационная база 1".into(), ..Connection::default() };
+        let hand = Card { name: "Информационная база 1".into(), ..Card::default() };
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let mut text = std::fs::read_to_string(&path).unwrap();
-        text.push_str(&cfg::connection_block(&hand, &store).unwrap());
+        text.push_str(&cfg::card_block(&hand, &store).unwrap());
         std::fs::write(&path, &text).unwrap();
 
-        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let name = add_card(ui_of(cx), "accept").unwrap();
         // `cfg::default_name` отделяет хвостовой номер занятого «Информационная база 1»
         // от базового имени и наращивает ЕГО — «… база 2», а не «… база 1 2» (то же
         // правило, что у двух одноимённых баз, применённое к собственному номеру
@@ -1413,13 +1410,13 @@ fn adding_a_card_appends_one_block_and_leaves_the_rest_byte_for_byte() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let name = add_card(ui_of(cx), "accept").unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.starts_with(&before), "прежний текст файла обязан остаться дословно впереди:\n{after}");
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 2, "{after}");
         assert_eq!(common::toml_render::get_in(&after, cfg::CONNECTION, 1, "name").as_deref(), Some(name.as_str()), "{after}");
-        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "новая карточка попала и в память");
+        assert_eq!(ui_of(cx).cfg.cards.len(), 2, "новая карточка попала и в память");
     });
 }
 
@@ -1430,18 +1427,18 @@ fn adding_a_card_appends_one_block_and_leaves_the_rest_byte_for_byte() {
 fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
     in_app(|cx| {
         assert!(!ui_of(cx).kit.state_path(cfg::FILE).exists());
-        let name = add_connection(ui_of(cx), "accept").unwrap();
+        let name = add_card(ui_of(cx), "accept").unwrap();
         let text = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert_eq!(common::toml_render::count(&text, cfg::CONNECTION), 2, "{text}");
         let back: Cfg = toml::from_str(&text).expect("файл разбирается");
-        assert!(back.connections.iter().any(|c| c.name == name));
+        assert!(back.cards.iter().any(|c| c.name == name));
         assert_eq!(back.current, ui_of(cx).cfg.current, "текущее соединение не сменилось");
     });
 }
 
-/// Круг починки 1, Critical ревью: `add_connection` на файле без блоков
+/// Круг починки 1, Critical ревью: `add_card` на файле без блоков
 /// `[[connection]]` печатает список целиком из памяти. Если пароль
-/// какого-то соединения не расшифровался на этой машине, он лежит в памяти
+/// какого-то карточки не расшифровался на этой машине, он лежит в памяти
 /// ПУСТОЙ строкой (`ui.cfg.undecryptable` называет поле) — наивная печать
 /// записала бы это пустое поле на диск поверх настоящего шифртекста,
 /// безвозвратно и молча. Отказ обязан сработать ДО какой-либо записи, и
@@ -1459,14 +1456,14 @@ fn adding_a_card_before_the_first_save_writes_a_fresh_file() {
 ///
 /// «Обратный ход» (проверен руками при подготовке задачи, см. отчёт): без
 /// защиты (`if !ui.cfg.undecryptable.is_empty() { return Err(..) }` в
-/// `add_connection`) этот тест падает на первой строке — `unwrap_err()`
-/// паникует на `Ok("Соединение 1")`, потому что добавление молча
+/// `add_card`) этот тест падает на первой строке — `unwrap_err()`
+/// паникует на `Ok("Карточка 1")`, потому что добавление молча
 /// проходит — а прежний шифртекст на диске в этот момент уже заменён
 /// пустым полем (`store.seal("db_password", "")` отдаёт пустую строку как
 /// есть, и она ушла на диск поверх настоящего шифртекста): ровно та потеря
 /// пароля, против которой писан круг починки.
 #[test]
-fn add_connection_refuses_instead_of_wiping_an_unreadable_password_when_disk_has_no_blocks_yet() {
+fn add_card_refuses_instead_of_wiping_an_unreadable_password_when_disk_has_no_blocks_yet() {
     in_app(|cx| {
         let store = crate::secrets::Store::file(ui_of(cx).kit.state());
         let name = ui_of(cx).cfg.current().name.clone();
@@ -1481,7 +1478,7 @@ fn add_connection_refuses_instead_of_wiping_an_unreadable_password_when_disk_has
         ui_of(cx).cfg.current_mut().db_password = String::new();
         ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new(&name, "db_password")];
 
-        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        let err = add_card(ui_of(cx), "accept").unwrap_err();
         assert!(err.contains(&name) && err.contains("пароль"), "{err}");
 
         let after = std::fs::read_to_string(&path).unwrap();
@@ -1494,14 +1491,14 @@ fn add_connection_refuses_instead_of_wiping_an_unreadable_password_when_disk_has
 /// читаться во множественном числе целиком (существительное, глагол,
 /// местоимение и хвост «введите пароли заново» — Minor 1 того же круга).
 /// Причина взята из `cfg::undecryptable_reason(true)` ДИНАМИЧЕСКИ, а не
-/// переписана в тесте своим литералом: если `add_connection` однажды
+/// переписана в тесте своим литералом: если `add_card` однажды
 /// перестанет звать общую функцию и вернёт собственную копию слов, этот
 /// тест поймает расхождение сам, без переписывания руками — ровно то, чего
 /// не хватало до этого круга (`cfg::UNDECRYPTABLE_REASON` раньше была
 /// фразой целиком в единственном числе, и множественная ветка несла свой,
 /// отдельный литерал, за которым никто не следил).
 #[test]
-fn add_connection_refuses_with_a_number_agreeing_reason_for_several_unreadable_cards() {
+fn add_card_refuses_with_a_number_agreeing_reason_for_several_unreadable_cards() {
     in_app(|cx| {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = "# правка руками, блока [[connection]] тут пока нет\n";
@@ -1512,7 +1509,7 @@ fn add_connection_refuses_with_a_number_agreeing_reason_for_several_unreadable_c
         ui_of(cx).cfg.undecryptable =
             vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
 
-        let err = add_connection(ui_of(cx), "accept").unwrap_err();
+        let err = add_card(ui_of(cx), "accept").unwrap_err();
         assert!(err.contains(&cfg::undecryptable_reason(true)), "{err}");
         assert!(err.contains("карточек") && err.contains("их в окне"), "{err}");
         assert!(err.contains("введите пароли заново"), "хвост рассогласован числом: {err}");
@@ -1537,7 +1534,7 @@ fn a_name_already_on_disk_but_not_in_memory_is_refused_and_touches_nothing() {
         // — ui_of(cx).cfg о нём ничего не знает.
         let current = ui_of(cx).cfg.current().clone();
         let mut hand = ui_of(cx).cfg.clone();
-        hand.connections.push(Connection {
+        hand.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1557,10 +1554,10 @@ fn a_name_already_on_disk_but_not_in_memory_is_refused_and_touches_nothing() {
 /// над списком, задачи 4 и 5) — иначе человек не поймёт, почему агент вдруг
 /// отвечает из другой базы.
 #[test]
-fn switching_the_current_connection_says_so_in_the_log() {
+fn switching_the_current_card_says_so_in_the_log() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1587,7 +1584,7 @@ fn switching_the_current_connection_says_so_in_the_log() {
 /// значок, подъём заново) — работа ВЫЗЫВАЮЩЕГО (`gui::tray::request_connect_agents`
 /// / `apply_connect_agents`), а не этой функции: до круга починки 2 его не
 /// было вовсе, и сеанс оставался поднятым с параметрами ПРЕЖНЕГО текущего
-/// соединения — другая база, другой логин, другой транспорт, агент молча
+/// карточки — другая база, другой логин, другой транспорт, агент молча
 /// отвечал не из той базы, которую показывает окно. Тест фиксирует саму
 /// границу прямо здесь, а не только в комментарии: ни сеанс, ни замок
 /// `save::connect_agents` сама не трогает.
@@ -1595,7 +1592,7 @@ fn switching_the_current_connection_says_so_in_the_log() {
 fn connect_agents_alone_does_not_touch_the_session_or_the_gate() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1616,15 +1613,15 @@ fn connect_agents_alone_does_not_touch_the_session_or_the_gate() {
     });
 }
 
-/// Review Focus плана, задача 6: переключение текущей на соединение, у
+/// Review Focus плана, задача 6: переключение текущей на карточка, у
 /// которого база на той стороне (`base_here = false`), — путь к базе пустой
-/// там законно (снятый замок `Connection::validate`), и это не повод
+/// там законно (снятый замок `Card::validate`), и это не повод
 /// запирать окно.
 #[test]
-fn switching_to_a_connection_whose_base_is_elsewhere_is_not_locked() {
+fn switching_to_a_card_whose_base_is_elsewhere_is_not_locked() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_here: false,
             base_path: String::new(),
@@ -1656,7 +1653,7 @@ fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
 
 /// Отложенная мелочь задачи 6 прошлой ветки (`2026-11-03-interface`):
 /// карточка существует по имени, но её собственные поля не проходят
-/// `Connection::validate` (слово из тех, что опечатка руками в файле могла
+/// `Card::validate` (слово из тех, что опечатка руками в файле могла
 /// внести, пока окно открыто) — переключение на такую карточку обязано
 /// отказать словами, а не сделать поломанную карточку текущей. Симметрично
 /// `a_broken_neighbour_does_not_refuse_the_current_card_but_refuses_when_it_becomes_current`
@@ -1665,7 +1662,7 @@ fn switching_to_an_unknown_name_is_refused_and_touches_nothing() {
 fn switching_to_an_invalid_card_is_refused_with_words() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1695,7 +1692,7 @@ fn switching_to_an_invalid_card_is_refused_with_words() {
 fn changing_one_cards_profile_leaves_the_others_and_the_folders_alone() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1732,7 +1729,7 @@ fn changing_one_cards_profile_leaves_the_others_and_the_folders_alone() {
 fn a_folder_conflict_with_a_neighbour_does_not_block_changing_the_profile() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: current.project.clone(), // та же папка, что у «Buh» — конфликт
@@ -1771,7 +1768,7 @@ fn an_unknown_profile_refuses_and_grants_nothing() {
 
 /// Critical круга починки 1 задачи 14. Форма карточки (`panel::host_of`)
 /// ВСЕГДА говорит «база здесь» и отдаёт пустыми поля, которых карточка не
-/// показывает (`panel::shown_fields`), а `save_host` заменяет соединение
+/// показывает (`panel::shown_fields`), а `save_host` заменяет карточка
 /// целиком. Без переноса топологии и непоказанных полей карточка «база на
 /// той стороне» получала одно из двух: отказ `validate()` про поле, которого
 /// на экране НЕТ, или молчаливый переворот топологии в «база здесь» вместе с
@@ -1790,11 +1787,11 @@ fn a_card_whose_base_is_elsewhere_keeps_its_topology_and_gets_no_base_path() {
         with_params_file(ui_of(cx));
         // Форма такой карточки: показана одна папка, всё прочее `host_of`
         // отдаёт пустым — а в поле «База» лежит путь от ранее открытой карточки.
-        let form = Connection {
+        let form = Card {
             base_here: true,
             base_path: "C:\\Bases\\Чужая".into(),
             project: ui_of(cx).cfg.current().project.clone(),
-            ..Connection::default()
+            ..Card::default()
         };
         save_host(cx, form).unwrap();
 
@@ -1847,7 +1844,7 @@ fn switching_the_base_here_keeps_the_partner_and_says_nothing() {
 
 /// `set_base_here` пишет ОДИН ключ (`base_here`) именованной карточки, и
 /// состав полей (`panel::shown_fields`) обязан поменяться сразу — брифа
-/// задачи 16: «перечитай соединение после записи, а не держи старое».
+/// задачи 16: «перечитай карточка после записи, а не держи старое».
 #[test]
 fn switching_the_topology_changes_which_fields_the_card_shows() {
     in_app(|cx| {
@@ -1866,7 +1863,7 @@ fn switching_the_topology_changes_which_fields_the_card_shows() {
 fn switching_the_topology_back_restores_the_base_fields_and_leaves_the_neighbour() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -1893,7 +1890,7 @@ fn switching_the_topology_back_restores_the_base_fields_and_leaves_the_neighbour
 /// профиля в памяти не меняет.
 ///
 /// Решение владельца 23.11 отменило само правило: полнота — вопрос ДЕЙСТВИЯ,
-/// а не записи (`Connection::validate`, её докстрока). Отказ доставался
+/// а не записи (`Card::validate`, её докстрока). Отказ доставался
 /// человеку, который всего лишь выбирал профиль в списке посреди настройки,
 /// и называл поле именем, исчезающим в тот же миг, когда требование будет
 /// выполнено («Папка документов» → «Папка исходников»).
@@ -1922,8 +1919,8 @@ fn the_developer_profile_is_written_even_while_the_sources_folder_is_empty() {
 /// неполной — именно этот щелчок и открывает поля, которыми её дополняют
 /// (правка 2 повторного ревью волны, решение ведущего). С 23.11 это уже не
 /// исключение для одной оси, а общее правило всех писателей: записи полнота
-/// не указ (решение владельца, довод у `Connection::validate`), и своей
-/// оговорки в `breaks_connection` этой оси больше не нужно.
+/// не указ (решение владельца, довод у `Card::validate`), и своей
+/// оговорки в `breaks_card` этой оси больше не нужно.
 ///
 /// **Этот тест — переписанный**, и прежде он держал обратное правило:
 /// назывался `saying_the_base_is_here_with_no_base_path_is_refused_before_the_write`
@@ -1981,7 +1978,7 @@ fn saying_the_base_is_here_always_works_because_it_is_what_opens_the_base_fields
 #[test]
 fn a_fresh_card_with_empty_fields_still_switches() {
     in_app(|cx| {
-        let fresh = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
+        let fresh = add_card(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
         assert!(ui_of(cx).cfg.by_name(&fresh).unwrap().validate().is_ok(), "пустые поля свежей карточки — не негодность");
 
         set_profile(cx, &fresh, "developer").unwrap();
@@ -1995,7 +1992,7 @@ fn a_fresh_card_with_empty_fields_still_switches() {
 }
 
 /// «Уже негодная карточка переключателю не укор» — вторая половина правила
-/// `breaks_connection`, и с 23.11 единственная, которую можно замерить:
+/// `breaks_card`, и с 23.11 единственная, которую можно замерить:
 /// негодное значение приходит правкой файла руками (окно такого не рождает —
 /// все ответы карточки выбираются из её же списков). Человек, щёлкнувший
 /// переключателем, чужой опечатки не вносил, и отказывать ему за неё значило
@@ -2052,7 +2049,7 @@ fn changing_the_profile_tells_the_live_session_to_rebuild() {
 fn granting_rights_on_another_card_does_not_disturb_the_live_session() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2089,7 +2086,7 @@ fn granting_rights_on_another_card_does_not_disturb_the_live_session() {
 fn deleting_the_current_card_is_refused_while_other_cards_exist() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2118,7 +2115,7 @@ fn deleting_the_only_card_is_allowed_even_though_it_is_current() {
 fn deleting_anything_is_refused_while_an_operation_is_running() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2143,7 +2140,7 @@ fn deleting_anything_is_refused_while_an_operation_is_running() {
 }
 
 /// Карточки с этим именем нет ни в списке, ни на диске — отказ называет имя,
-/// тем же приёмом, что и остальные писатели (`connection_named`).
+/// тем же приёмом, что и остальные писатели (`card_named`).
 #[test]
 fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
     let ui = Ui::for_test();
@@ -2154,7 +2151,7 @@ fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
 
 /// Important 3 ревью круга починки 1: пустой корневой `current` — законный
 /// вид файла (блоки без строки `current` в корне), и тогда текущее — первое
-/// соединение списка (`Cfg::current()`), а НЕ «карточки с именем „“». Сравнение
+/// карточка списка (`Cfg::current()`), а НЕ «карточки с именем „“». Сравнение
 /// `ui.cfg.current == name` этого не видело бы и молча пропускало бы
 /// предусловие «карточка текущая, а рядом есть другие» ровно в этом законном
 /// виде файла — удаление первой (фактически текущей, с живым сеансом)
@@ -2163,7 +2160,7 @@ fn deleting_a_card_that_is_not_in_the_list_is_refused_by_name() {
 fn deleting_the_first_card_is_blocked_when_the_root_current_is_legitimately_empty() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2191,7 +2188,7 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
         let staying_password =
             common::toml_render::get_in(&before, cfg::CONNECTION, 0, "db_password").expect("у оставшейся карточки есть пароль");
 
-        delete_connection(cx, "Ромашка").unwrap();
+        delete_card(cx, "Ромашка").unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "блок удалённой карточки ушёл:\n{after}");
@@ -2201,7 +2198,7 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
             Some(staying_password.as_str()),
             "шифртекст оставшейся карточки не тронут ни байтом:\n{after}"
         );
-        assert_eq!(ui_of(cx).cfg.connections.len(), 1);
+        assert_eq!(ui_of(cx).cfg.cards.len(), 1);
         assert!(ui_of(cx).cfg.by_name("Ромашка").is_none(), "и в памяти карточки больше нет");
         assert_eq!(ui_of(cx).cfg.current, "Buh", "удалили не текущую — текущее соединение не тронуто");
         assert!(
@@ -2220,16 +2217,16 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
 /// `cfg::remove_named` корневой `current` нарочно не трогает (её докстрока) —
 /// решение, что станет текущим, за вызывающим, и здесь оно одно: «никого».
 #[test]
-fn deleting_the_only_card_leaves_a_file_with_no_connections_and_an_empty_current() {
+fn deleting_the_only_card_leaves_a_file_with_no_cards_and_an_empty_current() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "блоков не осталось:\n{after}");
         assert!(after.contains("current = \"\""), "{after}");
-        assert!(ui_of(cx).cfg.connections.is_empty(), "и в памяти список пуст");
+        assert!(ui_of(cx).cfg.cards.is_empty(), "и в памяти список пуст");
         assert_eq!(ui_of(cx).cfg.current, "");
     });
 }
@@ -2246,7 +2243,7 @@ fn deleting_the_only_card_leaves_a_file_with_no_connections_and_an_empty_current
 /// поэтому здесь измеряется, а не угадывается, что ответит настоящая
 /// попытка на этой машине (приём, уже живущий в
 /// `ops_host::tests::leaving_stops_our_own_httpd_and_never_someone_elses`), и
-/// проверяется согласие этого ответа с решением `delete_connection` —
+/// проверяется согласие этого ответа с решением `delete_card` —
 /// включая то, что отказ не меняет НИ файл, НИ память, НИ признак.
 #[test]
 fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
@@ -2258,14 +2255,14 @@ fn deleting_the_only_card_refuses_when_its_own_publication_cannot_be_stopped() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let result = delete_connection(cx, "Buh");
+        let result = delete_card(cx, "Buh");
 
         match probe {
             Err(_) => {
                 let err = result.unwrap_err();
                 assert!(err.contains("HTTP-сервис"), "{err}");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
-                assert_eq!(ui_of(cx).cfg.connections.len(), 1, "и в памяти карточка на месте");
+                assert_eq!(ui_of(cx).cfg.cards.len(), 1, "и в памяти карточка на месте");
                 assert!(conn(cx).raised_publication, "признак остаётся — повторит выключение или выход, пока настройки целы");
             }
             Ok(true) => {
@@ -2294,7 +2291,7 @@ fn deleting_the_only_card_still_succeeds_when_the_publication_is_not_ours() {
         with_params_file(ui_of(cx));
         conn_of(cx, |d| d.raised_publication = true);
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(ui_of(cx).kit.state_path(cfg::FILE)).unwrap();
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 0, "{after}");
@@ -2316,7 +2313,7 @@ fn deleting_the_only_card_skips_the_cleanup_when_we_never_raised_a_publication()
         with_params_file(ui_of(cx));
         conn_of(cx, |d| d.raised_publication = false);
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         assert!(!journal_lines(cx).iter().any(|l| l.text.contains("HTTP-сервис")), "гасить нечего — молчим: {:?}", journal_lines(cx));
     });
@@ -2327,7 +2324,7 @@ fn deleting_the_only_card_skips_the_cleanup_when_we_never_raised_a_publication()
 /// что у соседей (`save_host` чистит свои, `rename` везёт их за новым
 /// именем). Без этого комплект с чужой машины вёл человека в тупик:
 /// пароль единственной карточки не открылся, карточку удалили, окно
-/// показало онбординг, человек нажал ответ — и `add_connection` отказал
+/// показало онбординг, человек нажал ответ — и `add_card` отказал
 /// словами «у карточки «Buh» пароль зашифрован… — откройте её в окне и
 /// введите заново» про карточку, которой больше нет и открыть которую
 /// негде. Онбординг был тупиком.
@@ -2337,17 +2334,17 @@ fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
         with_params_file(ui_of(cx));
         ui_of(cx).cfg.undecryptable = vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Buh", "db_password")];
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         assert!(ui_of(cx).cfg.undecryptable.is_empty(), "находки удалённой карточки сняты: {:?}", ui_of(cx).cfg.undecryptable);
         // И онбординг на опустевшем списке больше не тупик: ответ заводит
         // карточку. Здесь лечилось ДВА барьера подряд — снятая выше находка
-        // (`add_connection`, ветвь `disk_count == 0`, отказывала словами про
+        // (`add_card`, ветвь `disk_count == 0`, отказывала словами про
         // карточку, которой уже нет) и полнота полей новой карточки: она
         // становится текущей на пустом списке, и `Cfg::validate` отказывал про
         // `base_path`. Второй лечит `validate_list` (решение ведущего, вторая
         // волна) — заведение карточки спрашивает только правила списка.
-        let fresh = add_connection(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
+        let fresh = add_card(ui_of(cx), crate::gui::link::BASE_THERE_ANSWER).unwrap();
         assert!(!ui_of(cx).cfg.by_name(&fresh).expect("карточка заведена").base_is_here());
     });
 }
@@ -2359,7 +2356,7 @@ fn deleting_a_card_takes_its_unreadable_secrets_with_it() {
 fn deleting_a_card_leaves_the_neighbours_unreadable_secrets_alone() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2369,7 +2366,7 @@ fn deleting_a_card_leaves_the_neighbours_unreadable_secrets_alone() {
         ui_of(cx).cfg.undecryptable =
             vec![cfg::Undecryptable::new("Buh", "db_password"), cfg::Undecryptable::new("Ромашка", "db_password")];
 
-        delete_connection(cx, "Ромашка").unwrap();
+        delete_card(cx, "Ромашка").unwrap();
 
         assert_eq!(ui_of(cx).cfg.undecryptable, vec![cfg::Undecryptable::new("Buh", "db_password")]);
     });
@@ -2383,14 +2380,14 @@ fn deleting_a_card_leaves_the_neighbours_unreadable_secrets_alone() {
 #[test]
 #[should_panic(expected = "apply_parsed")]
 fn a_key_parsed_but_not_applied_panics_instead_of_silently_missing() {
-    let mut c = Connection::default();
+    let mut c = Card::default();
     apply_parsed(&mut c, "седьмой_ключ", &KeyValue::Str("что-нибудь".into()));
 }
 
 /// Minor 7 ревью круга починки 1 (решение ведущего): «последняя карточка»
 /// для правки корневого `current` в ФАЙЛЕ решается по тексту, который
 /// сейчас пишем (`toml_render::count` после `remove_named`), а не по списку
-/// в памяти (`is_last_connection` — он про предусловие, про то, что видит
+/// в памяти (`is_last_card` — он про предусловие, про то, что видит
 /// человек в окне). Здесь в памяти известна только «Buh» (значит,
 /// предусловие это пропускает как «последнюю»), но в файле на диске уже
 /// лежит ВТОРОЙ блок, дописанный рукой после загрузки и `ui.cfg` неизвестный
@@ -2403,16 +2400,16 @@ fn deleting_the_last_known_card_does_not_blank_current_when_a_hand_added_block_r
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let current = ui_of(cx).cfg.current().clone();
         let mut hand = ui_of(cx).cfg.clone();
-        hand.connections.push(Connection {
+        hand.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
             ..current
         });
         std::fs::write(&path, hand.render(&store).unwrap()).unwrap();
-        assert!(is_last_connection(ui_of(cx)), "в памяти известна только «Buh» — предусловие её видит последней");
+        assert!(is_last_card(ui_of(cx)), "в памяти известна только «Buh» — предусловие её видит последней");
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(common::toml_render::count(&after, cfg::CONNECTION), 1, "рукописный блок остался на месте:\n{after}");
@@ -2427,7 +2424,7 @@ fn deleting_the_last_known_card_does_not_blank_current_when_a_hand_added_block_r
 fn a_refused_delete_leaves_the_file_byte_for_byte() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Ромашка".into(),
             project: "C:\\proj\\Ромашка".into(),
@@ -2437,11 +2434,11 @@ fn a_refused_delete_leaves_the_file_byte_for_byte() {
         let path = ui_of(cx).kit.state_path(cfg::FILE);
         let before = std::fs::read_to_string(&path).unwrap();
 
-        let err = delete_connection(cx, "Buh").unwrap_err();
+        let err = delete_card(cx, "Buh").unwrap_err();
 
         assert!(err.contains("подключите их к другой"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "отказ — файл не тронут ни байтом");
-        assert_eq!(ui_of(cx).cfg.connections.len(), 2, "и в памяти ничего не исчезло");
+        assert_eq!(ui_of(cx).cfg.cards.len(), 2, "и в памяти ничего не исчезло");
     });
 }
 
@@ -2528,7 +2525,7 @@ fn renaming_a_card_keeps_its_access_because_the_key_does_not_change() {
 fn a_card_created_in_the_window_carries_a_key_of_its_own() {
     in_app(|cx| {
         with_params_file(ui_of(cx));
-        let made = add_connection(ui_of(cx), "accept").unwrap();
+        let made = add_card(ui_of(cx), "accept").unwrap();
         let id = ui_of(cx).cfg.by_name(&made).expect("карточка заведена").id();
         assert_ne!(id, crate::cfg::CardId::from_name(&made), "заведение пишет файл — выводить ключ из имени там незачем");
         // И он закреплён на диске тем же заходом: иначе следующее чтение вывело бы ключ заново, уже из имени.
@@ -2560,7 +2557,7 @@ fn a_freed_name_taken_by_a_new_card_does_not_inherit_its_enrolments() {
         let (party, _) = access_of(ui_of(cx), "Buh");
 
         rename(ui_of(cx), "Buh", "Ромашка").unwrap();
-        let made = add_connection(ui_of(cx), "accept").unwrap();
+        let made = add_card(ui_of(cx), "accept").unwrap();
         rename(ui_of(cx), &made, "Buh").unwrap();
 
         let fresh_id = ui_of(cx).cfg.by_name("Buh").unwrap().id();
@@ -2679,7 +2676,7 @@ fn deleting_a_card_takes_its_enrolments_and_its_partner_with_it() {
         let (_, ticket) = access_of(ui_of(cx), "Buh");
         let agent_key = crate::agentkey::Keys::open(ui_of(cx).kit.state()).unwrap().issue(&id).unwrap().key;
 
-        delete_connection(cx, "Buh").unwrap();
+        delete_card(cx, "Buh").unwrap();
 
         let book = crate::enrolled::Book::open(ui_of(cx).kit.state()).unwrap();
         assert!(book.of(&id).is_empty(), "зачисления удалённой карточки спрашивать больше нечем — они ушли с ней");
@@ -2855,7 +2852,7 @@ fn set_keys_refuses_an_unparsable_base_here_and_touches_nothing() {
 
 /// Задача 5 плана «Карточка публикации и удаление»: публикация стала полем
 /// КАРТОЧКИ, а не одним переключателем на машину (решение владельца 1.11), и
-/// пишется она у ИМЕНОВАННОГО соединения — не обязательно текущего.
+/// пишется она у ИМЕНОВАННОЙ карточки — не обязательно текущей.
 ///
 /// Тест смотрит на ОБА конца записи — на текст файла и на `ui.cfg` (Review
 /// Focus 4 задания): у `apply_parsed` есть немой catch-all `_ => {}`, и забудь
@@ -2866,7 +2863,7 @@ fn set_keys_refuses_an_unparsable_base_here_and_touches_nothing() {
 fn set_publication_writes_one_key_of_a_foreign_card() {
     in_app(|cx| {
         let current = ui_of(cx).cfg.current().clone();
-        ui_of(cx).cfg.connections.push(Connection {
+        ui_of(cx).cfg.cards.push(Card {
             name: "Ромашка".into(),
             base_path: "C:\\Bases\\Romashka".into(),
             project: "C:\\proj\\Romashka".into(),
@@ -2940,7 +2937,7 @@ fn switching_a_card_to_webserver_keeps_an_address_the_person_typed() {
 
 /// Important 1 круга починки 1 задачи 5: когда `save_host` отказал (с 23.11
 /// это негодное значение или парный запрет, а не пустое поле — довод у
-/// `cfg::Connection::validate`), в файл всё равно ложится намерение человека — и
+/// `cfg::Card::validate`), в файл всё равно ложится намерение человека — и
 /// при уходе в «публикует платформа 1С» это ПАРА ключей, а не один. До правки
 /// писался только `publication`, а выведенный нами адрес снимался лишь в
 /// памяти: на диске оставалась догадка, замок про неё молчал (поле непустое), и
@@ -2995,7 +2992,7 @@ fn set_publication_refuses_an_unknown_value_and_touches_nothing() {
 /// отсутствие, и функция даже не обязана искать карточку по имени — для
 /// пустой правки оно ей не нужно. Лучшее доказательство — ИМЯ, которого в
 /// списке нет: до починки `set_keys` сначала читала бы файл и искала бы
-/// карточку (`connection_named`), отказывая про опечатку в имени, хотя для
+/// карточку (`card_named`), отказывая про опечатку в имени, хотя для
 /// пустой правки и имя, и файл не при чём. Проверка на байт файла здесь
 /// лишь подтверждает, что отказа не произошло молча вместо успеха — главное
 /// в `.unwrap()` на неизвестном имени.
@@ -3497,7 +3494,7 @@ fn fields_of_a_card_that_is_not_the_current_one_reach_its_own_block() {
         std::fs::write(&path, ui_of(cx).cfg.render(&store).unwrap()).unwrap();
         assert_eq!(ui_of(cx).cfg.current().name, "Buh", "фикстура: правим НЕ текущую карточку");
 
-        let mut host = ui_of(cx).cfg.connections[1].clone();
+        let mut host = ui_of(cx).cfg.cards[1].clone();
         host.db_user = "Кассир".into();
         save_host(cx, host).unwrap();
 

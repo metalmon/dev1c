@@ -96,7 +96,7 @@ fn the_already_said_marks_answer_whether_anything_changed() {
     assert!(data.note_gone_keys(&["ssh_host".to_string()]));
     assert!(!data.note_gone_keys(&["ssh_host".to_string()]));
 
-    let card = crate::cfg::Connection { name: "Ромашка".into(), ..Default::default() }.id();
+    let card = crate::cfg::Card { name: "Ромашка".into(), ..Default::default() }.id();
     assert!(data.note_orphan(card.clone()), "о сиротстве этой карточки ещё не говорили");
     assert!(!data.note_orphan(card), "и второй раз не скажем");
 

@@ -780,7 +780,7 @@ pub async fn pipe_jsonrpc<S>(
     // дело дойдёт до рестарта) — свежей сборкой по `rules.rebuild`.
     let mut next_cmd = Some(cmd);
 
-    let (code, by_us, tail) = 'connection: loop {
+    let (code, by_us, tail) = 'talk: loop {
         let mut last_logged_error: Option<String> = None;
         // Добывание уже запущенного ребёнка — в своём цикле: отказ СТРАЖА
         // (команда не родилась вовсе — круг исправления 2, пункт 1, чужой
@@ -806,7 +806,7 @@ pub async fn pipe_jsonrpc<S>(
                     // Рестарт только и всегда гейтится наличием `rebuild` (см.
                     // ниже) — сюда попасть без него нельзя; но падать насмерть
                     // вместо непонятного паникующего unwrap лучше честной ошибкой.
-                    None => break 'connection (-1, false, "внутренняя ошибка: рестарт без пересборщика команды".to_string()),
+                    None => break 'talk (-1, false, "внутренняя ошибка: рестарт без пересборщика команды".to_string()),
                 },
             };
             let mut cmd = match attempt {
@@ -815,7 +815,7 @@ pub async fn pipe_jsonrpc<S>(
                     if rules.rebuild.is_none() {
                         // Единственная попытка, и повторить её нечем:
                         // разрывать соединение, не выдумывая второй шанс.
-                        break 'connection (-1, false, e);
+                        break 'talk (-1, false, e);
                     }
                     if last_logged_error.as_deref() != Some(e.as_str()) {
                         log(Event::Warn(format!("{who}: {e} — отвечаю отказом вызовам, пока не исправится")));
@@ -835,7 +835,7 @@ pub async fn pipe_jsonrpc<S>(
                     .await
                     .is_err()
                     {
-                        break 'connection (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
+                        break 'talk (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
                     }
                     continue 'acquire;
                 }
@@ -849,7 +849,7 @@ pub async fn pipe_jsonrpc<S>(
                 Ok(c) => break 'acquire (is_restart_now, c, job_now),
                 Err(e) => {
                     if rules.rebuild.is_none() {
-                        break 'connection (-1, false, format!("не удалось запустить: {e}"));
+                        break 'talk (-1, false, format!("не удалось запустить: {e}"));
                     }
                     let msg = e.to_string();
                     if last_logged_error.as_deref() != Some(msg.as_str()) {
@@ -870,7 +870,7 @@ pub async fn pipe_jsonrpc<S>(
                     .await
                     .is_err()
                     {
-                        break 'connection (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
+                        break 'talk (-1, true, "агент отключился, пока ребёнок не запускался".to_string());
                     }
                     // Следующий ребёнок никогда не видел рукопожатия, даже
                     // если первая попытка была самой первой на этом
@@ -1168,10 +1168,10 @@ pub async fn pipe_jsonrpc<S>(
                     }
                     tokio::select! {
                         n = sr.read(&mut buf) => match n {
-                            Ok(0) | Err(_) => break 'connection (-1, true, format!("агент отключился, пока {SUBJECT} был выключен")),
+                            Ok(0) | Err(_) => break 'talk (-1, true, format!("агент отключился, пока {SUBJECT} был выключен")),
                             Ok(n) => pending_frames.extend(f.push(&buf[..n])),
                         },
-                        () = crate::orphan::launcher_gone() => break 'connection (-1, true, format!("агент отключился, пока {SUBJECT} был выключен")),
+                        () = crate::orphan::launcher_gone() => break 'talk (-1, true, format!("агент отключился, пока {SUBJECT} был выключен")),
                         _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
                     }
                 }

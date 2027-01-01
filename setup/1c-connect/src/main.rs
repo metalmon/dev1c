@@ -764,7 +764,7 @@ fn connect(ctx: &Ctx) -> Result<()> {
     let _ = allow::write(&ctx.kit, true);
     let _off = OffOnExit(&ctx.kit);
     let ports = ctx.cfg.ports();
-    println!("Соединение «{}»; порт {} (доступ к 1С). Ctrl+C — отключиться.", ctx.cfg.current().name, ports.mcp);
+    println!("База «{}»; порт {} (доступ к 1С). Ctrl+C — отключиться.", ctx.cfg.current().name, ports.mcp);
     // Узел держится до конца функции, а не до конца проводки — см. докстроку `peer_wiring`.
     let requests = enroll::Requests::default();
     let (_node, wiring) = peer_wiring(ctx, &requests)?;

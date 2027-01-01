@@ -777,7 +777,7 @@ fn captions_appear_only_when_the_list_holds_more_than_one_role() {
         })
         .collect();
     // Подписей две: третья, «Всё на одной машине», снята с ключом `mode` (задача 6.4) — такой карточки больше нет.
-    assert_eq!(captions, vec!["Принимаю подключения", "Подключаюсь сам"]);
+    assert_eq!(captions, vec!["На этом компьютере", "На других компьютерах"]);
 }
 
 // **Проба про карточку с непонятным словом о том, кто кому звонит, снята вместе с четвёртой подписью списка** (задача 6.4):
@@ -853,7 +853,7 @@ fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
             _ => None,
         })
         .collect();
-    assert_eq!(captions, vec!["Подключаюсь сам"], "группа, из которой строка уехала наверх, подписи не получает: {l:?}");
+    assert_eq!(captions, vec!["На других компьютерах"], "группа, из которой строка уехала наверх, подписи не получает: {l:?}");
     for (i, e) in l.iter().enumerate() {
         if let Entry::Caption(c) = e {
             assert!(matches!(l.get(i + 1), Some(Entry::Row(_))), "подпись «{c}» висит без единой строки под собой: {l:?}");
@@ -868,8 +868,8 @@ fn a_group_whose_only_row_went_to_the_top_shows_no_caption() {
 #[test]
 fn the_two_onboarding_answers_set_the_topology() {
     let a = onboarding_answers();
-    assert_eq!(a[0], (crate::gui::panel::base_here_label(true), BASE_HERE_ANSWER), "первым — «База здесь»");
-    assert_eq!(a[1], (crate::gui::panel::base_here_label(false), BASE_THERE_ANSWER), "вторым — «База на том компьютере»");
+    assert_eq!(a[0], (crate::gui::panel::base_here_label(true), BASE_HERE_ANSWER), "первым — «База на этом компьютере»");
+    assert_eq!(a[1], (crate::gui::panel::base_here_label(false), BASE_THERE_ANSWER), "вторым — «База на другом компьютере»");
     // Значения — слова, какими `base_here` пишется точечной записью (`parse_key`): ось карточки одна, и ответ называет её.
     assert_eq!([a[0].1, a[1].1], ["true", "false"]);
 }
@@ -922,7 +922,7 @@ fn a_hanging_request_says_it_waits_and_stands_above_every_caption() {
     // ней не осталось ничего. Прежде тест требовал обратного — «её решает
     // полный список, а не то, что осталось под ней видимым», — и это
     // требование владелец отменил, увидев заголовок пустой группы на экране.
-    assert!(!l.iter().any(|e| matches!(e, Entry::Caption("Подключаюсь сам"))), "подпись опустевшей группы не показывается: {l:?}");
+    assert!(!l.iter().any(|e| matches!(e, Entry::Caption("На других компьютерах"))), "подпись опустевшей группы не показывается: {l:?}");
 }
 
 /// Отказ — исход, а не ошибка (спека зачисления, шаг пятый): он держится

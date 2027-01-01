@@ -368,9 +368,9 @@ pub fn card(progress: Option<&Running>, link: &State, base_here: bool, ready: &V
     }
     let (dot, title): (Dot, String) = match link {
         State::Off => (Dot::Off, off_title()),
-        State::Connecting => (Dot::Busy, if local { "Включаю…".into() } else { "Подключаюсь…".into() }),
+        State::Connecting => (Dot::Busy, if local { "Включаю…".into() } else { "Подключение…".into() }),
         State::Up { .. } => (Dot::Up, if local { "Доступ к 1С включён".into() } else { "Подключён".into() }),
-        State::Retrying(_) => (Dot::Busy, "Переподключаюсь".into()),
+        State::Retrying(_) => (Dot::Busy, "Повторное подключение".into()),
         // Сюда не доходит — отказ разобран выше; арм остаётся ради полноты.
         State::Failed(_) => (Dot::Down, "Не подключён".into()),
     };
@@ -1151,7 +1151,7 @@ fn nothing_to_show(facts_empty: bool, rows_empty: bool) -> Option<String> {
 /// `base_fields_note` в карточке: локального каталога у такой базы нет.
 pub fn tools_subject(cfg: &cfg::Cfg) -> String {
     if cfg.connections.is_empty() {
-        return "Соединений пока нет".to_string();
+        return "Информационных баз нет".to_string();
     }
     let c = cfg.current();
     let name = if c.name.trim().is_empty() { "Без имени" } else { c.name.trim() };
@@ -1739,8 +1739,8 @@ pub use crate::codes::{no_code_note, DIALLING_NO_CODE_NOTE};
 /// Книга допуска не прочиталась — и так и говорится. Нуля на экране здесь быть не может: «Вы ещё никому не разрешили подключаться» в этом
 /// случае значило бы «никого не зачислили» там, где просто не прочитался файл (Important повторного ревью всей ветки; та же беда, которую
 /// у себя чинила `save::reread_book`, и провод в том же случае отвечает честно — `enroll::BOOK_UNREADABLE`).
-pub const BOOK_UNREAD_NOTE: &str = "Список разрешений не прочитался — кому разрешено подключаться, здесь не видно. Что случилось, сказано \
-                                    в «Журнале».";
+pub const BOOK_UNREAD_NOTE: &str = "Список разрешений не прочитался — кому разрешено подключаться, в карточке не видно. Что случилось, \
+                                    сказано в «Журнале».";
 
 /// Итог права записи словами переехал в бек задачей 9 — тем же доводом, что и слова о выдаче кода выше: дорог к нему стало две (карточка
 /// в окне и набранный `1c-connect peers`), а сторон в нём три, и второй их свёртки быть не должно. Здесь остаётся прежнее имя, потому что
@@ -1973,7 +1973,7 @@ pub struct Dialling {
 /// Решение владельца 9.11 на живом прогоне: вопрос «Кто кому подключается?»
 /// убран совсем («так не пишут») — остаётся только факт, а отвечать на него
 /// человек решает, читая сами ответы, не вопрос над ними.
-pub const ONBOARDING_ASK: &str = "Соединений пока нет.";
+pub const ONBOARDING_ASK: &str = "Информационных баз нет.";
 
 /// Элемент тела вкладки «Связь», в порядке показа — чистый итог, без
 /// виджетов. Отрисовка по нему подставляет строки и своего не решает
@@ -2062,8 +2062,8 @@ pub fn link_body(
 /// для сделанного.
 pub fn leave_question(dirty: Dirty) -> Option<(&'static str, &'static str)> {
     (dirty != Dirty::No).then_some((
-        "Перейти на другое соединение?",
-        "Правка этого соединения не сохранена и будет потеряна. Останьтесь и нажмите «Сохранить», чтобы её записать.",
+        "Перейти к другой базе?",
+        "Изменения не сохранены и будут потеряны. Останьтесь и нажмите «Сохранить», чтобы их записать.",
     ))
 }
 
@@ -2257,10 +2257,10 @@ pub fn link_menu(ui: &Ui, selected: &str, primary: Option<LinkAct>) -> Vec<(&'st
         out.push((LET_AGENT_IN, LinkAct::LetAgentIn));
     }
     out.push(("Переименовать", LinkAct::Rename));
-    // Необратимое — последним: спека («Удалить соединение» ниже всех
+    // Необратимое — последним: спека («Удалить из списка» ниже всех
     // обратимых пунктов), и пустой список сюда не доходит вовсе — ранний
     // отказ выше уже вернул пустое меню, когда удалять нечего.
-    out.push(("Удалить соединение", LinkAct::Delete));
+    out.push(("Удалить из списка", LinkAct::Delete));
     // То, что стоит на главной кнопке, из меню убирается — тем же правилом и
     // тем же приёмом, что у `project_menu(primary)` на соседней вкладке
     // (находка 17 осмотра 10.11: «Показать код» и «Подключиться» стояли и на
@@ -2627,7 +2627,7 @@ fn dial_card(cx: &mut App, card: &str, code: &str) {
         return;
     };
     let line = match peer.dial(&key, card, code) {
-        Ok(()) => Line { kind: Kind::Say, text: format!("Подключаюсь по «{card}»") },
+        Ok(()) => Line { kind: Kind::Say, text: format!("Подключение к базе «{card}»") },
         Err(e) => Line { kind: Kind::Fail, text: e },
     };
     gui::note_line(cx, line);
@@ -2749,7 +2749,7 @@ fn revoke_allowed(cx: &mut App, who: &crate::enroll::Who) {
 /// прочиталось бы как «стереть всё».
 pub fn delete_question_text(name: &str) -> (String, String) {
     (
-        format!("Удалить соединение «{name}»?"),
+        format!("Удалить «{name}» из списка?"),
         "Из списка пропадёт только запись в настройках — папка, база и выгруженные файлы останутся на месте.".to_string(),
     )
 }
@@ -2954,17 +2954,13 @@ fn delete_with_question(window: &mut Window, cx: &mut App, subject: &str, messag
 /// должно стоять одно место, которое их проверяет (`cancel_creation_
 /// question_text_names_the_consequence_without_calling_it_deletion`).
 ///
-/// **В словаре закона окна (`interface-blocks.md`) готового слова для
-/// «отменить создание» нет** — ни напрямую, ни через существующий ряд
-/// словаря: строка про «Отмена» рядом с «Создать» называет только пару
-/// кнопок, а не слова вопроса за ними. Слова ниже составлены из того, что
-/// словарь уже разрешает («соединение», «список», «настройки»), и из
-/// описания самого факта — ничего нового в словарь этим не добавляется.
+/// Слова — из словаря замысла (`access-not-connections-design.md`, раздел 9):
+/// действие у плюса зовётся «Добавить базу», и отменяется здесь оно же.
 /// Если владелец сочтёт слова неподходящими, менять надо ИХ, не вопрос
 /// заново как отказ именем «Удалить».
 fn cancel_creation_question_text(name: &str) -> (String, String) {
     (
-        format!("Отменить создание соединения «{name}»?"),
+        format!("Отменить добавление базы «{name}»?"),
         "Карточка ещё не сохранена ни разу — пропадёт из списка, и то, что вы успели вписать, не останется.".to_string(),
     )
 }
@@ -3533,36 +3529,28 @@ pub fn folder_label(developer: bool) -> &'static str {
 pub fn base_here_answers(_c: &Connection) -> Vec<bool> {
     vec![true, false]
 }
-/// Слово переключателя «База и агенты» — единственный вопрос карточки об её
+/// Слово переключателя «Расположение» — единственный вопрос карточки об её
 /// устройстве, и виден он у всякой карточки (задача 6.4: ответа «Всё на одной
 /// машине», при котором его прятали, больше нет). Состав полей от него решает
 /// `shown_fields`, здесь — только слово. Те же два ответа предлагает и меню
-/// заведения карточки (`link::topology_answers`), читая их отсюда.
+/// добавления базы (`link::topology_answers`), читая их отсюда.
 ///
-/// **Ответ называет ОБЕ половины, и это замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где агенты».**
-/// Прежние «Здесь» / «На другом компьютере» говорили только про базу, а искал он вторую половину предложения. Она есть и она
-/// однозначна: агенты живут там, где человек, ВСЕГДА (среда уехала 11.11, `agent_available` режима не спрашивает, факт записей MCP
-/// читает диск в любом сочетании). Поэтому вопроса «где агенты» в окне и нет — карточка решает, С КАКОЙ БАЗОЙ они работают, и
-/// сторона без базы это та, чьи агенты идут в чужую базу (`connection-combinations.md`: база ровно на одной стороне).
+/// **Ответ называет САМУ БАЗУ, а не только место** — замечание владельца 8.12 на живом окне: «„Здесь“ — нихрена не понятно».
+/// Подпись поля и значение человек читает ПОРОЗНЬ: на кнопке стоит одно значение, и само по себе оно обязано говорить, ЧТО где.
+/// Поэтому ответ — целое предложение и читается без подписи над ним.
 ///
-/// Сказано направлением, а не местом: «агенты удалённо» (первая мысль владельца) было бы неправдой — мои агенты при базе здесь
-/// тоже здесь и тоже работают с ней; неправда в том, что они ГДЕ-ТО ЕЩЁ. А «приходят сюда» / «идут туда» правда в обоих
-/// сочетаниях пары и ничего не обещает про чужую машину.
+/// **Место названо компьютером, а не направлением** (словарь замысла, `access-not-connections-design.md`, раздел 9: «здесь» →
+/// «этот компьютер»; слова «здесь / там» и «агенты приходят сюда / туда» запрещены как слова снятой модели). Прежний ответ
+/// называл и агентов — «агенты приходят сюда» — по замечанию владельца 7.12 «не понятно, где агенты». Теперь про агентов
+/// говорит свой блок («Подключение агентов»), а этот ответ — только про базу, как диалог добавления ИБ в окне запуска 1С:
+/// «На данном компьютере или на компьютере в локальной сети».
 ///
-/// **Ответ называет и САМУ БАЗУ, а не только место** — замечание владельца 8.12 на живом окне: «„Здесь“ — нихрена не понятно.
-/// Наверно надо писать „База здесь, агенты приходят сюда“». Он прав, и беда та же, что с агентами месяцем раньше: подпись поля
-/// («База и агенты») и значение («Здесь, агенты приходят сюда») человек читает ПОРОЗНЬ — на кнопке стоит одно слово «Здесь», и само
-/// по себе оно не говорит, ЧТО здесь. Теперь ответ — целое предложение и читается без подписи над ним.
-///
-/// Длина — не вкус: ответ стоит на кнопке постоянной ширины (314 px), и в неё входит около тридцати шести знаков. В эти
-/// тридцать шесть второй ответ влез ровно одной уступкой: «агенты туда» без глагола (35 знаков против 39 у «агенты идут туда»).
-/// Слова «на том компьютере» при этом целы — их держит словарь закона окна, и менять их на «там» нельзя; направление «туда» в ответе
-/// осталось, а глагол из него человек достраивает сам по первому ответу, где он есть.
+/// Длина — не вкус: ответ стоит на кнопке постоянной ширины (314 px), и в неё входит около тридцати шести знаков.
 pub fn base_here_label(base_here: bool) -> &'static str {
     if base_here {
-        "База здесь, агенты приходят сюда"
+        "База на этом компьютере"
     } else {
-        "База на том компьютере, агенты туда"
+        "База на другом компьютере"
     }
 }
 
@@ -3653,7 +3641,7 @@ fn card_pairs(c: &Connection, allowed: &crate::access::Abilities) -> Vec<CardPai
     let shown = shown_fields(c);
     // Первой строкой стояло «Это соединение» — ответ снятого ключа `mode` (задача 6.4); вопрос у карточки остался один, и строка у
     // него одна — у каждой карточки, потому что «всё на одной машине» больше не ответ, при котором её прячут.
-    let mut out = vec![CardPair::new("База и агенты", base_here_label(c.base_here)).prose()];
+    let mut out = vec![CardPair::new("Расположение", base_here_label(c.base_here)).prose()];
     if shown.contains(&"base_path") {
         out.push(CardPair::new("База", c.base_path.clone()).wrap());
     }
@@ -3726,7 +3714,7 @@ pub fn card_menu(c: &Connection, on_edit: impl Fn(&mut Window, &mut App) + 'stat
         });
     }
     // Необратимое — последним (тот же закон, что у `link_menu`).
-    menu.danger("Удалить соединение", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
+    menu.danger("Удалить из списка", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
 }
 
 /// Меню «⋮» панели правки (`edit_card`, задача 7) — тот же состав, что у
@@ -3747,7 +3735,7 @@ fn edit_menu(c: &Connection) -> Menu {
             }
         });
     }
-    menu.danger("Удалить соединение", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
+    menu.danger("Удалить из списка", move |window, cx| run_link_act(window, cx, LinkAct::Delete, &delete_name))
 }
 
 /// Панель «Связь» в режиме чтения: шапка (имя, меню «⋮»), тело —
@@ -3786,7 +3774,7 @@ fn edit_menu(c: &Connection) -> Menu {
 /// `okta_ui::Panel` — за полным путём: имя уже занято этим файлом (см.
 /// докстроку импорта вверху).
 pub fn read_card(c: &Connection, allowed: &crate::access::Abilities, on_edit: impl Fn(&mut Window, &mut App) + 'static) -> okta_ui::Panel {
-    okta_ui::Panel::new(c.name.clone()).crumb("Соединение").menu(card_menu(c, on_edit)).child(card_rows(c, allowed))
+    okta_ui::Panel::new(c.name.clone()).crumb("Информационная база").menu(card_menu(c, on_edit)).child(card_rows(c, allowed))
 }
 
 /// Какой вид показывает тело вкладки «Связь» — чистая функция от того же,
@@ -3941,7 +3929,7 @@ fn edit_field_names(c: &Connection, developer: bool) -> Vec<&'static str> {
             // `match` оставался исчерпывающим, а не тихо пропускал новый
             // вариант `Group`, которого здесь сегодня нет.
             Group::Accepting(_) | Group::Dialling(_) => unreachable!(
-                "card_view(..., None, None) не строит Group::Accepting/Group::Dialling — их появление здесь значило бы, что \
+                "card_view(..., None, None) не строит Group::Accepting/Group::Dialling — их появление в edit_field_names значило бы, что \
                  edit_field_names зовёт card_view не так, как link_card"
             ),
         }
@@ -3968,7 +3956,7 @@ fn estimated_edit_height(c: &Connection) -> f32 {
     for g in card_view(c, shown_fields(c), None, None) {
         rows += match g {
             Group::Project => 2.0,
-            Group::Accepting(_) | Group::Dialling(_) => unreachable!("см. edit_field_names — здесь их не бывает"),
+            Group::Accepting(_) | Group::Dialling(_) => unreachable!("см. edit_field_names — таких полей не бывает"),
             _ => 1.0,
         };
     }
@@ -4690,7 +4678,7 @@ impl Panel {
                 // `note_line_seen`, а не `note_line` (Important 5 ревью всей ветки): это удача СВОЕГО действия человека, он только что
                 // нажал «Сохранить» и видит ответ — кнопка перестала предлагаться. Непрочитанное за это обесценивает бейдж. Имя файла
                 // настроек человеку не говорим (находка 26 осмотра 10.11: «Сохранено в 1c-connect.toml» — внутренность на экране).
-                let text = "Имя соединения сохранено".to_string();
+                let text = "Имя сохранено".to_string();
                 gui::note_line_seen(cx, Line { kind: Kind::Ok, text });
             }
             return renamed;
@@ -4700,7 +4688,7 @@ impl Panel {
         let ok = r.is_ok();
         let line = match &r {
             // Без имени файла настроек — та же находка 26, что и у имени выше.
-            Ok(_) => Line { kind: Kind::Ok, text: "Соединение сохранено".into() },
+            Ok(_) => Line { kind: Kind::Ok, text: "Изменения сохранены".into() },
             Err(e) => Line { kind: Kind::Fail, text: e.clone() },
         };
         // В журнал (Important 5 ревью круга задачи 11): раньше шло в поле
@@ -4981,7 +4969,7 @@ impl Panel {
                 col = col.child(div().h_1());
             }
             match group {
-                // «База и агенты» — единственный вопрос карточки об её устройстве, и
+                // «Расположение» — единственный вопрос карточки об её устройстве, и
                 // виден он у всякой карточки (задача 6.4). У НЕтекущей карточки ответ
                 // пишет один ключ именованной карточки; у текущей идёт дорогой трея —
                 // место базы выбирает транспорт сеанса (`axis_plan`). Состав полей
@@ -4994,7 +4982,7 @@ impl Panel {
                     // (`link::topology_answers`): три списка одних и тех же ответов разошлись бы на первой правке слова.
                     col = col.child(sel_row(
                         "base-here",
-                        "База и агенты",
+                        "Расположение",
                         base_here_label(c.base_here).into(),
                         answers
                             .iter()
@@ -5358,7 +5346,7 @@ impl Panel {
         let creating = self.creating;
 
         let mut panel = okta_ui::Panel::new(c.name.clone())
-            .crumb("Соединение")
+            .crumb("Информационная база")
             .renaming(self.renaming)
             .name_field(&self.fields.name)
             .on_rename_start(cx.listener(|this, _, window, cx| {
@@ -5680,7 +5668,7 @@ impl Render for Work {
             // посреди пустого места — это ровно то, для чего орган и
             // заведён. Факт — той же строкой, что у онбординга
             // (`ONBOARDING_ASK`, один носитель).
-            return okta_ui::Blank::new(ONBOARDING_ASK).note("Заведите первое плюсом у заголовка").into_any_element();
+            return okta_ui::Blank::new(ONBOARDING_ASK).note("Добавьте первую плюсом у заголовка").into_any_element();
         }
 
         let current_name = cfg.current().name.clone();
@@ -5850,7 +5838,7 @@ impl Render for Head {
         // Раздел называет себя сам — на каждой вкладке, а не только на
         // «Связи». Прежде заголовок был один и только у дерева.
         let title = match tab {
-            gui::Tab::Link => "Соединения",
+            gui::Tab::Link => "Информационные базы",
             gui::Tab::Tools => "Инструменты",
             gui::Tab::Log => "Журнал",
         };
@@ -5858,7 +5846,7 @@ impl Render for Head {
         // целиком, а не к открытой карточке. Только на «Связи»: на прочих
         // вкладках добавлять нечего, и пустого меню не бывает.
         let mut add_menu =
-            Menu::new("add-link-menu").trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Новое соединение")).right();
+            Menu::new("add-link-menu").trigger(IconButton::head("add-link-trigger", "icons/plus.svg").tooltip("Добавить базу")).right();
         for (label, role) in link::topology_answers() {
             add_menu = add_menu.item(label, move |window, cx| add_link(window, cx, role));
         }
@@ -6813,7 +6801,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "База и агенты",
+                "Расположение",
                 "База",
                 "Пользователь базы",
                 "Пароль",
@@ -6847,7 +6835,7 @@ mod tests {
     #[test]
     fn prose_values_are_not_monospaced_and_a_path_is() {
         let pairs = card_pairs(&dense_card(), &dev_rights());
-        let topology = pairs.iter().find(|p| p.what == "База и агенты").expect("вопрос о месте базы есть у любой карточки");
+        let topology = pairs.iter().find(|p| p.what == "Расположение").expect("вопрос о месте базы есть у любой карточки");
         assert!(topology.prose, "ответ о месте базы — проза, а не моноширинный технический текст");
 
         let base = pairs.iter().find(|p| p.what == "База").expect("база здесь — поле пути показано");
@@ -6862,7 +6850,7 @@ mod tests {
         for base_here in [true, false] {
             let c = Connection { name: "Соло".into(), base_here, ..Connection::default() };
             let names: Vec<&str> = card_pairs(&c, &dev_rights()).iter().map(|p| p.what).collect();
-            assert!(names.contains(&"База и агенты"), "база здесь {base_here}: вопрос о месте базы задаётся всегда");
+            assert!(names.contains(&"Расположение"), "база здесь {base_here}: вопрос о месте базы задаётся всегда");
             assert!(!names.contains(&"Это соединение"), "а вопроса о второй стороне больше нет: он ушёл с ключом `mode`");
             assert_eq!(names.contains(&"Публикация базы"), base_here, "переключатель публикации — у того, у кого база");
         }
@@ -6881,7 +6869,7 @@ mod tests {
         {
             assert!(!names.contains(&hidden), "базы здесь нет — поле «{hidden}» не показано");
         }
-        assert!(names.contains(&"База и агенты"), "вопрос о месте базы есть у всякой карточки (задача 6.4)");
+        assert!(names.contains(&"Расположение"), "вопрос о месте базы есть у всякой карточки (задача 6.4)");
         assert!(names.contains(&"Профиль"), "профиль — свойство агентов этой машины, не базы, и виден независимо от того, где база");
     }
 
@@ -6940,7 +6928,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "База и агенты",
+                "Расположение",
                 "База",
                 "Пользователь базы",
                 "Пароль",
@@ -8027,14 +8015,14 @@ mod tests {",
         assert_eq!((c.dot, c.title.as_str()), (Dot::Off, OFF_WORD));
         assert!(!c.cancel);
         let c = card(None, &State::Connecting, false, &Verdict::Checking, None, now);
-        assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Подключаюсь…"));
+        assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Подключение…"));
         // Поднятая связь называется связью, когда вердикту сказать нечего,
         // кроме «всё сошлось»: `Checking` при поднятом сеансе — это уже своё
         // состояние карточки, и в туннельном режиме тоже (Critical 1).
         let c = card(None, &State::Up { since: Instant::now() }, false, &Verdict::Ready, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Up, "Подключён"));
         let c = card(None, &State::Retrying("нет сети".into()), false, &Verdict::Checking, None, now);
-        assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Переподключаюсь"));
+        assert_eq!((c.dot, c.title.as_str()), (Dot::Busy, "Повторное подключение"));
         let c = card(None, &State::Failed("нет сети".into()), false, &Verdict::Checking, None, now);
         assert_eq!((c.dot, c.title.as_str()), (Dot::Down, "Не подключён"));
         assert!(!c.cancel);
@@ -8296,25 +8284,23 @@ mod tests {",
         assert_eq!(base_here_answers(&paired), vec![true, false], "у всякой карточки база бывает и там и тут");
     }
 
-    /// **Ответ про базу называет и агентов** — замечание владельца 7.12 на живом окне: «из интерфейса не особо понятно, где
-    /// агенты». Отдельного вопроса про них не бывает (агенты живут там, где человек, всегда), поэтому вторая половина
-    /// предложения обязана стоять в этом ответе — и обязана влезать в поле.
-    ///
-    /// Направление, а не место: «агенты удалённо» было бы неправдой — при базе здесь мои агенты тоже здесь.
+    /// **Ответ про базу называет базу и компьютер — и ничего про направление.** Замечание владельца 8.12 («„Здесь“ — нихрена
+    /// не понятно»): подпись поля человек читает отдельно от значения, и значение обязано само сказать, ЧТО где. А слова
+    /// «здесь / там» и «агенты приходят сюда / туда» — слова снятой модели (словарь замысла, раздел 9): место называется
+    /// компьютером, как в диалоге добавления ИБ окна запуска 1С.
     #[test]
-    fn the_base_answer_names_the_agents_too() {
+    fn the_base_answer_names_the_computer_not_the_direction() {
         for here in [true, false] {
             let w = base_here_label(here);
-            assert!(w.contains("агенты"), "ответ молчит про агентов, а человек искал именно их: «{w}»");
-            // И про саму базу (замечание владельца 8.12: «„Здесь“ — нихрена не понятно»): подпись поля человек читает отдельно от
-            // значения, и значение обязано само сказать, ЧТО здесь.
             assert!(w.starts_with("База"), "ответ не называет предмет, а подпись поля читается порознь: «{w}»");
-            assert!(!w.contains("удалённо"), "«удалённо» про агентов — неправда: они всегда там, где человек: «{w}»");
+            assert!(w.contains("компьютере"), "место названо не компьютером: «{w}»");
+            for dead in ["здесь", "там", "сюда", "туда", "агенты"] {
+                assert!(!w.contains(dead), "слово снятой модели «{dead}» вернулось в ответ: «{w}»");
+            }
             // Поле постоянной ширины (314 px) держит около тридцати шести знаков; длиннее — обрежется на кнопке.
             assert!(w.chars().count() <= 36, "в поле не влезет ({} знаков): «{w}»", w.chars().count());
         }
-        assert!(base_here_label(true).contains("сюда"), "база здесь — агенты приходят СЮДА");
-        assert!(base_here_label(false).contains("туда"), "база на том компьютере — агенты идут ТУДА");
+        assert_ne!(base_here_label(true), base_here_label(false), "два ответа — два разных компьютера");
     }
 
     // **Проба «у карточки „всё на одной машине“ застрявшее `base_here = false` не решает состав полей» СНЯТА** (задача 6.4). Её
@@ -8581,7 +8567,7 @@ mod tests {",
     fn the_tools_tab_names_what_it_works_with_in_one_line() {
         let cfg = cfg_with(&["Заказчик А"]);
         let subject = tools_subject(&cfg);
-        assert!(subject.contains("Заказчик А"), "предмет обязан назвать соединение: {subject}");
+        assert!(subject.contains("Заказчик А"), "предмет обязан назвать базу: {subject}");
         assert!(!subject.contains("не указана"), "состояние полей живёт там, где поля: {subject}");
         assert!(!subject.contains("«Связи»"), "звать на другую вкладку подписи незачем: {subject}");
         assert_eq!(subject.lines().count(), 1, "одна строка, а не абзац: {subject}");
@@ -8591,7 +8577,7 @@ mod tests {",
     fn with_no_connections_the_tools_tab_says_so_instead_of_naming_one() {
         let cfg = cfg_with(&[]);
         let subject = tools_subject(&cfg);
-        assert!(subject.to_lowercase().contains("соединени"), "предмет обязан сказать, что соединений нет: {subject}");
+        assert!(subject.to_lowercase().contains("баз нет"), "предмет обязан сказать, что баз нет: {subject}");
     }
 
     /// Действия стоят НА ВКЛАДКЕ, а не в меню подвала: вкладка отвечает на вопрос «что сделать с базой», и ответ обязан быть виден.
@@ -8948,8 +8934,8 @@ mod tests {",
         assert_eq!(leave_question(Dirty::No), None, "нечего терять — вопроса нет");
         for dirty in [Dirty::NameOnly, Dirty::Fields] {
             let (message, detail) = leave_question(dirty).expect("правка есть — вопрос обязателен");
-            assert!(message.contains("другое соединение"), "{message}");
-            assert!(detail.contains("не сохранена"), "{detail}");
+            assert!(message.contains("другой базе"), "{message}");
+            assert!(detail.contains("не сохранены"), "{detail}");
             assert!(detail.contains("Сохранить"), "вопрос называет выход, а не только потерю: {detail}");
         }
     }
@@ -9190,7 +9176,7 @@ mod tests {",
                 // остаётся код: приём открывает вход этой машины, а не чужую связь, и спрашивает он одну ось — где база.
                 (LET_AGENT_IN, LinkAct::LetAgentIn),
                 ("Переименовать", LinkAct::Rename),
-                ("Удалить соединение", LinkAct::Delete),
+                ("Удалить из списка", LinkAct::Delete),
             ],
         );
         assert!(
@@ -9237,7 +9223,7 @@ mod tests {",
             link_menu(&ui_link_accept_waiting().0, "", None),
             // Принимающая текущая карточка с базой ЗДЕСЬ: связь ей не предлагают (звонить некому), код ушёл из меню целиком,
             // остались «Пустить агента» (её база — её и пускать), правка имени и удаление — необратимое последним.
-            vec![(LET_AGENT_IN, LinkAct::LetAgentIn), ("Переименовать", LinkAct::Rename), ("Удалить соединение", LinkAct::Delete)],
+            vec![(LET_AGENT_IN, LinkAct::LetAgentIn), ("Переименовать", LinkAct::Rename), ("Удалить из списка", LinkAct::Delete)],
         );
     }
 
@@ -9250,10 +9236,10 @@ mod tests {",
     #[test]
     fn the_menu_of_a_card_ends_with_delete_and_the_whole_list_is_pinned() {
         // Текущая карточка прибора — с базой на том компьютере (`ui_current_card`): агента к чужой базе не пускают, и пункта нет.
-        assert_eq!(menu_labels(&ui_current_card().0), vec!["Переименовать", "Удалить соединение"]);
+        assert_eq!(menu_labels(&ui_current_card().0), vec!["Переименовать", "Удалить из списка"]);
         // Нетекущая принимающая карточка несёт своё «Пустить агента» и ничего про связь
         // (спека 4 ревью задач 6 и 7; про агента — задача 5 работы 7.12).
-        assert_eq!(menu_labels_of(&ui_other_card(), "Василёк"), vec![LET_AGENT_IN, "Переименовать", "Удалить соединение"]);
+        assert_eq!(menu_labels_of(&ui_other_card(), "Василёк"), vec![LET_AGENT_IN, "Переименовать", "Удалить из списка"]);
     }
 
     /// Вопрос перед удалением называет карточку по имени и обещает словами
@@ -9270,7 +9256,7 @@ mod tests {",
     #[test]
     fn the_delete_question_names_the_card_and_promises_the_folder_stays() {
         let (message, detail) = delete_question_text("Ромашка");
-        assert_eq!(message, "Удалить соединение «Ромашка»?");
+        assert_eq!(message, "Удалить «Ромашка» из списка?");
         assert_eq!(detail, "Из списка пропадёт только запись в настройках — папка, база и выгруженные файлы останутся на месте.");
         assert_eq!(DELETE_CONFIRM_YES, "Да, удалить", "кнопка называет действие, а не говорит голое «Да»");
     }
@@ -9387,7 +9373,7 @@ mod tests {",
         cfg.connections.clear();
         // Ответы — о месте базы (задача 6.4), и значения их — слова оси (`link::BASE_HERE_ANSWER`/`BASE_THERE_ANSWER`).
         assert_eq!(body_shape(&link_body(&cfg, &no_states, "")), vec!["вопрос", "ответ:true", "ответ:false"]);
-        assert_eq!(ONBOARDING_ASK, "Соединений пока нет.");
+        assert_eq!(ONBOARDING_ASK, "Информационных баз нет.");
         assert!(!ONBOARDING_ASK.contains('?') && !ONBOARDING_ASK.contains("Кто кому"), "{ONBOARDING_ASK}");
     }
 

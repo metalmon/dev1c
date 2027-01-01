@@ -128,7 +128,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 // База у гостя — та, что открыта СЕЙЧАС, то есть здесь: подпись колонки правдива, а имя её бывает и пустым.
                 right: base_party(Some(crate::cfg::base_name(&c.base_path))),
                 toward: Toward::Base,
-                means: vec![rights_here("агент", &c.project)],
+                means: vec![rights_here("агент", false, &c.project)],
                 others,
                 term,
             }
@@ -165,11 +165,11 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                 None => (AGENT_CLIENT.to_string(), None),
             };
             Ask {
-                event: format!("Запрашивают разрешение подключить {AGENT_CLIENT} к соединению «{card_name}»"),
+                event: format!("Запрашивают разрешение подключить {AGENT_CLIENT} к базе «{card_name}»"),
                 left: Party { cap: None, print: Some(format!("отпечаток {print}")), name: said, what },
                 right: base_party(base),
                 toward: Toward::Base,
-                means: here.map(|c| vec![rights_here(AGENT_CLIENT, &c.project)]).unwrap_or_default(),
+                means: here.map(|c| vec![rights_here(AGENT_CLIENT, false, &c.project)]).unwrap_or_default(),
                 others,
                 term,
             }
@@ -178,7 +178,7 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
             // Где база — у НАШЕЙ карточки, а не у того, что приехало по проводу: своё состояние мы знаем сами.
             let here = cfg.connections.iter().find(|c| &c.id() == card);
             let base_is_here = here.is_some_and(|c| c.base_is_here());
-            let event = format!("С другого компьютера запрашивают подключение к соединению «{card_name}»");
+            let event = format!("С другого компьютера запрашивают подключение к базе «{card_name}»");
             let them = crate::enroll::who_says_of_a_node(says_name);
             if base_is_here {
                 let name = here.map(|c| crate::cfg::base_name(&c.base_path)).unwrap_or_default();
@@ -190,21 +190,24 @@ pub fn ask_of(r: &Request, cfg: &Cfg, others: usize, left: Duration) -> Ask {
                     // База у этой карточки ЗДЕСЬ — так сказала она сама (`base_is_here` выше), и подпись колонки это утверждает по праву.
                     right: base_party(Some(name)),
                     toward: Toward::Base,
-                    means: vec![rights_here("агенты того компьютера", here.map_or("", |c| c.project.as_str()))],
+                    means: vec![rights_here("агенты с другого компьютера", true, here.map_or("", |c| c.project.as_str()))],
                     others,
                     term,
                 }
             } else {
-                // Сочетание 3: база на том компьютере, агенты здесь. Прав мы тут не раздаём — экран называет того, кто их решает.
+                // Сочетание 3: база на другом компьютере, агенты на этом. Прав мы тут не раздаём — экран называет того, кто их решает.
                 let theirs = base.base_name.as_str();
                 let what = if theirs.is_empty() { "база".to_string() } else { format!("база «{theirs}»") };
+                // База названа в строке прав ТОЙ ЖЕ базой, что стоит предметом левой колонки, а не местом («на том компьютере» —
+                // слово снятой модели): компьютер уже подписан над колонкой.
+                let with = if theirs.is_empty() { "базой".to_string() } else { format!("базой «{theirs}»") };
                 Ask {
                     event,
                     left: Party { cap: Some(THAT), print: Some(format!("отпечаток {print}")), name: them, what: Some(what) },
                     right: Party { cap: Some(THIS), print: None, name: "агенты".into(), what: None },
                     toward: Toward::Agents,
                     means: vec![
-                        "После разрешения агенты этого компьютера смогут работать с базой на том компьютере.".into(),
+                        format!("После разрешения агенты этого компьютера смогут работать с {with}."),
                         "Только чтение или чтение и запись — решает тот, у кого стоит база.".into(),
                     ],
                     others,
@@ -243,11 +246,15 @@ fn base_party(name: Option<&str>) -> Party {
 /// **Объяснения «запись запрещена» здесь больше нет, и это правка смысла, а не слов** (задача 6.3). Прежде запись можно было
 /// разрешить словом карточки, и вторая ветвь называла причину отказа — запрет. Слова не стало: запрета никто не ставит, просто
 /// записи никому не выдают. Называть несуществующий запрет причиной значило бы послать человека снимать его.
-fn rights_here(who: &str, project: &str) -> String {
+///
+/// `plural` — число подлежащего: «агент сможет», «агенты смогут». Прежде глагол стоял в единственном при любом `who`, и про
+/// агентов второго компьютера экран писал «агенты … сможет».
+fn rights_here(who: &str, plural: bool, project: &str) -> String {
+    let can = if plural { "смогут" } else { "сможет" };
     if crate::access::to_a_party(project).contains(&crate::access::Ability::WriteData) {
-        format!("После разрешения {who} сможет читать и записывать данные этой базы.")
+        format!("После разрешения {who} {can} читать и записывать данные этой базы.")
     } else {
-        format!("После разрешения {who} сможет только читать данные этой базы.")
+        format!("После разрешения {who} {can} только читать данные этой базы.")
     }
 }
 

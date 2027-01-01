@@ -2207,7 +2207,7 @@ fn deleting_a_card_writes_the_file_without_its_block_and_keeps_the_others() {
         assert!(
             journal_lines(cx)
                 .iter()
-                .any(|l| l.kind == Kind::Ok && l.text == "Соединение «Ромашка» удалено. Папка и база остались на месте"),
+                .any(|l| l.kind == Kind::Ok && l.text == "База «Ромашка» удалена из списка. Папка и файлы базы остались на месте"),
             "{:?}",
             journal_lines(cx)
         );
@@ -3471,12 +3471,12 @@ fn enrolments_without_a_card_are_said_out_loud_once() {
         crate::enrolled::Book::open(&state).unwrap().enroll(&"ключ-сироты".into(), a_request_peer(), "Заказчик", false).unwrap();
 
         crate::gui::save::reread_book(cx);
-        let said = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось соединения")).count();
+        let said = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось базы")).count();
         assert_eq!(said, 1, "о сиротах сказано словами: {:?}", journal_lines(cx).iter().map(|l| &l.text).collect::<Vec<_>>());
 
         crate::gui::save::reread_book(cx);
         crate::gui::save::reread_book(cx);
-        let again = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось соединения")).count();
+        let again = journal_lines(cx).iter().filter(|l| l.text.contains("не нашлось базы")).count();
         assert_eq!(again, 1, "сказано ОДИН раз, а не на каждом перечтении");
     });
 }

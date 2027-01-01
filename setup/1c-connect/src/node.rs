@@ -6,7 +6,9 @@
 //! дозвониться. Что по проводу ездит — в `wire.rs`; кто к какой карточке
 //! допущен — выше.
 
-use iroh::endpoint::{presets, Connection};
+// Отдельной строкой и полным путём — довод у такого же `use` в `guest.rs`.
+use iroh::endpoint::presets;
+use iroh::endpoint::Connection as IrohConn;
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use std::path::Path;
 use std::str::FromStr;
@@ -181,7 +183,7 @@ impl Node {
     /// не едет — только `HANDSHAKE_FAILED`, а подробность остаётся в
     /// отладочном следе: довод целиком у самой постоянной, а складывает ответ
     /// одна `in_our_words`, она же и под тестом.
-    pub async fn accept(&self) -> Option<Result<Connection, String>> {
+    pub async fn accept(&self) -> Option<Result<IrohConn, String>> {
         let incoming = self.endpoint.accept().await?;
         Some(incoming.await.map_err(|why| in_our_words(HANDSHAKE_FAILED, why)))
     }
@@ -193,7 +195,7 @@ impl Node {
     ///
     /// Причина отказа — тем же правилом и той же дорогой, что у `accept`:
     /// человеку слова и совет, подробность с провода — в отладочный след.
-    pub async fn dial(&self, to: impl Into<EndpointAddr>) -> Result<Connection, String> {
+    pub async fn dial(&self, to: impl Into<EndpointAddr>) -> Result<IrohConn, String> {
         self.endpoint.connect(to, ALPN).await.map_err(|why| in_our_words(DIAL_FAILED, why))
     }
 

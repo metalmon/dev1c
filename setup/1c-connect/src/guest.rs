@@ -37,7 +37,12 @@ use crate::session::{Incoming, Open, Served, Serving};
 use common::kit::Kit;
 use common::Event;
 use futures::channel::mpsc::UnboundedSender;
-use iroh::endpoint::{Connection, VarInt};
+// Имя берётся ОТДЕЛЬНОЙ строкой и полным путём нарочно: сторож имён
+// (`gui::panel::tests::RANKS`, разряд «имена в коде») прощает чужое соединение
+// по пути целиком, а в фигурных скобках путь рвётся и остаётся голое
+// `Connection` — наше снятое имя. Свернёшь обратно в один `use` — покраснеет.
+use iroh::endpoint::Connection as IrohConn;
+use iroh::endpoint::VarInt;
 use iroh::{EndpointAddr, EndpointId, SecretKey};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -623,7 +628,7 @@ impl Entry {
     /// Зовётся с УЖЕ занятым местом (`seat_for`): два вопроса, на которые
     /// вход отвечает не спрашивая человека, отвечены до первого байта гостя,
     /// и метка захода принесена оттуда.
-    async fn ask_about(&self, who: EndpointId, conn: &Connection, stamp: u64) -> Result<(), Shut> {
+    async fn ask_about(&self, who: EndpointId, conn: &IrohConn, stamp: u64) -> Result<(), Shut> {
         let decision = self.waited(who, conn).await;
         // **Ни ключа, ни приёма эта задача больше не трогает — правка 2 от
         // 8.12.** И то и другое делал прежде сам ожидающий заход, то есть
@@ -667,7 +672,7 @@ impl Entry {
     /// сам бросил трубку. Последнее сторожится нарочно: без этого место
     /// ждущего держалось бы занятым до конца срока за того, кого уже нет, а
     /// человек отвечал бы на вопрос, которого ему некому задать.
-    async fn waited(&self, who: EndpointId, conn: &Connection) -> Option<enroll::Decision> {
+    async fn waited(&self, who: EndpointId, conn: &IrohConn) -> Option<enroll::Decision> {
         let (answer, wait) = tokio::sync::oneshot::channel();
         let request = enroll::Request { who: enroll::Who::Peer(who), about: enroll::About::Guest };
         // Вход уезжает ВМЕСТЕ с заявкой: «Разрешить» по ней впускает гостя
@@ -875,7 +880,7 @@ async fn accepting(entry: Entry, node: Node, channels: Channels) {
 /// незнакомцу — когда человек его пустил. Сказать её незнакомцу наперёд
 /// значило бы выдать за сделанное то, о чём человека ещё только спрашивают, —
 /// отсюда общая отметка `greeted` и парная ей «отключился».
-async fn talk(entry: Entry, channels: Channels, conn: Connection) {
+async fn talk(entry: Entry, channels: Channels, conn: IrohConn) {
     let who = conn.remote_id();
     let short = short_key(&who.to_string());
     let mut no = entry.admit(who).err();
@@ -954,7 +959,7 @@ fn greet(entry: &Entry, short: &str, greeted: &AtomicBool) {
 /// Отказать гостю: закрыть соединение словами и сказать о том человеку. ОДНО
 /// место на все дороги отказа — и ту, что решилась допуском, и ту, что
 /// решилась человеком, — иначе о недопуске было бы два рассказа в журнале.
-fn refuse(entry: &Entry, conn: &Connection, short: &str, no: Shut) {
+fn refuse(entry: &Entry, conn: &IrohConn, short: &str, no: Shut) {
     shut(conn, no);
     entry.say(Event::Warn(format!("Агентский клиент {short} не допущен: {}", no.line())));
 }
@@ -996,7 +1001,7 @@ fn refuse(entry: &Entry, conn: &Connection, short: &str, no: Shut) {
 /// решает сам гейт, когда он есть. Поток, открытый до разрешения, остаётся
 /// гейтованным и после него — предел был только у первой строки, а дальше
 /// байты и так едут насквозь.
-async fn one_call(entry: Entry, conn: Connection, who: EndpointId, control: channel::Control) {
+async fn one_call(entry: Entry, conn: IrohConn, who: EndpointId, control: channel::Control) {
     let open = match entry.open_now() {
         Ok(open) => open,
         Err(no) => {
@@ -1063,7 +1068,7 @@ async fn one_call(entry: Entry, conn: Connection, who: EndpointId, control: chan
 /// кода, а рукописный автомат опроса был бы тем же самым, вывернутым наизнанку.
 /// Цена — одна копия входящих просьб гостя; ответы сервера идут мимо, своей
 /// половиной.
-fn gated<R>(entry: Entry, conn: Connection, who: EndpointId, short: String, recv: R) -> tokio::io::DuplexStream
+fn gated<R>(entry: Entry, conn: IrohConn, who: EndpointId, short: String, recv: R) -> tokio::io::DuplexStream
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -1237,7 +1242,7 @@ async fn online_or_say(entry: Entry, node: Node) {
 /// агентский клиент показал бы человеку как «сервер отключился», то есть не
 /// сказал бы ничего, — та же беда, которую чинили у вызовов по каналу
 /// (`peer::pipe_calls`).
-fn shut(conn: &Connection, why: Shut) {
+fn shut(conn: &IrohConn, why: Shut) {
     conn.close(VarInt::from_u32(REFUSED), why.words().as_bytes());
 }
 
@@ -1472,13 +1477,13 @@ mod tests {
     }
 
     /// Звонок гостя на вход названным ALPN.
-    async fn dial(who: &Node, entry: &Entry, alpn: &[u8]) -> Connection {
+    async fn dial(who: &Node, entry: &Entry, alpn: &[u8]) -> IrohConn {
         let to = by_loopback(&entry.node());
         tokio::time::timeout(WAIT, who.endpoint().connect(to, alpn)).await.expect("дозвон не уложился в срок").unwrap()
     }
 
     /// Открыть поток вызовов, как его открывает агентский клиент.
-    async fn opened(conn: &Connection) -> (SendStream, BufReader<RecvStream>) {
+    async fn opened(conn: &IrohConn) -> (SendStream, BufReader<RecvStream>) {
         let (send, recv) = conn.open_bi().await.unwrap();
         (send, BufReader::new(recv))
     }
@@ -1493,7 +1498,7 @@ mod tests {
     }
 
     /// Один вызов в своём потоке — обычный путь агентского клиента.
-    async fn ask(conn: &Connection, id: u32) -> serde_json::Value {
+    async fn ask(conn: &IrohConn, id: u32) -> serde_json::Value {
         let (mut send, mut recv) = opened(conn).await;
         one(&mut send, &mut recv, id).await
     }
@@ -1501,7 +1506,7 @@ mod tests {
     /// Слова, которыми вход закрыл соединение. Своих кадров у чужого
     /// протокола нет, и причина едет единственной дорогой, какая у QUIC
     /// есть, — текстом закрытия.
-    async fn refusal(conn: &Connection) -> String {
+    async fn refusal(conn: &IrohConn) -> String {
         match tokio::time::timeout(WAIT, conn.closed()).await.expect("вход обязан закрыть соединение словами, а не молчать")
         {
             ConnectionError::ApplicationClosed(closed) => String::from_utf8_lossy(closed.reason.as_ref()).to_string(),

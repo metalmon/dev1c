@@ -153,7 +153,7 @@ pub fn work_area(cx: &App) -> Bounds<Pixels> {
 /// один запрос, и закрывается в конце функции вместе с `RustConnection`.
 #[cfg(target_os = "linux")]
 fn x11_work_area() -> Option<Bounds<Pixels>> {
-    use x11rb::connection::Connection;
+    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let (conn, screen_num) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(screen_num)?.root;
@@ -255,7 +255,7 @@ fn move_to(window: &Window, origin: Point<Pixels>) {
 #[cfg(target_os = "linux")]
 fn name_and_hide_from_taskbar(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use x11rb::connection::Connection;
+    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, PropMode};
     // `change_property8` живёт в своём трейте-обёртке, а не в том же, что
     // `intern_atom`/`send_event`: без этой строки Linux-сборка не найдёт

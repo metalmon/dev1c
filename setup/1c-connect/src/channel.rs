@@ -36,7 +36,9 @@
 
 use crate::node::Node;
 use crate::wire::{code, Frame, Msg, Refuse};
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+// Отдельной строкой и полным путём — довод у такого же `use` в `guest.rs`.
+use iroh::endpoint::Connection as IrohConn;
+use iroh::endpoint::{RecvStream, SendStream, VarInt};
 use iroh::{EndpointAddr, EndpointId};
 use std::collections::HashMap;
 use std::future::Future;
@@ -214,7 +216,7 @@ async fn settle(mut send: SendStream, hold: Hold) {
 /// Снятие на `Drop` работает и на отмене всей задачи — а задачу бросают
 /// именно так, когда человек выключает обслуживание или закрывает окно.
 pub struct Hold {
-    conn: Connection,
+    conn: IrohConn,
     live: Arc<AtomicUsize>,
 }
 
@@ -238,7 +240,7 @@ impl Drop for Hold {
 /// каждая по-своему.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    conn: Connection,
+    conn: IrohConn,
     live: Arc<AtomicUsize>,
 }
 
@@ -335,7 +337,7 @@ impl Channels {
     /// Отравленный замок не повод отказывать: данные берутся из паники
     /// (`into_inner`), и хуже лишнего канала от этого не станет — тот же
     /// приём и тот же довод, что у оговорки кода в `enroll::claim`.
-    pub fn keep(&self, conn: Connection) -> Channel {
+    pub fn keep(&self, conn: IrohConn) -> Channel {
         let peer = conn.remote_id();
         let channel = Channel { conn, live: Arc::new(AtomicUsize::new(0)) };
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());

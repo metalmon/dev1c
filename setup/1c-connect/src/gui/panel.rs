@@ -10148,8 +10148,13 @@ mod tests {",
     /// слово человеку — кириллица в нём всё равно разнословица, а латинские иглы ловятся только целым словом; (3) слово, склеенное
     /// из частей на ходу, не ловится — такое ловится чтением, как и всё про смысл.
     ///
-    /// **Единица сверки** — для слов человеку ОДИН литерал, для имён — весь продукт файла; та и другая приводится к одной строке
-    /// и одному регистру (`one_line`). Игла с пробелами по краям ловит целое слово, без них — основу.
+    /// **Единица сверки** — для слов человеку ОДИН литерал, для имён ОДНО ИМЯ; та и другая приводится к одной строке и одному
+    /// регистру (`one_line`). Игла с пробелами по краям ловит целое слово, без них — основу.
+    ///
+    /// **Почему у имён единица — имя, а не весь продукт файла** (переименование модели, 1.1.2027). `allowed` прощает ЕДИНИЦУ.
+    /// Пока единицей был файл, прощение чужого имени (`ibconnection` в `cfg.rs`) снимало сторожа со ВСЕГО файла — то есть ровно с
+    /// того, ради которого разряд и заводится. Имя как единица оставляет прощению ровно его предмет: чужое имя прощено, а
+    /// соседняя строка того же файла сторожится по-прежнему.
     struct Rank {
         name: &'static str,
         view: View,
@@ -10220,10 +10225,49 @@ mod tests {",
             // отказ называет блок по имени, `[[card]]`, и слова снятой модели в нём не осталось.
             allowed: &[],
         },
-        // Имена в коде: перечень пуст до задачи переименования модели (`cfg::Card`, `cards`, `connection`, ключ
-        // `[[card]]` — 32 файла по замеру 1.1.2027). Иглы сюда — основами без пробелов: `one_line` бережёт `_`, так что
-        // `connection_id` остаётся одним словом.
-        Rank { name: "имена в коде, весь крейт", view: View::Named, scope: "", needles: &[], allowed: &[] },
+        // **Имя снятой модели в коде.** Модель переименована 1.1.2027 (`cfg::Card`, `Cfg::cards`, ключ файла `[[card]]`), и этот
+        // разряд не даёт ему вернуться. Иглы — ОСНОВЫ без пробелов, поэтому краснеет всё, где основа встретится:
+        // `Connection`, `connections`, `add_connection`, `connection_block`, — в любом файле крейта, включая те, которых ещё нет.
+        //
+        // **Регистр здесь значащий, а у слов человеку — нет** (`one_line` его больше не сминает, сминает вызывающий). Иначе
+        // прощение чужому `Connection` прощало бы и наше: сложенные в один регистр, это одно и то же слово.
+        //
+        // **Прощения — поимённо ЧУЖИЕ имена, каждое целым словом** (пробелы по краям). Чужих предметов с этим словом четыре рода:
+        // строка подключения 1С (термин платформы, он же ключ `ibconnection` у vrunner и mcp-1c), соединение iroh, x11rb и hyper,
+        // отказ `std::io::ErrorKind`, и наша метка цикла в мосте — её держит агент, а не карточка. Прощение достаётся ровно имени:
+        // `ibconnection` в `cfg.rs` прощён, а `Connection`, вписанный строкой ниже в том же файле, краснеет (довод — у `Rank`,
+        // «почему у имён единица — имя»).
+        Rank {
+            name: "имена в коде, весь крейт",
+            view: View::Named,
+            scope: "",
+            needles: &[concat!("Conne", "ction"), concat!("conne", "ction")],
+            allowed: &[
+                (concat!(" ibconne", "ction "), "строка подключения 1С: термин платформы и ключ параметров vrunner/mcp-1c"),
+                (concat!(" IBConne", "ction "), "она же, как её пишет агент в чужом вызове (`jsonrpc`)"),
+                (concat!(" ib_conne", "ction "), "она же, собранная нашей функцией (`publication`)"),
+                (
+                    concat!(" iroh::endpoint::Conne", "ction "),
+                    "соединение iroh: имя буква в букву наше, и потому зовётся ПОЛНЫМ путём — `guest`, `channel`, `node` берут \
+                     его под своим именем (`Connection as IrohConn`), чтобы в крейте это слово одиноким не стояло",
+                ),
+                (concat!(" x11rb::connection::Conne", "ction "), "x11rb: их соединение с X-сервером, тем же правилом полного пути"),
+                (concat!(" Conne", "ctionExt "), "x11rb: расширение их же типа"),
+                (concat!(" x11rb::wrapper::Conne", "ctionExt "), "оно же полным путём"),
+                (concat!(" io::ErrorKind::Conne", "ctionRefused "), "`std::io`: «слушателя за сокетом нет», полным путём"),
+                (concat!(" Conne", "ctionError "), "iroh: отказ их соединения"),
+                (concat!(" Conne", "ctionRefused "), "`std::io::ErrorKind`: «слушателя за сокетом нет»"),
+                (concat!(" NetTCPConne", "ction "), "PowerShell: `Get-NetTCPConnection`, кто занял порт"),
+                (concat!(" RustConne", "ction "), "x11rb: их соединение с X-сервером"),
+                (concat!(" serve_conne", "ction "), "hyper: обслуживание одного TCP-соединения"),
+                (concat!(" conne", "ction "), "метка цикла в `bridge`: этот разговор держит агент (Zed), и рвётся он по сети"),
+                (
+                    concat!(" gone_conne", "ction "),
+                    "`cfg::CfgFile`: поле, которое ловит блок ПРЕЖНЕГО имени, чтобы отказ назвал новое — имя снятого ключа в \
+                     имени поля стоит нарочно, как у соседей `gone_server`/`gone_role`",
+                ),
+            ],
+        },
     ];
 
     /// Делит продуктовый текст на сказанное (литералы) и названное (остальное), выкидывая пояснения. Один проход по знакам;
@@ -10282,11 +10326,93 @@ mod tests {",
         (spoken, named)
     }
 
-    /// Единица сверки в одну строку и один регистр: всё, что не буква, не цифра и не `_`, — пробел; по краям по пробелу, чтобы
-    /// игла целого слова ловила и первое, и последнее.
+    /// Единица сверки в одну строку: всё, что не буква, не цифра и не `_`, — пробел; по краям по пробелу, чтобы игла целого слова
+    /// ловила и первое, и последнее.
+    ///
+    /// **Регистр не сминается здесь, а сминает его вызывающий** — и только у слов человеку. У имён регистр значащий: чужой
+    /// `Connection` и наш различаются ровно им, и сложить их в один регистр значило бы простить наше имя вместе с чужим.
     fn one_line(unit: &str) -> String {
         let flat: String = unit.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { ' ' }).collect();
-        format!(" {} ", flat.split_whitespace().collect::<Vec<_>>().join(" ")).to_lowercase()
+        format!(" {} ", flat.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// Имена названного текста, по одному, каждое в пробелах по краям.
+    ///
+    /// **Имя берётся ПОЛНЫМ — вместе с путём** (`iroh::endpoint::Connection`, а не `Connection` отдельно): иначе чужой тип,
+    /// у которого имя буква в букву наше, отличить не от чего, и прощение ему прощало бы и наше. Двоеточие поэтому знак имени, а
+    /// не разделитель; одиночное, которым стоит объявление типа (`conn: IrohConn`), отрезается по краям — оно к имени не
+    /// относится.
+    fn names_of(named: &str) -> Vec<String> {
+        let flat: String = named.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == ':' { c } else { ' ' }).collect();
+        flat.split_whitespace().map(|w| format!(" {} ", w.trim_matches(':'))).filter(|w| w.trim().len() > 1).collect()
+    }
+
+    /// **Что этот разряд краснит в ТЕКСТЕ файла** — игла и единица, в которой она нашлась, на каждое попадание.
+    ///
+    /// Вынесено из обхода отдельно нарочно: обход умеет читать только настоящие файлы крейта, и доказать им можно лишь молчание
+    /// сторожа — а молчание не замер (сторож, который молчит всегда, проходит такую пробу). Текстом сюда подаются и образцы
+    /// того, на что он ОБЯЗАН краснеть (`the_name_rank_reddens_on_ours_and_stays_silent_on_foreign_names`).
+    fn caught_by(rank: &Rank, text: &str) -> Vec<(&'static str, String)> {
+        let product = text.split_once("mod tests {").map_or(text, |(before, _)| before);
+        let (spoken, named) = split_spoken_and_named(product);
+        let units: Vec<String> = match rank.view {
+            // Слова человеку — в один регистр: иглы словаря писаны строчными, а человеку слово могли написать с прописной
+            // (начало фразы, заголовок).
+            View::Spoken => spoken.iter().map(|s| one_line(s).to_lowercase()).collect(),
+            // Имя за именем, каждое со своими пробелами по краям: так игла целого слова ловит и его, и прощение чужого имени не
+            // достаётся соседям по файлу (довод — у `Rank`).
+            View::Named => names_of(&named),
+        };
+        let mut caught = Vec::new();
+        for unit in units {
+            if rank.allowed.iter().any(|(pardon, _)| unit.contains(pardon)) {
+                continue;
+            }
+            for needle in rank.needles {
+                if unit.contains(needle) {
+                    caught.push((*needle, unit.clone()));
+                }
+            }
+        }
+        caught
+    }
+
+    /// **Разряд имён краснеет на НАШЕМ имени в любом файле и молчит на чужих — обе половины замерены.**
+    ///
+    /// Половина про молчание сама по себе не замер: сторож, который молчит всегда, её проходит. Поэтому здесь сперва подаются
+    /// наши имена — в любом виде, в каком они встречались в коде, — и каждое обязано покраснеть.
+    ///
+    /// И главное, ради чего разряд переделан: чужое имя прощается ОДНО, а не весь файл, где оно стоит. Последняя проба —
+    /// `ibconnection` и `Connection` в одном файле: первое прощено, второе покраснело.
+    #[test]
+    fn the_name_rank_reddens_on_ours_and_stays_silent_on_foreign_names() {
+        let rank = RANKS.iter().find(|r| matches!(r.view, View::Named)).expect("разряд имён стоит в `RANKS`");
+        for ours in ["Connection", "connections", "add_connection", "connection_block", "cfg::Connection", "delete_connection"] {
+            let caught = caught_by(rank, &format!("fn f() {{ let x = {ours}; }}\n"));
+            assert!(!caught.is_empty(), "сторож обязан краснеть на нашем имени «{ours}»");
+        }
+        for foreign in [
+            "ibconnection",
+            "IBConnection",
+            "ib_connection",
+            "NetTCPConnection",
+            "RustConnection",
+            "ConnectionExt",
+            "ConnectionError",
+            "ConnectionRefused",
+            "serve_connection",
+            "gone_connection",
+        ] {
+            let caught = caught_by(rank, &format!("fn f() {{ let x = {foreign}; }}\n"));
+            assert!(caught.is_empty(), "чужое имя «{foreign}» сторожа не касается: {caught:?}");
+        }
+        // Метка цикла — тоже чужое: этот разговор держит агент.
+        assert!(caught_by(rank, "fn f() { 'connection: loop { break 'connection; } }\n").is_empty(), "метка цикла прощена");
+        // **Прощение — имени, а не файлу.** Ровно та дыра, из-за которой единицей перестал быть продукт файла целиком.
+        let both = "fn f() { let a = ibconnection; let b: Connection = c; }\n";
+        let caught = caught_by(rank, both);
+        assert_eq!(caught.len(), 1, "чужое имя прощено, а наше рядом с ним — нет: {caught:?}");
+        assert!(caught[0].1.contains("Connection"), "покраснело именно наше: {caught:?}");
     }
 
     /// **Продукт говорит только словами словаря — по разрядам** (`RANKS`: что сверяется, с чем и где — там же).
@@ -10325,21 +10451,8 @@ mod tests {",
                         continue;
                     }
                     let text = std::fs::read_to_string(&path).expect("файл исходника читается");
-                    let product = text.split_once("mod tests {").map_or(text.as_str(), |(before, _)| before);
-                    let (spoken, named) = split_spoken_and_named(product);
-                    let units: Vec<String> = match rank.view {
-                        View::Spoken => spoken.iter().map(|s| one_line(s)).collect(),
-                        View::Named => vec![one_line(&named)],
-                    };
-                    for unit in units {
-                        if rank.allowed.iter().any(|(pardon, _)| unit.contains(pardon)) {
-                            continue;
-                        }
-                        for needle in rank.needles {
-                            if unit.contains(needle) {
-                                guilty.push(format!("{} [{}]: «{}» в «{}»", path.display(), rank.name, needle.trim(), unit.trim()));
-                            }
-                        }
+                    for (needle, unit) in caught_by(rank, &text) {
+                        guilty.push(format!("{} [{}]: «{}» в «{}»", path.display(), rank.name, needle.trim(), unit.trim()));
                     }
                 }
             }

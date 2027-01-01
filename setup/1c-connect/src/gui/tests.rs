@@ -490,7 +490,7 @@ fn serving_without_a_window_still_raises_the_tray_icon() {
     // Спрашивается это одним предикатом (`tray_is_vital`), и так с круга правок 22.11: прежде рядом стояла `exit_code_for`, второй
     // ответ на тот же вопрос, и смертельный отказ уходил двумя шагами — сообщением и выходом ниже по тексту. Теперь выход несёт
     // `refuse` (`-> !`), и ответ один.
-    assert!(!Start::Serve.tray_is_vital(), "`serve` без значка работает: узел, дверь, команды");
+    assert!(!Start::Serve.tray_is_vital(), "`serve` без значка работает: узел, управляющий канал, команды");
     for hidden in [false, true] {
         let w = Start::Window { hidden };
         assert!(w.tray_is_vital(), "{w:?}: окно без значка — ловушка, из неё нет выхода");
